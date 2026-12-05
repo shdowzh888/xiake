@@ -9,7 +9,7 @@
 - 2026-11-29 起产品只走 opencode 内核（用户决策：旧 fork 内核已过时）。旧 fork 引擎已从产品面移除（PTY 终端随之下线），凭据与模型参数统一写 `~/.config/opencode/opencode.jsonc`
 - 产品名自 v1.7.0 起改为暇客（2026-11-29，提交 `09e0b1c`）。2026-12-06 起项目标识（npm 包名 / 仓库名 / 本地目录 / 自定义协议 / 用户数据目录 / 文件日志 / 类型文件）统一为 `xiake`，旧标识已全部清除；旧数据目录在启动时自动迁移到 `~/.xiake`
 
-- 代码主仓库在 **Gitee**（`https://gitee.com/shdowzh/xiake`，代码 + 国内下载源）；**发布仓在 GitHub `shdowzh888/xiake`**（CI 构建 + Release + 自动更新 feed），旧镜像 `shdowzh/xiake` 冻结在 v1.5.0。
+- 代码主仓库在 **Gitee**（`https://gitee.com/shdowzh/xiake`，代码 + 国内下载源）；**唯一发布仓在 GitHub `shdowzh888/xiake`**（CI 构建 + Release + 自动更新 feed）。旧镜像 `shdowzh/xiake` 已于 2026-12-06 弃用，本地 `github-mirror` remote 同步移除。
 - 当前版本见 `package.json`；详细历史与架构决策见 `PROJECT.md`（92KB，很全）和 `UI-REDESIGN-PLAN.md`。
 
 ## 常用命令

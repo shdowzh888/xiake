@@ -1220,6 +1220,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 - 代价：v1.5.0 及更早版本的自动更新 feed 仍指向 `shdowzh/xiake` 改名前的旧路径，**老用户收不到 v1.6.0 的自动更新**，需手动下载；新版本 feed 随 `build.publish.owner` 指向新仓。
 - 新仓必须配置 `GITEE_TOKEN` 仓库密钥（码云私人令牌，projects 权限），否则 `gitee-release` job 失败 —— 码云 release 不会产出。
 - 旧镜像 `shdowzh/xiake` 冻结在 v1.5.0；等属主账号恢复写权限后，再把 main 与标签同步过去。
+- 2026-12-06：仓库统一改名 `xiake`；旧镜像 `shdowzh/xiake` 与本地 `github-mirror` remote 一并弃用，只保留 Gitee `shdowzh/xiake` + GitHub `shdowzh888/xiake`。
 
 **退出确认框行为约定**
 
