@@ -1,9 +1,14 @@
-// 记忆视图 — Phase 4 T4.3
-// 左侧大纲 + 右侧编辑器 + 底部状态栏 + Cmd+S 保存
+// 记忆视图 — 左侧大纲 + 右侧编辑器 + 底部状态栏 + Cmd/Ctrl+S 保存
+//
+// 分层：顶栏与大纲在底材层（chrome），编辑区是主内容那张「纸」（surface），
+// 两者之间只靠一条发丝线分界，不画粗描边。
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { Brain, User, FileText } from 'lucide-react'
+import ViewHeader from '@/components/ui/ViewHeader'
+import StatusDot from '@/components/ui/StatusDot'
+import Spinner from '@/components/ui/Spinner'
 
 type MemoryType = 'user' | 'memory'
 
@@ -12,6 +17,8 @@ interface OutlineItem {
   text: string
   lineNo: number
 }
+
+const IS_MAC = isElectron() && window.electronAPI?.platform === 'darwin'
 
 export default function MemoryView() {
   const [activeType, setActiveType] = useState<MemoryType>('user')
@@ -74,49 +81,54 @@ export default function MemoryView() {
   const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0
 
   return (
-    <div className="flex flex-col h-full">
-      {/* 工具栏 */}
-      <div className="shrink-0 flex items-center justify-between px-3 h-11 border-b border-mc-border-subtle no-drag">
-        <div className="flex items-center gap-2">
-          <Brain size={14} className="text-mc-text-muted" />
-          <span className="text-xs font-medium text-mc-text">记忆</span>
-        </div>
-        <div className="flex items-center gap-1">
-          {tabs.map(({ type, icon: Icon, label }) => (
-            <button
-              key={type}
-              onClick={() => { setActiveType(type); setLoading(true) }}
-              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md transition-colors ${
-                activeType === type
-                  ? 'bg-mc-bg-active text-mc-brand-text font-medium'
-                  : 'text-mc-text-muted hover:text-mc-text hover:bg-mc-hover'
-              }`}
-            >
-              <Icon size={12} />
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="flex flex-col h-full bg-mc-chrome">
+      <ViewHeader
+        icon={Brain}
+        tint="violet"
+        title="记忆"
+        sub="本地 Markdown 文件 · 内核每次启动都会读"
+        actions={
+          <div className="mc-segment-track flex items-center p-[2px] rounded-lg">
+            {tabs.map(({ type, icon: Icon, label }) => (
+              <button
+                key={type}
+                onClick={() => { setActiveType(type); setLoading(true) }}
+                className={`mc-press flex items-center gap-1.5 px-2.5 h-6 rounded-[6px] text-xs cursor-pointer ${
+                  activeType === type
+                    ? 'mc-segment-thumb text-mc-text font-medium'
+                    : 'text-mc-text-muted hover:text-mc-text'
+                }`}
+                aria-pressed={activeType === type}
+              >
+                <Icon size={12} strokeWidth={1.75} />
+                {label}
+              </button>
+            ))}
+          </div>
+        }
+      />
 
       {loading ? (
-        <div className="flex-1 flex items-center justify-center">
-          <p className="text-xs text-mc-text-muted">加载中...</p>
+        <div className="flex-1 flex items-center justify-center bg-mc-surface shadow-[inset_1px_0_0_var(--separator)]">
+          <Spinner size={16} tone="muted" />
         </div>
       ) : (
         <div className="flex flex-1 min-h-0">
-          {/* 左侧大纲 */}
+          {/* 左侧大纲：底材层，点一行跳到对应行 */}
           {outline.length > 0 && (
-            <aside className="w-48 shrink-0 border-r border-mc-border-subtle overflow-y-auto p-2 space-y-0.5">
-              <div className="px-2 py-1 text-2xs text-mc-text-muted uppercase tracking-wider">大纲</div>
+            <aside className="w-52 shrink-0 overflow-y-auto px-2 py-3 space-y-0.5">
+              <div className="mc-label px-2 pb-1 text-mc-text-muted">大纲</div>
               {outline.map((item, i) => (
                 <button
                   key={i}
                   onClick={() => jumpTo(item.lineNo)}
-                  className={`w-full text-left px-2 py-1 text-2xs text-mc-text-secondary hover:text-mc-text hover:bg-mc-hover rounded transition-colors truncate ${
-                    item.level === 1 ? 'font-medium text-mc-text' : ''
+                  className={`mc-press w-full text-left px-2 h-7 rounded-md truncate cursor-pointer transition-colors ${
+                    item.level === 1
+                      ? 'text-xs font-medium text-mc-text hover:bg-mc-hover'
+                      : 'text-2xs text-mc-text-secondary hover:text-mc-text hover:bg-mc-hover'
                   }`}
                   style={{ paddingLeft: `${(item.level - 1) * 12 + 8}px` }}
+                  title={item.text}
                 >
                   {item.text}
                 </button>
@@ -124,21 +136,24 @@ export default function MemoryView() {
             </aside>
           )}
 
-          {/* 右侧编辑器 */}
-          <div className="flex-1 flex flex-col min-w-0">
+          {/* 右侧编辑器：内容面 */}
+          <div className="flex-1 flex flex-col min-w-0 bg-mc-surface shadow-[inset_1px_0_0_var(--separator)]">
             <textarea
               ref={textareaRef}
               value={content}
               onChange={(e) => { setContent(e.target.value); setSaved(false) }}
-              className="flex-1 w-full bg-transparent p-4 text-sm text-mc-text font-mono leading-relaxed resize-none focus:outline-none"
+              className="flex-1 w-full bg-transparent px-6 py-5 text-sm text-mc-text font-mono leading-relaxed resize-none focus:outline-none"
               placeholder="输入内容..."
               spellCheck={false}
             />
-            {/* 底部状态栏 */}
-            <div className="flex items-center justify-between px-4 py-1.5 border-t border-mc-border-subtle text-2xs text-mc-text-muted shrink-0">
+            {/* 底部状态栏：数字用等宽字形，保存状态用状态点表达 */}
+            <div className="shrink-0 flex items-center justify-between gap-4 px-6 h-8 border-t border-mc-separator text-2xs text-mc-text-muted tabular-nums">
               <span>{content.length} 字符 · {wordCount} 词</span>
-              <span>{lastSavedAt ? `已保存 ${formatTime(lastSavedAt)}` : saved ? '已保存' : '未保存'}</span>
-              <span>Ctrl+S 保存</span>
+              <span className="flex items-center gap-1.5">
+                {lastSavedAt && <StatusDot tone={saved ? 'success' : 'muted'} />}
+                {lastSavedAt ? `已保存 ${formatTime(lastSavedAt)}` : saved ? '已保存' : '未保存'}
+              </span>
+              <span>{IS_MAC ? '⌘S' : 'Ctrl+S'} 保存</span>
             </div>
           </div>
         </div>

@@ -19,8 +19,8 @@ export default function ContextUsageBar() {
   if (used <= 0) return null
 
   return (
-    <div className="flex items-center justify-end px-4 py-1.5 border-b border-mc-border-subtle/50">
-      <span className="text-2xs text-mc-text-muted">
+    <div className="flex items-center justify-end px-4 pt-2">
+      <span className="text-2xs tracking-caption text-mc-text-muted tabular-nums">
         {formatNumber(used)} tokens used
       </span>
     </div>

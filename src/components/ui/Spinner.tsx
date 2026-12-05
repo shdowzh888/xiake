@@ -9,6 +9,6 @@ interface SpinnerProps {
 }
 
 export default function Spinner({ size = 12, className = '', tone = 'brand' }: SpinnerProps) {
-  const color = tone === 'brand' ? 'text-mc-brand' : 'text-mc-text-muted'
+  const color = tone === 'brand' ? 'text-mc-accent' : 'text-mc-text-muted'
   return <Loader2 size={size} className={`animate-spin ${color} ${className}`} />
 }

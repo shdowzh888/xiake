@@ -1,4 +1,4 @@
-// MiMo Code Desktop — 聊天状态管理
+// 暇客 Xiake — 聊天状态管理
 // 纯状态 + 薄 action 入口，业务逻辑在 chatFlow.ts / sseHandlers.ts
 
 import { create } from 'zustand'
@@ -7,6 +7,14 @@ import { isElectron, getAPI } from '@/lib/ipc'
 import { sendMessageFlow } from './chatFlow'
 import { pushRecentPrompt } from '@/lib/recentPrompts'
 import { safeJsonParse } from '@/lib/safeJson'
+import type { ChatErrorInfo } from '@/lib/errorTranslate'
+import {
+  createFolderId,
+  getSessionFolders,
+  removeSessionFromFolders,
+  setSessionFolders,
+  type SessionFolder,
+} from '@/lib/sessionFolders'
 import { SSE_HANDLER_MAP, applyMergedDelta } from './sseHandlers'
 import type {
   SessionInfo,
@@ -15,7 +23,7 @@ import type {
   PermissionRequest,
   FileDiff,
   DraftAttachment,
-} from '@/lib/mimoTypes'
+} from '@/lib/xiakeTypes'
 
 // === 本地 Session 追踪 ===
 const MY_SESSIONS_KEY = 'mySessionIds'
@@ -102,6 +110,11 @@ export interface ChatState {
   sessions: SessionInfo[]
   setSessions: (sessions: SessionInfo[]) => void
   pinnedSessionIds: string[]
+  /** 已归档会话：内核 list({ archived: true })，只出现在归档视图，不进主列表 */
+  archivedSessions: SessionInfo[]
+
+  // === 会话文件夹（手动分组，一个会话最多属于一个文件夹）===
+  sessionFolders: SessionFolder[]
 
   // === 消息（按 sessionID 索引）===
   messages: Record<string, MessageWithParts[]>
@@ -124,20 +137,36 @@ export interface ChatState {
 
   // === 错误 ===
   lastError: string | null
-  setLastError: (error: string | null) => void
+  /** 最近一次错误的结构化信息：状态条与失败气泡据此决定给「去配置 / 换模型」引导 */
+  lastErrorInfo: ChatErrorInfo | null
+  /** 按会话记住最后一次错误：失败留下的空助手消息靠它渲染引导卡片 */
+  sessionErrors: Record<string, ChatErrorInfo>
+  setLastError: (error: string | null, info?: Omit<ChatErrorInfo, 'at'> | null) => void
+  clearSessionError: (sessionID: string) => void
 
   // === 当前模型/Provider ===
   currentProvider: string
   currentModel: string
+  /** 用户是否显式选过模型：选过之后，模型目录刷新带来的自动缺省不再覆盖 */
+  modelPickedByUser: boolean
   setModel: (providerId: string, modelId: string) => void
+  /** 自动缺省模型（目录刷新时用）：用户显式选过就什么都不做 */
+  applyDefaultModel: (providerId: string, modelId: string) => void
 
   // === 可用模型列表 ===
   availableProviders: Array<{ id: string; name: string; models: Array<{ id: string; name: string }> }>
+  /** 内核目录里当前可用的模型数；null = 还没查到（宿主未就绪 / 离线） */
+  availableModelCount: number | null
+  setAvailableModelCount: (n: number | null) => void
 
   // === Actions ===
   loadSessions: () => Promise<void>
+  /** 归档视图用：内核 list() 默认返回全部会话，只有显式 archived:true 才只给归档 */
+  loadArchivedSessions: () => Promise<void>
+  /** 归档 / 取消归档，成功返回 true */
+  setSessionArchived: (sessionID: string, archived: boolean) => Promise<boolean>
   loadMessages: (sessionID: string) => Promise<void>
-  sendMessage: (text: string, attachments?: DraftAttachment[]) => Promise<void>
+  sendMessage: (text: string, attachments?: DraftAttachment[], skills?: { id: string }[]) => Promise<void>
   abortSession: () => Promise<void>
   replyPermission: (sessionID: string, permissionID: string, reply: 'once' | 'always' | 'reject') => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
@@ -145,6 +174,11 @@ export interface ChatState {
   renameSession: (sessionID: string, title: string) => Promise<void>
   loadPinnedSessions: () => Promise<void>
   togglePinSession: (sessionID: string) => Promise<void>
+  loadSessionFolders: () => Promise<void>
+  createSessionFolder: (name: string) => Promise<void>
+  renameSessionFolder: (folderID: string, name: string) => Promise<void>
+  deleteSessionFolder: (folderID: string) => Promise<void>
+  moveSessionToFolder: (sessionID: string, folderID: string | null) => Promise<void>
 
   // === SSE ===
   initSSE: () => () => void
@@ -206,6 +240,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   sessions: [],
   setSessions: (sessions) => set({ sessions }),
   pinnedSessionIds: [],
+  archivedSessions: [],
+
+  // === 会话文件夹 ===
+  sessionFolders: [],
 
   // === 消息 ===
   messages: {},
@@ -255,15 +293,44 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   // === 错误 ===
   lastError: null,
-  setLastError: (error) => set({ lastError: error }),
+  lastErrorInfo: null,
+  sessionErrors: {},
+  setLastError: (error, info) =>
+    set((s) => {
+      if (!error) return { lastError: null, lastErrorInfo: null }
+      if (!info) return { lastError: error, lastErrorInfo: null }
+      const full: ChatErrorInfo = { ...info, at: Date.now() }
+      return {
+        lastError: error,
+        lastErrorInfo: full,
+        sessionErrors: full.sessionID ? { ...s.sessionErrors, [full.sessionID]: full } : s.sessionErrors,
+      }
+    }),
+  clearSessionError: (sessionID) =>
+    set((s) => {
+      if (!s.sessionErrors[sessionID]) return {}
+      const next = { ...s.sessionErrors }
+      delete next[sessionID]
+      return { sessionErrors: next }
+    }),
 
   // === 当前模型/Provider ===
-  currentProvider: 'mimo',
+  currentProvider: 'xiake',
   currentModel: '',
-  setModel: (providerId: string, modelId: string) => set({ currentProvider: providerId, currentModel: modelId }),
+  modelPickedByUser: false,
+  setModel: (providerId: string, modelId: string) =>
+    set({ currentProvider: providerId, currentModel: modelId, modelPickedByUser: true }),
+  applyDefaultModel: (providerId: string, modelId: string) => {
+    if (get().modelPickedByUser) return
+    set({ currentProvider: providerId, currentModel: modelId })
+  },
 
   // === 可用模型列表 ===
   availableProviders: [],
+  availableModelCount: null,
+  setAvailableModelCount: (n) => {
+    if (get().availableModelCount !== n) set({ availableModelCount: n })
+  },
 
   // ============================================================
   // Actions
@@ -273,11 +340,46 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     try {
       const myIds = await getMySessionIds()
       const pinnedIds = await getPinnedSessionIds()
-      const allSessions = await getEngine().listSessions()
+      // 内核 list() 默认返回全部会话（含归档），主列表必须显式排除，否则归档会话会回到列表里
+      const allSessions = await getEngine().listSessions({ archived: false })
       const sessions = allSessions.filter((s) => myIds.has(s.id))
       set({ sessions: sortSessions(sessions, pinnedIds), pinnedSessionIds: pinnedIds })
     } catch (err) {
       console.error('loadSessions error:', err)
+    }
+  },
+
+  loadArchivedSessions: async () => {
+    try {
+      const myIds = await getMySessionIds()
+      const all = await getEngine().listSessions({ archived: true })
+      set({ archivedSessions: sortSessions(all.filter((s) => myIds.has(s.id)), []) })
+    } catch (err) {
+      console.error('loadArchivedSessions error:', err)
+    }
+  },
+
+  setSessionArchived: async (sessionID: string, archived: boolean) => {
+    try {
+      // 内核 session.update 无返回值，主进程写完回读一次，这里拿到的是最新会话
+      const updated = await getEngine().updateSession(sessionID, { archived })
+      set((state) => ({
+        sessions: archived
+          ? state.sessions.filter((s) => s.id !== sessionID)
+          : sortSessions(
+              [updated, ...state.sessions.filter((s) => s.id !== sessionID)],
+              state.pinnedSessionIds,
+            ),
+        archivedSessions: archived
+          ? sortSessions([updated, ...state.archivedSessions.filter((s) => s.id !== sessionID)], [])
+          : state.archivedSessions.filter((s) => s.id !== sessionID),
+        // 归档的若是当前会话，主区不留会话：归档会话不该继续停在聊天面上
+        currentSessionID: archived && state.currentSessionID === sessionID ? null : state.currentSessionID,
+      }))
+      return true
+    } catch (err) {
+      console.error('setSessionArchived error:', err)
+      return false
     }
   },
 
@@ -292,7 +394,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
   },
 
-  sendMessage: async (text: string, attachments?: DraftAttachment[]) => {
+  sendMessage: async (text: string, attachments?: DraftAttachment[], skills?: { id: string }[]) => {
     // 若上一条请求仍在进行，先中止它，避免 currentAbortController 被覆盖后失联
     if (currentAbortController) {
       currentAbortController.abort()
@@ -307,7 +409,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         set,
         trackSession,
         loadSessions: get().loadSessions,
-      })
+      }, skills)
     } finally {
       // 仅当仍是自己的 controller 时才清空，避免误清掉后续消息的 controller
       if (currentAbortController === abortController) {
@@ -366,6 +468,16 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       await untrackSession(sessionID)
       const nextPinned = get().pinnedSessionIds.filter((id) => id !== sessionID)
       await setPinnedSessionIds(nextPinned)
+      // 会话被删掉后同步从所属文件夹摘掉；落盘失败不阻断删除本身
+      const prevFolders = get().sessionFolders
+      const nextFolders = removeSessionFromFolders(prevFolders, sessionID)
+      if (nextFolders !== prevFolders) {
+        try {
+          await setSessionFolders(nextFolders)
+        } catch (err) {
+          console.error('deleteSession (folder) error:', err)
+        }
+      }
       await getEngine().deleteSession(sessionID)
       set((state) => {
         const newSessions = state.sessions.filter((s) => s.id !== sessionID)
@@ -377,10 +489,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         delete newPerms[sessionID]
         return {
           sessions: newSessions,
+          archivedSessions: state.archivedSessions.filter((s) => s.id !== sessionID),
           messages: newMessages,
           sessionStatus: newStatus,
           permissionRequests: newPerms,
           pinnedSessionIds: nextPinned,
+          sessionFolders: nextFolders,
           currentSessionID: state.currentSessionID === sessionID ? null : state.currentSessionID,
         }
       })
@@ -434,6 +548,58 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       pinnedSessionIds: next,
       sessions: sortSessions(state.sessions, next),
     }))
+  },
+
+  // === 会话文件夹 ===
+
+  loadSessionFolders: async () => {
+    try {
+      const folders = await getSessionFolders()
+      set({ sessionFolders: folders })
+    } catch (err) {
+      console.error('loadSessionFolders error:', err)
+    }
+  },
+
+  createSessionFolder: async (name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const folder: SessionFolder = { id: createFolderId(), name: trimmed, sessionIds: [] }
+    const next = [...get().sessionFolders, folder]
+    await setSessionFolders(next)
+    set({ sessionFolders: next })
+  },
+
+  renameSessionFolder: async (folderID: string, name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const current = get().sessionFolders
+    if (!current.some((f) => f.id === folderID)) return
+    const next = current.map((f) => (f.id === folderID ? { ...f, name: trimmed } : f))
+    await setSessionFolders(next)
+    set({ sessionFolders: next })
+  },
+
+  // 只删文件夹，其中的会话回到时间分组
+  deleteSessionFolder: async (folderID: string) => {
+    const current = get().sessionFolders
+    if (!current.some((f) => f.id === folderID)) return
+    const next = current.filter((f) => f.id !== folderID)
+    await setSessionFolders(next)
+    set({ sessionFolders: next })
+  },
+
+  // 一个会话最多属于一个文件夹：先从所有文件夹摘掉，再挂到目标
+  moveSessionToFolder: async (sessionID: string, folderID: string | null) => {
+    const stripped = get().sessionFolders.map((f) => ({
+      ...f,
+      sessionIds: f.sessionIds.filter((id) => id !== sessionID),
+    }))
+    const next = folderID
+      ? stripped.map((f) => (f.id === folderID ? { ...f, sessionIds: [...f.sessionIds, sessionID] } : f))
+      : stripped
+    await setSessionFolders(next)
+    set({ sessionFolders: next })
   },
 
   // ============================================================

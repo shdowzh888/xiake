@@ -1,14 +1,19 @@
 // 消息气泡 — OpenClaw 风
 // 双边圆角气泡 + 头像 + 角色名 + 时间戳
+// 气泡靠「朝向对方的那一角收小」暗示来向，头像用中性底色，把品牌色留给用户气泡
 
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import type { MessageWithParts, Part, TextPart, FilePart, ReasoningPart, ToolPart, StepStartPart, StepFinishPart } from '@/lib/mimoTypes'
+import type { MessageWithParts, Part, TextPart, FilePart, ReasoningPart, ToolPart, StepStartPart, StepFinishPart } from '@/lib/xiakeTypes'
 import { Brain, Wrench, User, Bot, ChevronDown, ChevronRight, CheckCircle2, Paperclip, Cog, FileText, Image as ImageIcon } from 'lucide-react'
 import { useState, useMemo, memo } from 'react'
 import ToolCallCard from './ToolCallCard'
+import ModelTroubleCard from './ModelTroubleCard'
 import Spinner from '@/components/ui/Spinner'
+import Disclosure from '@/components/ui/Disclosure'
 import { formatMessageTime } from '@/lib/formatTime'
+import { useChatStore } from '@/stores/chatStore'
+import { isFreeCost } from '@/lib/freeModelState'
 
 marked.setOptions({ gfm: true, breaks: true })
 
@@ -21,11 +26,13 @@ function parseMarkdown(content: string): string {
 function Avatar({ role }: { role: 'user' | 'assistant' }) {
   return (
     <div
-      className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
-        role === 'user' ? 'bg-mc-user-bubble text-mc-user-bubble-text' : 'bg-mc-brand-soft text-mc-brand'
+      className={`w-[30px] h-[30px] flex items-center justify-center shrink-0 ${
+        role === 'user'
+          ? 'rounded-full bg-mc-elevated text-mc-text-secondary'
+          : 'rounded-md mc-tile-coral'
       }`}
     >
-      {role === 'user' ? <User size={15} /> : <Bot size={15} />}
+      {role === 'user' ? <User size={14} strokeWidth={1.75} /> : <Bot size={15} strokeWidth={1.75} />}
     </div>
   )
 }
@@ -36,41 +43,40 @@ function ReasoningBlock({ text, isStreaming }: { text: string; isStreaming?: boo
 
   if (isStreaming) {
     return (
-      <div className="flex items-center gap-1.5 text-2xs text-mc-text-muted italic mb-1.5">
+      <div className="flex items-center gap-1.5 text-2xs text-mc-text-muted mb-1.5">
         <Spinner size={10} tone="muted" />
-        正在思考...
+        正在思考…
       </div>
     )
   }
 
   return (
-    <div className="mb-1.5 group">
+    <div className="mb-1.5">
       <button
         onClick={() => setShow(!show)}
-        className="flex items-center gap-1.5 text-2xs text-mc-text-muted italic hover:text-mc-text transition-colors"
+        className="flex items-center gap-1.5 px-1 -ml-1 py-0.5 text-2xs text-mc-text-muted hover:text-mc-text rounded transition-colors cursor-pointer"
       >
-        <Brain size={10} />
-        思考过程 · {text.length} 字
-        <span className="opacity-0 group-hover:opacity-100 transition-opacity">
-          {show ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
-        </span>
+        <Brain size={11} strokeWidth={1.75} />
+        思考过程 · <span className="tabular-nums">{text.length}</span> 字
+        <ChevronRight size={10} className={`transition-transform duration-200 ${show ? 'rotate-90' : ''}`} />
       </button>
-      {show && (
-        <div className="mt-1.5 p-2.5 bg-mc-elevated/60 rounded-lg text-2xs text-mc-text-muted leading-relaxed font-mono max-h-[200px] overflow-y-auto whitespace-pre-wrap">
+      <Disclosure open={show}>
+        <div className="mt-1 ml-1 pl-3 border-l border-mc-separator text-2xs text-mc-text-muted leading-relaxed max-h-[200px] overflow-y-auto whitespace-pre-wrap">
           {text}
         </div>
-      )}
+      </Disclosure>
     </div>
   )
 }
 
 // === Step Block ===
-function StepBlock({ children, stepIndex, finish, totalSteps, isLastStep }: {
+function StepBlock({ children, stepIndex, finish, totalSteps, isLastStep, providerID }: {
   children: React.ReactNode
   stepIndex: number
   finish?: StepFinishPart
   totalSteps: number
   isLastStep: boolean
+  providerID?: string
 }) {
   const isCompleted = !!finish
   const [collapsed, setCollapsed] = useState(isCompleted && !isLastStep)
@@ -84,34 +90,34 @@ function StepBlock({ children, stepIndex, finish, totalSteps, isLastStep }: {
     return [
       toolCount > 0 ? `${toolCount} 个工具` : null,
       tokens ? `${tokens} tokens` : null,
-      cost > 0 ? `$${cost.toFixed(4)}` : cost === 0 ? '免费' : null,
+      cost > 0 ? `$${cost.toFixed(4)}` : isFreeCost(providerID, cost) ? '免费' : null,
     ].filter(Boolean).join(' · ')
-  }, [children, finish])
+  }, [children, finish, providerID])
 
   return (
-    <div className="my-1.5">
+    <div className="my-2">
       <button
         onClick={() => setCollapsed(!collapsed)}
-        className="w-full flex items-center gap-1.5 text-2xs text-mc-text-muted hover:text-mc-text transition-colors px-1 py-0.5 rounded hover:bg-mc-hover"
+        className="flex items-center gap-1.5 px-1 -ml-1 py-0.5 text-2xs text-mc-text-muted hover:text-mc-text rounded transition-colors cursor-pointer"
       >
-        {collapsed ? <ChevronRight size={10} /> : <ChevronDown size={10} />}
-        {isCompleted ? <CheckCircle2 size={10} className="text-mc-success" /> : <Spinner size={10} />}
+        <ChevronRight size={10} className={`transition-transform duration-200 ${collapsed ? '' : 'rotate-90'}`} />
+        {isCompleted ? <CheckCircle2 size={11} strokeWidth={1.75} className="text-mc-success" /> : <Spinner size={10} />}
         <span className="font-medium">Step {stepIndex + 1}/{totalSteps}</span>
-        {summary && collapsed && <span className="opacity-70">· {summary}</span>}
+        {summary && collapsed && <span className="tabular-nums opacity-80">· {summary}</span>}
       </button>
-      {!collapsed && (
-        <div className="mt-1 pl-3 border-l border-mc-border-subtle space-y-1">
+      <Disclosure open={!collapsed}>
+        <div className="mt-1 ml-1 pl-3 border-l border-mc-separator space-y-1">
           {children}
-          {finish && <MetaInfo part={finish} />}
+          {finish && <MetaInfo part={finish} providerID={providerID} />}
         </div>
-      )}
+      </Disclosure>
     </div>
   )
 }
 
-function MetaInfo({ part }: { part: StepFinishPart }) {
+function MetaInfo({ part, providerID }: { part: StepFinishPart; providerID?: string }) {
   return (
-    <div className="flex items-center gap-3 text-2xs text-mc-text-muted mt-1 px-1">
+    <div className="flex items-center gap-3 text-2xs text-mc-text-muted mt-1 px-1 tabular-nums">
       {part.tokens && (
         <>
           {part.tokens.input > 0 && <span>输入: {part.tokens.input}</span>}
@@ -120,7 +126,7 @@ function MetaInfo({ part }: { part: StepFinishPart }) {
         </>
       )}
       {part.cost > 0 && <span>${part.cost.toFixed(4)}</span>}
-      {part.cost === 0 && <span className="text-mc-success">免费</span>}
+      {isFreeCost(providerID, part.cost) && <span className="text-mc-success">免费</span>}
     </div>
   )
 }
@@ -135,11 +141,26 @@ interface MessageBubbleProps {
 
 export default memo(function MessageBubble({ message }: MessageBubbleProps) {
   const isUser = message.info.role === 'user'
+  // 本轮失败（地区限制 / 额度用完等）时内核会留下一条没有任何 part 的助手消息：
+  // 只有会话仍在忙时才显示「工作中」，否则它会永远转下去
+  const isBusy = useChatStore((s) => s.sessionStatus[message.info.sessionID]?.type === 'busy')
+  // 本轮失败时内核会留下一条没有任何 part 的助手消息：靠会话级错误记录渲染引导卡
+  const errorInfo = useChatStore((s) => s.sessionErrors[message.info.sessionID])
+  // 只在最后一条助手消息上渲染，避免历史里的空消息全部挂同一张卡
+  const isLastAssistant = useChatStore((s) => {
+    const list = s.messages[message.info.sessionID]
+    if (!list) return false
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].info.role === 'assistant') return list[i].info.id === message.info.id
+    }
+    return false
+  })
   const { steps, preStep, postStep } = groupPartsBySteps(message.parts)
   const timestamp = formatMessageTime(message.info.time.created)
+  // 只显示模型名：provider 前缀对用户没有信息量
   const assistantName = message.info.model
-    ? `${message.info.model.providerID}/${message.info.model.modelID || 'auto'}`
-    : 'MiMo'
+    ? message.info.model.modelID || 'auto'
+    : '暇客'
 
   if (isUser) {
     const textContent = message.parts
@@ -149,10 +170,10 @@ export default memo(function MessageBubble({ message }: MessageBubbleProps) {
     const fileParts = message.parts.filter((p): p is FilePart => p.type === 'file')
 
     return (
-      <div className="flex flex-row-reverse gap-3 mb-6 animate-fade-in">
+      <div className="flex flex-row-reverse gap-3 mb-5 animate-fade-in">
         <Avatar role="user" />
-        <div className="flex flex-col items-end max-w-[70%] min-w-0">
-          <div className="rounded-2xl bg-mc-user-bubble text-mc-user-bubble-text px-4 py-2.5">
+        <div className="flex flex-col items-end max-w-[80%] min-w-0">
+          <div className="rounded-xl rounded-br-[4px] bg-mc-user-bubble text-mc-user-bubble-text px-3.5 py-2">
             {fileParts.length > 0 && (
               <div className="flex flex-col gap-1.5 mb-2">
                 {fileParts.map(p => <UserFileChip key={p.id} part={p} />)}
@@ -160,7 +181,7 @@ export default memo(function MessageBubble({ message }: MessageBubbleProps) {
             )}
             {textContent && <p className="text-sm whitespace-pre-wrap leading-relaxed">{textContent}</p>}
           </div>
-          <div className="mt-1 text-2xs text-mc-text-muted">
+          <div className="mt-1 pr-1 text-2xs tracking-caption text-mc-text-muted tabular-nums">
             你 · {timestamp}
           </div>
         </div>
@@ -168,28 +189,44 @@ export default memo(function MessageBubble({ message }: MessageBubbleProps) {
     )
   }
 
+  // 助手消息不套气泡：正文直接落在纸上，读起来像一份文档而不是一串对话气泡
   return (
     <div className="flex gap-3 mb-6 animate-fade-in">
       <Avatar role="assistant" />
-      <div className="flex flex-col max-w-[80%] min-w-0">
-        <div className="rounded-2xl bg-mc-assistant-bubble text-mc-text px-4 py-2.5">
+      <div className="flex flex-col flex-1 min-w-0">
+        <div className="mb-1 pl-0.5 text-2xs tracking-caption text-mc-text-muted tabular-nums">
+          {assistantName} · {timestamp}
+        </div>
+        <div className="text-mc-text">
           {preStep.map(part => renderPart(part, false))}
           {steps.map((step, i) => (
-            <StepBlock key={i} stepIndex={i} finish={step.finish} totalSteps={steps.length} isLastStep={i === steps.length - 1}>
+            <StepBlock
+              key={i}
+              stepIndex={i}
+              finish={step.finish}
+              totalSteps={steps.length}
+              isLastStep={i === steps.length - 1}
+              providerID={message.info.model?.providerID}
+            >
               {step.parts.map(part => renderPart(part, false))}
             </StepBlock>
           ))}
           {postStep.map(part => renderPart(part, steps.length === 0))}
 
-          {message.parts.length === 0 && (
+          {message.parts.length === 0 && isBusy && (
             <div className="flex items-center gap-1.5 text-xs text-mc-text-muted">
               <Spinner size={12} tone="muted" />
-              <span>Agent 工作中...</span>
+              <span>Agent 工作中…</span>
             </div>
           )}
-        </div>
-        <div className="mt-1 text-2xs text-mc-text-muted">
-          {assistantName} · {timestamp}
+
+          {message.parts.length === 0 && !isBusy && isLastAssistant && errorInfo && (
+            <ModelTroubleCard info={errorInfo} />
+          )}
+
+          {message.parts.length === 0 && !isBusy && isLastAssistant && !errorInfo && (
+            <p className="text-xs text-mc-text-muted">本轮没有输出内容</p>
+          )}
         </div>
       </div>
     </div>

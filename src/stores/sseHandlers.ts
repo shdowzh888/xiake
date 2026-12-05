@@ -5,9 +5,10 @@
 import type {
   MessageWithParts,
   SSEEventPayload,
-} from '@/lib/mimoTypes'
+} from '@/lib/xiakeTypes'
 import type { ChatState } from './chatStore'
-import { translateModelError, formatTranslatedError } from '@/lib/errorTranslate'
+import { translateModelError, formatTranslatedError, toErrorInfo } from '@/lib/errorTranslate'
+import { markFreeModelsUnavailable, noteModelFailure, noteProviderFailure } from '@/lib/freeModelState'
 
 // ── 辅助：按 messageID 索引消息，避免 .map 遍历 ──
 
@@ -282,8 +283,21 @@ export function handleSessionError(
     (p: any) => p.type === 'file' && typeof p.mime === 'string' && p.mime.startsWith('image/'),
   )
   const translated = translateModelError(raw, { hasImage })
+  // 记住这次撞的墙，缺省模型自动挑选时避开：
+  // 额度用完是所有免费模型共享的；其余失败（地区限制、上游不可用等）按模型记
+  noteModelFailure(state.currentProvider, state.currentModel, raw)
+  if (translated.category === 'quota-exhausted') {
+    markFreeModelsUnavailable()
+  } else if (/provider\.auth|api key has expired|not available in your country|request not allowed/i.test(raw)) {
+    // 凭据坏了：这个 Provider 下的免费模型会一起失效，别一个个试
+    noteProviderFailure(state.currentProvider, raw)
+  }
+  const info = toErrorInfo(translated, sid ?? null)
   return {
     lastError: formatTranslatedError(translated),
+    // 结构化信息一并落库：状态条与失败气泡要靠 category 给「去配置 / 换模型」引导
+    lastErrorInfo: info,
+    sessionErrors: sid ? { ...(state.sessionErrors || {}), [sid]: info } : state.sessionErrors,
     sessionStatus: sid ? { ...state.sessionStatus, [sid]: { type: 'idle' as const } } : state.sessionStatus,
   }
 }

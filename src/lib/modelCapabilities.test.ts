@@ -34,8 +34,8 @@ describe('modelSupports — vision', () => {
     expect(modelSupports('custom', 'some-future-model', 'vision')).toBe('unknown')
   })
 
-  it('mimo provider 一律 unknown（下游模型不可见）', () => {
-    expect(modelSupports('mimo', 'anything', 'vision')).toBe('unknown')
+  it('xiake provider 一律 unknown（下游模型不可见）', () => {
+    expect(modelSupports('xiake', 'anything', 'vision')).toBe('unknown')
     expect(modelSupports('opencode', 'anything', 'vision')).toBe('unknown')
   })
 

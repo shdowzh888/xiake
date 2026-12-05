@@ -12,7 +12,7 @@ const TONE_BG: Record<StatusDotProps['tone'], string> = {
   success: 'bg-mc-success',
   warning: 'bg-mc-warning',
   error: 'bg-mc-error',
-  brand: 'bg-mc-brand',
+  brand: 'bg-mc-accent',
   muted: 'bg-mc-text-muted',
 }
 

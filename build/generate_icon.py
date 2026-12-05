@@ -1,139 +1,116 @@
-"""Generate ICO and PNG icons for MiMo Studio — OpenClaw coral style"""
+"""生成应用图标（配色 v2「墨与瓷」）
+
+标记：墨色圆角方 + 白色提示符 chevron + 靛青光标块。
+三个形状、无文字；层次靠明度而不是投影。
+Windows 的 .ico 不做系统裁切，所以圆角在图里预裁。
+
+小尺寸（≤32px）单独加粗笔画做光学补偿，否则任务栏里会糊成一条线。
+
+用法：cd build && python generate_icon.py
+"""
 from PIL import Image, ImageDraw
 
-SIZE = 1024
+# 1024 空间里的几何，绘制时按超采样倍率放大
+CANVAS = 1024
+SS = 4  # 超采样倍率：先画 4096 再缩回目标尺寸
+
+TILE_RADIUS = 224
+TILE_TOP = (46, 44, 40)      # #2E2C28
+TILE_BOTTOM = (20, 19, 18)   # #141312
+CHEVRON = (255, 255, 255)
+CURSOR = (74, 222, 128)      # #4ADE80 —— 终端荧光绿，压在墨底上最清楚
+
+# 常规字重
+CHEVRON_POINTS = [(314, 336), (490, 512), (314, 688)]
+CHEVRON_STROKE = 92
+CURSOR_BOX = (556, 622, 756, 734)  # 左上 / 右下，底边与 chevron 视觉底边对齐
+CURSOR_RADIUS = 32
+
+# 小尺寸字重：笔画更粗、光标块更大
+BOLD_CHEVRON_POINTS = [(300, 328), (492, 512), (300, 696)]
+BOLD_CHEVRON_STROKE = 118
+BOLD_CURSOR_BOX = (548, 598, 772, 738)
+BOLD_CURSOR_RADIUS = 40
 
 
-def lerp(a: int, b: int, t: float) -> int:
-    return int(a + (b - a) * t)
+def make_master(target: int, bold: bool) -> Image.Image:
+    """按目标尺寸画一张超采样母版，再缩到 target。"""
+    n = CANVAS * SS
+    k = n / CANVAS
 
+    # --- 墨色圆角方：自上而下的线性渐变 ---
+    tile = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    grad = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grad)
+    for y in range(n):
+        t = y / (n - 1)
+        gd.line(
+            [(0, y), (n, y)],
+            fill=(
+                round(TILE_TOP[0] + (TILE_BOTTOM[0] - TILE_TOP[0]) * t),
+                round(TILE_TOP[1] + (TILE_BOTTOM[1] - TILE_TOP[1]) * t),
+                round(TILE_TOP[2] + (TILE_BOTTOM[2] - TILE_TOP[2]) * t),
+                255,
+            ),
+        )
+    mask = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, n - 1, n - 1], radius=TILE_RADIUS * k, fill=255)
+    tile.paste(grad, mask=mask)
 
-def hex_to_rgba(h: str, alpha: int = 255):
-    h = h.lstrip('#')
-    return tuple(int(h[i:i+2], 16) for i in (0, 2, 4)) + (alpha,)
+    # --- 顶缘一道极淡的高光，让方块不至于死平（不做投影） ---
+    hl = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(hl)
+    for y in range(int(n * 0.34)):
+        a = round(18 * (1 - y / (n * 0.34)))
+        hd.line([(0, y), (n, y)], fill=(255, 255, 255, a))
+    tile.alpha_composite(Image.composite(hl, Image.new("RGBA", (n, n), (0, 0, 0, 0)), mask))
 
+    draw = ImageDraw.Draw(tile)
 
-def create_icon(size: int) -> Image.Image:
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    s = size / SIZE
+    # --- 白色 chevron：圆头 + 圆角连接 ---
+    pts = BOLD_CHEVRON_POINTS if bold else CHEVRON_POINTS
+    stroke = (BOLD_CHEVRON_STROKE if bold else CHEVRON_STROKE) * k
+    scaled = [(x * k, y * k) for x, y in pts]
+    draw.line(scaled, fill=CHEVRON + (255,), width=round(stroke), joint="curve")
+    r = stroke / 2
+    for x, y in scaled:
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=CHEVRON + (255,))
 
-    # --- Background: rounded square with subtle rose->white gradient ---
-    corner_r = int(220 * s)
-    bg_top = hex_to_rgba("#FFF1F2")
-    bg_bottom = hex_to_rgba("#FFFFFF")
-
-    # Draw vertical gradient
-    for y in range(size):
-        t = y / size
-        r = lerp(bg_top[0], bg_bottom[0], t)
-        g = lerp(bg_top[1], bg_bottom[1], t)
-        b = lerp(bg_top[2], bg_bottom[2], t)
-        draw.rectangle([0, y, size, y + 1], fill=(r, g, b, 255))
-
-    # Round corners via mask
-    mask = Image.new("L", (size, size), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.rounded_rectangle([0, 0, size, size], radius=corner_r, fill=255)
-    bg = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    bg.paste(img, mask=mask)
-    img = bg
-    draw = ImageDraw.Draw(img)
-
-    # --- Coral chat bubble ---
-    bubble_w = int(560 * s)
-    bubble_h = int(480 * s)
-    bubble_x = (size - bubble_w) // 2
-    bubble_y = (size - bubble_h) // 2 - int(30 * s)
-    bubble_r = int(120 * s)
-    coral = hex_to_rgba("#FB7185")
-    coral_dark = hex_to_rgba("#F43F5E")
-
-    # Soft drop shadow
-    shadow_off = int(16 * s)
-    shadow_blur = int(32 * s)
-    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    shadow_draw = ImageDraw.Draw(shadow)
-    shadow_draw.rounded_rectangle(
-        [bubble_x + shadow_off, bubble_y + shadow_off, bubble_x + bubble_w + shadow_off, bubble_y + bubble_h + shadow_off],
-        radius=bubble_r,
-        fill=(251, 113, 133, 40),
-    )
-    # Blur shadow roughly by resizing down/up
-    shadow = shadow.resize((size // 8, size // 8), Image.Resampling.LANCZOS).resize((size, size), Image.Resampling.LANCZOS)
-    img = Image.alpha_composite(img, shadow)
-    draw = ImageDraw.Draw(img)
-
-    # Bubble body with subtle top highlight
+    # --- 靛青光标块 ---
+    box = BOLD_CURSOR_BOX if bold else CURSOR_BOX
+    rad = (BOLD_CURSOR_RADIUS if bold else CURSOR_RADIUS) * k
     draw.rounded_rectangle(
-        [bubble_x, bubble_y, bubble_x + bubble_w, bubble_y + bubble_h],
-        radius=bubble_r,
-        fill=coral,
+        [box[0] * k, box[1] * k, box[2] * k, box[3] * k],
+        radius=rad,
+        fill=CURSOR + (255,),
     )
 
-    # Bubble tail (bottom-left)
-    tail_w = int(70 * s)
-    tail_h = int(60 * s)
-    tail_x = bubble_x + int(100 * s)
-    tail_y = bubble_y + bubble_h - int(20 * s)
-    draw.polygon([
-        (tail_x, tail_y),
-        (tail_x - tail_w, tail_y + tail_h),
-        (tail_x + tail_w, tail_y),
-    ], fill=coral)
-
-    # --- White "M" mark inside bubble ---
-    stroke = int(54 * s)
-    white = (255, 255, 255, 255)
-
-    # Coordinates relative to bubble
-    bx, by = bubble_x, bubble_y
-    def px(x: float) -> int:
-        return bx + int(x * bubble_w)
-    def py(y: float) -> int:
-        return by + int(y * bubble_h)
-
-    m_points = [
-        (px(0.28), py(0.35)),  # left top
-        (px(0.28), py(0.72)),  # left bottom
-        (px(0.28), py(0.35)),  # left top again
-        (px(0.50), py(0.72)),  # middle bottom
-        (px(0.72), py(0.35)),  # right top
-        (px(0.72), py(0.72)),  # right bottom
-    ]
-
-    # Draw thick polyline with rounded joints
-    draw.line(m_points, fill=white, width=stroke, joint="curve")
-
-    # Round caps at the three terminal points
-    caps = [m_points[1], m_points[3], m_points[5]]
-    for x, y in caps:
-        r = stroke // 2
-        draw.ellipse([x - r, y - r, x + r, y + r], fill=white)
-
-    return img
+    return tile.resize((target, target), Image.Resampling.LANCZOS)
 
 
 if __name__ == "__main__":
-    # Generate source at 1024
-    source = create_icon(1024)
-
-    # Save 1024x1024 PNG (macOS app icon source)
-    source.save("icon.png", format="PNG")
+    # 1024 母版（macOS / Linux 直接用这张）
+    master = make_master(1024, bold=False)
+    master.save("icon.png", format="PNG")
     print("Created: icon.png (1024x1024)")
 
-    # Generate ICO: Pillow requires all images passed explicitly
+    # 多尺寸 ICO：每个尺寸各自从矢量级母版缩下来，≤32px 用加粗版
     ico_sizes = [16, 24, 32, 48, 64, 128, 256]
-    ico_images = []
-    for s in ico_sizes:
-        ico_images.append(source.resize((s, s), Image.Resampling.LANCZOS))
-
-    ico_images[-1].save(
+    frames = [make_master(s, bold=s <= 32) for s in ico_sizes]
+    frames[-1].save(
         "icon.ico",
         format="ICO",
         sizes=[(s, s) for s in ico_sizes],
-        append_images=ico_images[:-1],
+        append_images=frames[:-1],
     )
-    print("Created: icon.ico (multi-size)")
+    print("Created: icon.ico (16/24/32/48/64/128/256)")
 
-    print("Done!")
+    # 预览：把 16/24/32 放大 8 倍，方便肉眼核对小尺寸是否还认得出
+    strip = Image.new("RGBA", (16 * 8 + 24 * 8 + 32 * 8 + 40, 32 * 8 + 20), (0, 0, 0, 0))
+    x = 10
+    for s in (16, 24, 32):
+        f = make_master(s, bold=True).resize((s * 8, s * 8), Image.Resampling.NEAREST)
+        strip.alpha_composite(f, (x, 10))
+        x += s * 8 + 10
+    strip.save("icon-preview-small.png", format="PNG")
+    print("Created: icon-preview-small.png (小尺寸放大预览)")

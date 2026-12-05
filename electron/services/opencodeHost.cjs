@@ -14,6 +14,7 @@ const path = require('path')
 const mcpConfig = require('./mcpConfig.cjs')
 const opencodeConfig = require('./opencodeConfig.cjs')
 const opencodeEvents = require('./opencodeEvents.cjs')
+const { getDataDir } = require('./database.cjs')
 
 // === 状态 ===
 let host = null              // OpenCode SDK 实例
@@ -21,7 +22,7 @@ let hostStarting = null      // 防并发创建的 promise
 let eventUnsub = null      // 事件订阅退订句柄
 
 function logPath() {
-  try { return path.join(path.dirname(app.getPath('exe')), 'mimo-debug.log') } catch { return null }
+  try { return path.join(path.dirname(app.getPath('exe')), 'xiake-debug.log') } catch { return null }
 }
 function debugLog(...args) {
   const msg = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')
@@ -44,6 +45,77 @@ function emit(payload) {
   }
 }
 
+// === 内核独立库 ===
+// 内核默认把库放在 ~/.local/share/opencode/opencode.db（与官方桌面端 / CLI 共用），
+// 嵌入 SDK 不传参时更是走内存库（会话与凭据都不落盘，重启即丢）。
+// 这里固定用应用自己的库：与桌面端互不干扰，账号登录与凭据只属于本应用。
+function kernelDbPath() {
+  const dir = path.join(getDataDir(), 'opencode')
+  try { fs.mkdirSync(dir, { recursive: true }) } catch (e) { debugError('[engine] 创建内核数据目录失败:', e.message) }
+  return path.join(dir, 'opencode.db')
+}
+
+// 内核的 integration / provider / model 目录是异步就绪的（实测创建后 2–20s 才填充）。
+// 账号相关操作必须等目录到位，否则 oauth.connect 会报 Integration not found / 500。
+async function waitForKernelReady(oc, timeoutMs = 60000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const r = await oc.integration.list()
+      const list = r?.data ?? r ?? []
+      if (Array.isArray(list) && list.length > 0) return true
+    } catch {}
+    await new Promise((res) => setTimeout(res, 500))
+  }
+  return false
+}
+
+// 内核首次建库时会自己把 auth.json 迁进凭据库（拦不住），其中过期的账号 / 计划 key 会
+// 遮蔽账号连接、让免费模型报「API key 已过期」、让 Go 模型 401。这里只删这两类 integration
+// 的 key 型凭据，应用内登录得到的 oauth 凭据保留；日志只出现 credential id，不出现密钥值。
+async function pruneLegacyAccountKeys(oc) {
+  let list = []
+  for (let i = 0; i < 6; i++) {
+    try {
+      const r = await oc.credential.list()
+      const arr = r?.data ?? r ?? []
+      if (Array.isArray(arr) && arr.length) { list = arr; break }
+    } catch (e) {
+      debugError('[engine] credential.list 失败:', e.message)
+    }
+    await new Promise((res) => setTimeout(res, 500))
+  }
+  const stale = list.filter((c) => LEGACY_ACCOUNT_INTEGRATIONS.includes(c?.integrationID) && c?.value?.type === 'key')
+  for (const c of stale) {
+    try {
+      await oc.credential.remove({ credentialID: c.id })
+      debugLog(`[engine] 已移除过期的 ${c.integrationID} key 凭据: ${c.id}`)
+    } catch (e) {
+      debugError(`[engine] 移除 opencode key 凭据 ${c.id} 失败:`, e.message)
+    }
+  }
+  return stale.length
+}
+
+// 幂等：宿主启动后台跑一次，账号 IPC 再 await 同一个 promise（避免启动被目录就绪卡住）
+let prunePromise = null
+function ensureLegacyAccountKeysPruned(oc) {
+  if (!prunePromise) {
+    prunePromise = (async () => {
+      const ready = await waitForKernelReady(oc)
+      if (!ready) {
+        debugLog('[engine] 内核目录未在超时内就绪，跳过过期账号 key 清理')
+        return 0
+      }
+      return pruneLegacyAccountKeys(oc)
+    })().catch((e) => {
+      debugError('[engine] 清理过期账号 key 凭据失败:', e.message)
+      return 0
+    })
+  }
+  return prunePromise
+}
+
 // === 凭据 / 模型参数 → opencode v2 配置文件 ===
 // 合并与写盘逻辑在 opencodeConfig.cjs（纯逻辑、可单测）：jsonc-parser 只改变化的节点，用户手写注释原样保留；
 // 无实际变化不写盘。返回 { ok, changed, error } —— changed=false 同时意味着「不用重启宿主」
@@ -54,12 +126,91 @@ function syncOpenCodeConfig(keys, params, modelsByProvider) {
   else debugLog('[engine] opencode config 无变化，跳过写盘（保留用户注释）')
   return r
 }
+function isRecord(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v)
+}
+
+// 配置真变了才重启宿主：内核只在启动时读 opencode.jsonc，agents / commands / 其它配置项都要重载才生效
+async function restartHostIfChanged(changed) {
+  if (!changed || !host) return false
+  await stopHost()
+  await ensureHost()
+  return true
+}
 
 // === v2 事件 → 应用归一化词表 ===
 // 翻译逻辑在 opencodeEvents.cjs（纯逻辑、可单测）：只转发信号类事件（收尾 / 失败 / 权限 / 重命名 / 删除），
 // 消息内容由渲染层轮询 message.list 取得 —— 两条路不走同一种内容，避免重复出文出卡
 
 // === 宿主生命周期 ===
+
+// === 把 opencode CLI 的登录凭据（auth.json）补进 v2 凭据库 ===
+// v2 只在数据库迁移时导入一次 auth.json；用户之后才 `opencode auth login` 的 Key 永远进不来，
+// 于是宿主拿不到账号凭据：Go 计划这类 Provider 整个不出现，免费模型也只能用匿名 public key
+// （额度极小，直连上游会 429 FreeUsageLimitError）。这里在宿主创建后做一次幂等补导：
+// 已在凭据库里的 integration 不动，只补缺失的；只处理 type=api 的条目；日志里只出现 id，不出现密钥值。
+// 账号 / 计划类凭据走应用内登录（engine:account:*）：auth.json 里的 opencode key 会让免费模型
+// 报「API key 已过期」并遮蔽账号连接；opencode-go 的计划 key 同样已过期（账号也没有 Go 订阅），
+// 留着只会让 Go 模型 401 —— 两者一律不补导。
+const LEGACY_ACCOUNT_INTEGRATIONS = ['opencode', 'opencode-go']
+const LEGACY_IMPORT_SKIP = new Set(LEGACY_ACCOUNT_INTEGRATIONS)
+
+async function importLegacyCredentials(oc) {
+  const home = (() => { try { return app.getPath('home') } catch { return process.env.USERPROFILE || process.env.HOME || '' } })()
+  const candidates = [
+    process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, 'opencode', 'auth.json') : null,
+    home ? path.join(home, '.local', 'share', 'opencode', 'auth.json') : null,
+    home ? path.join(home, '.opencode', 'auth.json') : null,
+  ].filter(Boolean)
+
+  const file = candidates.find((p) => { try { return fs.existsSync(p) } catch { return false } })
+  if (!file) return
+
+  let parsed
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch (e) {
+    debugError('[engine] legacy auth.json 解析失败，跳过导入:', e.message)
+    return
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+
+  let existing = new Set()
+  try {
+    const r = await oc.credential.list()
+    const list = r?.data ?? r ?? []
+    for (const c of Array.isArray(list) ? list : []) existing.add(c?.integrationID)
+  } catch (e) {
+    debugError('[engine] credential.list 失败，跳过导入:', e.message)
+    return
+  }
+
+  for (const [id, entry] of Object.entries(parsed)) {
+    if (LEGACY_IMPORT_SKIP.has(id)) {
+      debugLog(`[engine] legacy credential ${id} 走应用内登录，跳过补导`)
+      continue
+    }
+    if (existing.has(id)) continue
+    if (!entry || entry.type !== 'api' || typeof entry.key !== 'string' || !entry.key) {
+      debugLog(`[engine] legacy credential ${id} 不是 api key 条目，跳过`)
+      continue
+    }
+    try {
+      const created = await oc.credential.create({
+        integrationID: id,
+        label: id,
+        value: { type: 'key', key: entry.key },
+      })
+      const cred = created?.data ?? created
+      if (cred?.id && cred.active !== true) {
+        await oc.credential.activate({ credentialID: cred.id })
+      }
+      debugLog(`[engine] 已从 auth.json 补导凭据: ${id}`)
+    } catch (e) {
+      debugError(`[engine] 补导凭据 ${id} 失败:`, e.message)
+    }
+  }
+}
 
 async function createHost() {
   debugLog('[engine] creating OpenCode SDK host...')
@@ -75,8 +226,13 @@ async function createHost() {
   // photon wasm 资产走环境变量（加载器 env 优先，绕开打包后的相对解析）
   process.env.OPENCODE_PHOTON_WASM_PATH = path.join(path.dirname(bundlePath), 'photon_rs_bg.wasm')
   const mod = await import(pathToFileURL(bundlePath).href)
-  const oc = await mod.OpenCode.create()
-  debugLog(`[engine] OpenCode host created in ${Date.now() - t0}ms`)
+  const dbPath = kernelDbPath()
+  const oc = await mod.OpenCode.create({ database: { path: dbPath } })
+  debugLog(`[engine] OpenCode host created in ${Date.now() - t0}ms (db: ${dbPath})`)
+  await importLegacyCredentials(oc)
+  // 内核迁移带进来的过期账号 / 计划 key：后台清理，不阻塞宿主创建
+  prunePromise = null
+  ensureLegacyAccountKeysPruned(oc)
 
   // 事件泵
   ;(async () => {
@@ -146,10 +302,49 @@ function register() {
 
   ipcMain.handle('engine:stopHost', async () => { await stopHost(); return { ok: true } })
 
-  ipcMain.handle('engine:session:list', async () => {
+  ipcMain.handle('engine:session:list', async (_e, opts) => {
     if (!host) return []
-    const r = await host.session.list()
+    // archived 过滤交给内核：归档会话不该混在主列表里
+    const r = opts ? await host.session.list(opts) : await host.session.list()
     return r.data ?? r ?? []
+  })
+
+  // 会话改动（session.diff）：返回 [{ file, patch, additions, deletions, status, more? }]
+  ipcMain.handle('engine:session:diff', async (_e, args) => {
+    if (!host) return []
+    const { sessionID, from, to, context } = args ?? {}
+    if (!sessionID) return []
+    try {
+      const r = await host.session.diff({ sessionID, from, to, context })
+      return r?.data ?? r ?? []
+    } catch (e) {
+      debugError('[engine] session.diff failed:', e.message)
+      return []
+    }
+  })
+
+  // 「始终允许」落地的已保存授权（permission.saved.*）
+  ipcMain.handle('engine:permission:saved:list', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.permission.saved.list()
+      return { ok: true, data: r?.data ?? r ?? [] }
+    } catch (e) {
+      debugError('[engine] permission.saved.list failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:permission:saved:remove', async (_e, id) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    if (!id) return { ok: false, error: 'missing id' }
+    try {
+      await host.permission.saved.remove({ id })
+      return { ok: true }
+    } catch (e) {
+      debugError('[engine] permission.saved.remove failed:', e.message)
+      return { ok: false, error: e.message }
+    }
   })
 
   ipcMain.handle('engine:session:create', async (_e, opts) => {
@@ -182,7 +377,7 @@ function register() {
 
   ipcMain.handle('engine:session:prompt', async (_e, args) => {
     if (!host) throw new Error('host not running')
-    const { sessionID, text, files, model } = args ?? {}
+    const { sessionID, text, files, model, skills } = args ?? {}
     // v2 的模型选择在会话上（prompt 不带 model 参数）——模型变化时先 switchModel。
     // switchModel 的 model 形状 = { providerID, id }（实测探针确认，modelID 键名会报 Missing key）
     if (model?.providerID && model?.modelID) {
@@ -193,7 +388,11 @@ function register() {
       }
     }
     // files 直传 SDK（PromptInput.files：{ uri, name? }，uri 支持 file: / data: URL，单个上限 20MB）
-    const r = await host.session.prompt(files?.length ? { sessionID, text, files } : { sessionID, text })
+    // skills 是输入框 @ 提及的技能（PromptInput.skills：{ id, mention? }）
+    const payload = { sessionID, text }
+    if (files?.length) payload.files = files
+    if (skills?.length) payload.skills = skills
+    const r = await host.session.prompt(payload)
     return r.data ?? r
   })
 
@@ -243,6 +442,103 @@ function register() {
     } catch (e) {
       debugError('[engine] providers from config failed:', e.message)
       return []
+    }
+  })
+
+  // 内核自带目录：opencode 官方端点的免费模型只在 model.list 里，
+  // 配置流（config.get）读不到 —— 没有 Key 时内核会自动启用它并关掉收费模型
+  ipcMain.handle('engine:models', async () => {
+    if (!host) return []
+    try {
+      const r = await host.model.list()
+      const list = r?.data ?? r ?? []
+      return Array.isArray(list) ? list : []
+    } catch (e) {
+      debugError('[engine] model.list failed:', e.message)
+      return []
+    }
+  })
+
+  ipcMain.handle('engine:modelDefault', async () => {
+    if (!host) return null
+    try {
+      const r = await host.model.default()
+      return r?.data ?? r ?? null
+    } catch (e) {
+      debugError('[engine] model.default failed:', e.message)
+      return null
+    }
+  })
+
+  ipcMain.handle('engine:agents', async () => {
+    if (!host) return []
+    try {
+      const r = await host.agent.list()
+      const list = r?.data ?? r ?? []
+      return Array.isArray(list) ? list : []
+    } catch (e) {
+      debugError('[engine] agent.list failed:', e.message)
+      return []
+    }
+  })
+
+  ipcMain.handle('engine:commands', async () => {
+    if (!host) return []
+    try {
+      const r = await host.command.list()
+      const list = r?.data ?? r ?? []
+      return Array.isArray(list) ? list : []
+    } catch (e) {
+      debugError('[engine] command.list failed:', e.message)
+      return []
+    }
+  })
+
+  ipcMain.handle('engine:sessionCompact', async (_e, sessionID) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.session.compact({ sessionID })
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] session.compact failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:sessionFork', async (_e, sessionID) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.session.fork({ sessionID })
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] session.fork failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:switchAgent', async (_e, sessionID, agent) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      await host.session.switchAgent({ sessionID, agent })
+      return { ok: true }
+    } catch (e) {
+      debugError('[engine] session.switchAgent failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // 内核命令（command.list 里的 /init、/review 等）：走 session.command，
+  // 它和 prompt 一样会起一轮执行，渲染层需要在调用后自己开始轮询回放
+  ipcMain.handle('engine:sessionCommand', async (_e, args) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    const { sessionID, name, text } = args ?? {}
+    if (!sessionID || !name) return { ok: false, error: 'missing sessionID or name' }
+    try {
+      await host.session.command({ sessionID, name, text: text ?? '' })
+      return { ok: true }
+    } catch (e) {
+      debugError('[engine] session.command failed:', e.message)
+      return { ok: false, error: e.message }
     }
   })
 
@@ -300,6 +596,94 @@ function register() {
       return { ok: false, error: e.message }
     }
   })
+  // === OpenCode 账号（device 登录）===
+  // 账号连接决定免费模型走账号额度还是匿名 public key；凭据只落在应用自己的内核库里。
+  const OPENCODE_INTEGRATION = 'opencode'
+
+  async function opencodeCredential(oc) {
+    const r = await oc.credential.list()
+    const list = r?.data ?? r ?? []
+    return (Array.isArray(list) ? list : []).find((c) => c?.integrationID === OPENCODE_INTEGRATION && c?.active !== false) ?? null
+  }
+
+  ipcMain.handle('engine:account:status', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      await ensureLegacyAccountKeysPruned(host)
+      const cred = await opencodeCredential(host)
+      return { ok: true, connected: !!cred, type: cred?.value?.type ?? null, label: cred?.label ?? null }
+    } catch (e) {
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:account:login:start', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const ready = await waitForKernelReady(host)
+      if (!ready) return { ok: false, error: '内核目录尚未就绪，请稍后重试' }
+      const r = await host.integration.oauth.connect({
+        integrationID: OPENCODE_INTEGRATION,
+        methodID: 'device',
+        label: 'Default',
+      })
+      const a = r?.data ?? r
+      return {
+        ok: true,
+        attemptID: a?.attemptID,
+        url: a?.url,
+        instructions: a?.instructions ?? '',
+        expires: a?.time?.expires ?? null,
+      }
+    } catch (e) {
+      debugError('[engine] account login start failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:account:login:status', async (_e, attemptID) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    if (!attemptID) return { ok: false, error: 'missing attemptID' }
+    try {
+      const r = await host.integration.oauth.status({ integrationID: OPENCODE_INTEGRATION, attemptID })
+      const s = r?.data ?? r
+      return { ok: true, status: s?.status ?? 'pending', message: s?.message ?? null }
+    } catch (e) {
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:account:login:cancel', async (_e, attemptID) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    if (!attemptID) return { ok: false, error: 'missing attemptID' }
+    try {
+      await host.integration.oauth.cancel({ integrationID: OPENCODE_INTEGRATION, attemptID })
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:account:logout', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.credential.list()
+      const list = r?.data ?? r ?? []
+      const mine = (Array.isArray(list) ? list : []).filter((c) => c?.integrationID === OPENCODE_INTEGRATION)
+      for (const c of mine) {
+        try {
+          await host.credential.remove({ credentialID: c.id })
+        } catch (e) {
+          debugError(`[engine] 移除 opencode 凭据 ${c.id} 失败:`, e.message)
+        }
+      }
+      debugLog(`[engine] 已退出 OpenCode 账号（移除 ${mine.length} 条凭据）`)
+      return { ok: true, removed: mine.length }
+    } catch (e) {
+      return { ok: false, error: e.message }
+    }
+  })
+
   ipcMain.handle('engine:setAuth', async (_e, providerID, apiKey) => {
     // 借 secret 的解密存量合并（含本次传入的），写入 opencode v2 配置并重建宿主
     let keys = {}
@@ -327,6 +711,112 @@ function register() {
     if (!r.ok) return { ok: false, error: r.error }
     if (r.changed && host) { await stopHost(); await ensureHost() }
     return { ok: true }
+  })
+
+  // === 内核配置（opencode.jsonc）通用读写 ===
+  // agents / commands 与其它根键都落在这一份文件里；写入走 opencodeConfig（只改目标节点、
+  // 保留用户手写注释、语义无变化不落盘）。配置真变了才重启宿主。
+  ipcMain.handle('engine:config:read', async () => {
+    try {
+      return Object.assign({ ok: true }, opencodeConfig.readSnapshot())
+    } catch (e) {
+      debugError('[engine] config read failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:config:write', async (_e, payload) => {
+    try {
+      const text = typeof payload?.text === 'string' ? payload.text : ''
+      const r = opencodeConfig.writeText(text)
+      if (!r.ok) return { ok: false, error: r.error }
+      const restarted = await restartHostIfChanged(r.changed)
+      return { ok: true, changed: !!r.changed, restarted }
+    } catch (e) {
+      debugError('[engine] config write failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // 自定义 Agent：agents.<name>（内核 v2 schema 的键是复数）
+  ipcMain.handle('engine:config:agent:save', async (_e, input) => {
+    try {
+      const snap = opencodeConfig.readSnapshot()
+      const name = typeof input?.name === 'string' ? input.name.trim() : ''
+      const container = isRecord(snap.data?.agents) ? snap.data.agents : {}
+      const built = opencodeConfig.buildAgentEntry(container[name], input || {})
+      if (built.error) return { ok: false, error: built.error }
+      const r = opencodeConfig.setNode(['agents', built.name], built.entry)
+      if (!r.ok) return { ok: false, error: r.error }
+      const restarted = await restartHostIfChanged(r.changed)
+      return { ok: true, changed: !!r.changed, restarted }
+    } catch (e) {
+      debugError('[engine] agent save failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:config:agent:remove', async (_e, name) => {
+    try {
+      const key = typeof name === 'string' ? name.trim() : ''
+      if (!key) return { ok: false, error: '名称不能为空' }
+      const r = opencodeConfig.setNode(['agents', key], undefined)
+      if (!r.ok) return { ok: false, error: r.error }
+      const restarted = await restartHostIfChanged(r.changed)
+      return { ok: true, changed: !!r.changed, restarted }
+    } catch (e) {
+      debugError('[engine] agent remove failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // 内核命令：commands.<name>（template 必填）
+  ipcMain.handle('engine:config:command:save', async (_e, input) => {
+    try {
+      const snap = opencodeConfig.readSnapshot()
+      const name = typeof input?.name === 'string' ? input.name.trim() : ''
+      const container = isRecord(snap.data?.commands) ? snap.data.commands : {}
+      const built = opencodeConfig.buildCommandEntry(container[name], input || {})
+      if (built.error) return { ok: false, error: built.error }
+      const r = opencodeConfig.setNode(['commands', built.name], built.entry)
+      if (!r.ok) return { ok: false, error: r.error }
+      const restarted = await restartHostIfChanged(r.changed)
+      return { ok: true, changed: !!r.changed, restarted }
+    } catch (e) {
+      debugError('[engine] command save failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:config:command:remove', async (_e, name) => {
+    try {
+      const key = typeof name === 'string' ? name.trim() : ''
+      if (!key) return { ok: false, error: '名称不能为空' }
+      const r = opencodeConfig.setNode(['commands', key], undefined)
+      if (!r.ok) return { ok: false, error: r.error }
+      const restarted = await restartHostIfChanged(r.changed)
+      return { ok: true, changed: !!r.changed, restarted }
+    } catch (e) {
+      debugError('[engine] command remove failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // 内核凭据删除：显式摘掉 opencode.jsonc 里该 provider 的 apiKey（顶层与 options 两种写法都摘），
+  // 并清掉加密存储里的那份。不依赖 appManagedProviders 记账 —— 用户手写进配置的凭据也删得掉。
+  ipcMain.handle('engine:removeAuth', async (_e, providerID) => {
+    const id = typeof providerID === 'string' ? providerID.trim() : ''
+    if (!id) return { ok: false, error: 'provider 名称不能为空' }
+    try {
+      try { require('./secret.cjs').deleteApiKey(id) } catch {}
+      const r = opencodeConfig.removeProviderCredential(id)
+      if (!r.ok) return { ok: false, error: r.error }
+      const restarted = await restartHostIfChanged(r.changed)
+      return { ok: true, changed: !!r.changed, restarted }
+    } catch (e) {
+      debugError('[engine] removeAuth failed:', e.message)
+      return { ok: false, error: e.message }
+    }
   })
 }
 

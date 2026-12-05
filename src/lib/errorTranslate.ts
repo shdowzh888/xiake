@@ -149,3 +149,30 @@ export function formatTranslatedError(t: TranslatedError): string {
   if (t.category === 'unknown') return t.friendly
   return t.suggestion ? `${t.friendly} — ${t.suggestion}` : t.friendly
 }
+
+/** 结构化错误条目：状态条与失败气泡的「引导卡片」都靠它决定给什么下一步 */
+export interface ChatErrorInfo {
+  category: TranslatedError['category']
+  friendly: string
+  suggestion?: string
+  raw: string
+  sessionID?: string | null
+  /** 记录时刻（ms） */
+  at: number
+}
+
+export function toErrorInfo(t: TranslatedError, sessionID?: string | null): ChatErrorInfo {
+  return {
+    category: t.category,
+    friendly: t.friendly,
+    suggestion: t.suggestion,
+    raw: t.raw,
+    sessionID: sessionID ?? null,
+    at: Date.now(),
+  }
+}
+
+/** 这类错误「稍后重试」解决不了，得让用户去配模型 / 登录账号 */
+export function needsModelSetup(category: TranslatedError['category']): boolean {
+  return category === 'quota-exhausted' || category === 'auth' || category === 'rate-limit'
+}

@@ -1,9 +1,13 @@
 // ChatView 入口 — 基于 OpenCode v2 内核的实时聊天
 // SSE + 连接初始化已移至 App.tsx，此处只读状态
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useChatStore } from '@/stores/chatStore'
 import ConversationList from './ConversationList'
+import ArchivedSessionsModal from './ArchivedSessionsModal'
+import SessionDiffModal from './SessionDiffModal'
+import PermissionsModal from './PermissionsModal'
+import { OPEN_ARCHIVED_EVENT, OPEN_PERMISSIONS_EVENT, OPEN_SESSION_DIFF_EVENT } from '@/lib/guides'
 import ChatHeader from './ChatHeader'
 import ChatStatusBar from './ChatStatusBar'
 import MessageList from './MessageList'
@@ -27,26 +31,53 @@ export default function ChatView() {
 
   const showEmpty = !currentSessionID || !messages.length
 
+  // 三个会话级面板：本体挂在这里（弹层是 fixed 定位，不能塞进输入框那棵带裁剪的子树），
+  // 触发方（工具菜单 / 会话列表）只发事件
+  const [archivedOpen, setArchivedOpen] = useState(false)
+  const [diffOpen, setDiffOpen] = useState(false)
+  const [permissionsOpen, setPermissionsOpen] = useState(false)
+
+  useEffect(() => {
+    const openArchived = () => setArchivedOpen(true)
+    const openDiff = () => setDiffOpen(true)
+    const openPermissions = () => setPermissionsOpen(true)
+    window.addEventListener(OPEN_ARCHIVED_EVENT, openArchived)
+    window.addEventListener(OPEN_SESSION_DIFF_EVENT, openDiff)
+    window.addEventListener(OPEN_PERMISSIONS_EVENT, openPermissions)
+    return () => {
+      window.removeEventListener(OPEN_ARCHIVED_EVENT, openArchived)
+      window.removeEventListener(OPEN_SESSION_DIFF_EVENT, openDiff)
+      window.removeEventListener(OPEN_PERMISSIONS_EVENT, openPermissions)
+    }
+  }, [])
+
   return (
-    <div className="flex h-full">
+    <div className="flex h-full bg-mc-chrome">
       {/* 对话列表 */}
       <ConversationList />
 
-      {/* 主聊天区 */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <ChatHeader />
-
+      {/* 主聊天区：内容面 */}
+      <div className="relative flex-1 flex flex-col min-w-0 bg-mc-surface">
         {/* 单一状态条 — 只在异常 / 初始化 / 离线时显示 */}
         <ChatStatusBar hasMessages={!showEmpty} />
 
-        {showEmpty ? (
-          <EmptyState />
-        ) : (
-          <MessageList />
-        )}
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          {/* 顶栏浮在内容之上：消息滑到栏下时被材质虚化，而不是被一条线硬生生截断 */}
+          <div className="absolute inset-x-0 top-0 z-20 pointer-events-none">
+            <div className="pointer-events-auto">
+              <ChatHeader />
+            </div>
+          </div>
 
-        <MessageInput />
+          {showEmpty ? <EmptyState /> : <MessageList />}
+          <MessageInput />
+        </div>
       </div>
+
+      {/* 打开时才挂载：面板靠首次渲染进入「读取中」，不用在 effect 里同步改状态 */}
+      {archivedOpen && <ArchivedSessionsModal onClose={() => setArchivedOpen(false)} />}
+      {diffOpen && <SessionDiffModal onClose={() => setDiffOpen(false)} />}
+      {permissionsOpen && <PermissionsModal onClose={() => setPermissionsOpen(false)} />}
     </div>
   )
 }

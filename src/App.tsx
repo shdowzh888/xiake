@@ -25,7 +25,7 @@ const viewMap: Record<ViewId, React.ComponentType> = {
   settings: SettingsView,
 }
 
-// 全局初始化标记，确保 SSE + 连接只初始化一次
+// 连接标记：连接内核 + 同步 Key 有副作用，整个应用生命周期只做一次
 let _appInitialized = false
 
 function App() {
@@ -68,23 +68,22 @@ function App() {
     })
   }, [])
 
-  // 全局初始化：事件订阅 + 连接内核（只执行一次，切换视图不会重复）
+  // 全局初始化：事件订阅 + 连接内核（切换视图不会重复）
+  // 事件订阅每次挂载都重新建立：React StrictMode（仅开发态）会挂载 → 清理 → 再挂载，
+  // 若靠标记跳过，清理时解除的订阅就再也回不来，轮询回放与权限问答全部收不到
   useEffect(() => {
-    if (_appInitialized || !isElectron()) return
-    _appInitialized = true
+    if (!isElectron()) return
 
-    let unsubSSE: (() => void) | undefined
-    ;(async () => {
-      const initSSE = useChatStore.getState().initSSE
-      const loadSessions = useChatStore.getState().loadSessions
-      unsubSSE = initSSE()
+    const unsubSSE = useChatStore.getState().initSSE()
 
+    if (!_appInitialized) {
+      _appInitialized = true
       connectToServer().then(connected => {
-        if (connected) loadSessions()
+        if (connected) useChatStore.getState().loadSessions()
       })
-    })()
+    }
 
-    return () => { unsubSSE?.() }
+    return () => { unsubSSE() }
   }, [])
 
   // 检查是否首次启动

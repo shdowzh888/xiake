@@ -1,9 +1,8 @@
 // 权限确认对话框
 // 当 agent 请求执行敏感操作时，显示此对话框让用户确认
-//
-// Phase 3 T3.8：改用 brand 色描边 + Button 组件
+// 渲染在消息区内部、贴着输入框上沿：不遮挡输入框，也不会盖住窗口右下角的其它浮层
 
-import type { PermissionRequest } from '@/lib/mimoTypes'
+import type { PermissionRequest } from '@/lib/xiakeTypes'
 import { useChatStore } from '@/stores/chatStore'
 import { Shield, ShieldCheck, ShieldX, Terminal, FileText, Eye } from 'lucide-react'
 import Button from '@/components/ui/Button'
@@ -17,10 +16,12 @@ export default function PermissionDialog() {
   if (allRequests.length === 0) return null
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
-      {allRequests.map((req) => (
-        <PermissionCard key={req.id} request={req} onReply={(reply) => replyPermission(req.sessionID, req.id, reply)} />
-      ))}
+    <div className="absolute inset-x-0 bottom-3 z-30 flex justify-center px-4 pointer-events-none">
+      <div className="pointer-events-auto w-full max-w-[28rem] flex flex-col gap-2">
+        {allRequests.map((req) => (
+          <PermissionCard key={req.id} request={req} onReply={(reply) => replyPermission(req.sessionID, req.id, reply)} />
+        ))}
+      </div>
     </div>
   )
 }
@@ -38,60 +39,42 @@ function PermissionCard({ request, onReply }: { request: PermissionRequest; onRe
 
   // 从 patterns 提取目标信息
   const target = patterns.length > 0 ? patterns.join(', ') : ''
-  const toolName = tool ? `工具: ${tool.callID.slice(0, 8)}...` : ''
+  const toolName = tool ? `工具调用: ${tool.callID.slice(0, 8)}…` : ''
   const PermissionIcon = getPermissionIcon(permission)
 
   return (
-    <div className="bg-mc-surface border border-mc-brand/40 rounded-xl shadow-2xl shadow-mc-brand/10 overflow-hidden animate-slide-up">
-      {/* Header */}
-      <div className="flex items-center gap-2 px-4 py-2.5 bg-mc-brand-soft">
-        <PermissionIcon size={14} className="text-mc-brand" />
-        <span className="text-xs font-medium text-mc-text">Agent 请求权限</span>
-      </div>
-
+    <div className="animate-slide-up overflow-hidden rounded-2xl bg-mc-surface shadow-mc-popover">
       {/* Body */}
-      <div className="px-4 py-3 space-y-1.5">
-        <div className="text-sm text-mc-text">
-          允许执行: <span className="font-mono text-mc-brand">{permission}</span>
+      <div className="flex items-start gap-3 px-4 pt-4 pb-1">
+        <span className="w-8 h-8 rounded-[10px] bg-mc-accent/10 text-mc-accent flex items-center justify-center shrink-0">
+          <PermissionIcon size={16} strokeWidth={1.75} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-semibold text-mc-text">需要你的确认</div>
+          <p className="mt-1 text-xs leading-relaxed text-mc-text-secondary">
+            Agent 想执行 <span className="font-medium text-mc-text">{permission}</span>
+          </p>
+          {target && (
+            <pre className="mt-2 rounded-lg bg-mc-elevated px-2.5 py-1.5 text-xs font-mono text-mc-text whitespace-pre-wrap break-all max-h-24 overflow-y-auto">
+              {target}
+            </pre>
+          )}
+          {toolName && (
+            <div className="mt-1.5 text-2xs text-mc-text-muted">{toolName}</div>
+          )}
         </div>
-        {target && (
-          <div className="text-xs text-mc-text-muted">
-            目标: <span className="font-mono">{target}</span>
-          </div>
-        )}
-        {toolName && (
-          <div className="text-2xs text-mc-text-muted">{toolName}</div>
-        )}
       </div>
 
-      {/* Actions */}
-      <div className="grid grid-cols-3 border-t border-mc-border-subtle">
-        <Button
-          variant="brand"
-          size="sm"
-          onClick={() => onReply('once')}
-          icon={<Shield size={11} />}
-          className="rounded-none border-r border-mc-brand/20"
-        >
-          仅本次
+      {/* Actions — 主操作「仅本次」放最右（与系统弹窗惯例一致），「拒绝」放最左拉开距离 */}
+      <div className="flex items-center justify-end gap-2 px-4 pb-3.5 pt-2.5">
+        <Button variant="ghost" size="sm" onClick={() => onReply('reject')} icon={<ShieldX size={11} />}>
+          拒绝
         </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => onReply('always')}
-          icon={<ShieldCheck size={11} />}
-          className="rounded-none border-r border-mc-border-subtle"
-        >
+        <Button variant="secondary" size="sm" onClick={() => onReply('always')} icon={<ShieldCheck size={11} />}>
           始终
         </Button>
-        <Button
-          variant="danger"
-          size="sm"
-          onClick={() => onReply('reject')}
-          icon={<ShieldX size={11} />}
-          className="rounded-none"
-        >
-          拒绝
+        <Button variant="brand" size="sm" onClick={() => onReply('once')} icon={<Shield size={11} />}>
+          仅本次
         </Button>
       </div>
     </div>

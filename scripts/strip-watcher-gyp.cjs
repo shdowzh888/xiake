@@ -6,7 +6,7 @@ const fs = require('fs')
 const path = require('path')
 
 const gyp = path.join(__dirname, '..', 'node_modules', '@parcel', 'watcher', 'binding.gyp')
-const disabled = gyp + '.disabled-by-mimo-studio'
+const disabled = gyp + '.disabled-by-xiake'
 
 try {
   if (fs.existsSync(gyp)) {

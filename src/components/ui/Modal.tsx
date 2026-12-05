@@ -13,23 +13,23 @@ export default function Modal({ open, onClose, title, children, width = 'max-w-m
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center animate-fade-in">
-      {/* Backdrop */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center animate-fade-in" role="dialog" aria-modal="true">
+      {/* Backdrop — 压暗 + 模糊，把注意力收束到弹窗 */}
       <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+        className="absolute inset-0 bg-black/40 backdrop-blur-[6px]"
         onClick={onClose}
       />
       {/* Content */}
-      <div className={`relative ${width} w-full mx-4 bg-mc-surface border border-mc-border rounded-2xl shadow-xl animate-modal-in max-h-[85vh] overflow-hidden flex flex-col`}>
+      <div className={`relative ${width} w-full mx-4 bg-mc-surface rounded-2xl shadow-mc-popover animate-modal-in max-h-[85vh] overflow-hidden flex flex-col`}>
         {title && (
-          <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-mc-border-subtle">
-            <h2 className="text-sm font-semibold text-mc-text tracking-tight">{title}</h2>
+          <div className="shrink-0 flex items-center justify-between pl-5 pr-3 py-2.5 border-b border-mc-separator">
+            <h2 className="text-sm font-semibold tracking-heading text-mc-text">{title}</h2>
             <button
               onClick={onClose}
-              className="p-1 text-mc-text-muted hover:text-mc-text hover:bg-mc-hover transition-colors rounded"
+              className="mc-press p-1.5 text-mc-text-muted hover:text-mc-text hover:bg-mc-hover rounded-md cursor-pointer"
               aria-label="关闭"
             >
-              <X size={15} strokeWidth={1.5} />
+              <X size={14} strokeWidth={1.75} />
             </button>
           </div>
         )}

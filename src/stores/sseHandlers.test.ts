@@ -21,7 +21,7 @@ import {
   SSE_HANDLER_MAP,
 } from '@/stores/sseHandlers'
 import type { ChatState } from '@/stores/chatStore'
-import type { TextPart, MessageWithParts, Part, SSEEventPayload } from '@/lib/mimoTypes'
+import type { TextPart, MessageWithParts, Part, SSEEventPayload } from '@/lib/xiakeTypes'
 
 // ── fixtures ──
 
@@ -59,7 +59,7 @@ function makeState(over: Partial<ChatState> = {}): ChatState {
     permissionRequests: {},
     sessionDiffs: {},
     lastError: null,
-    currentProvider: 'mimo',
+    currentProvider: 'xiake',
     currentModel: '',
     availableProviders: [],
     draftAttachments: {},

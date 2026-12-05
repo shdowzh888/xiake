@@ -11,8 +11,8 @@
 ## 开发环境
 
 ```bash
-git clone git@gitee.com:shdowzh/mimo-studio.git
-cd mimo-studio
+git clone git@gitee.com:shdowzh/xiake.git
+cd xiake
 npm install
 npm run electron:dev
 ```
@@ -20,7 +20,7 @@ npm run electron:dev
 ## 项目结构
 
 ```
-mimo-studio/
+xiake/
 ├── electron/            # Electron 主进程
 │   ├── main.cjs         # 入口、窗口、IPC
 │   ├── preload.cjs      # contextBridge

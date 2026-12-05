@@ -15,9 +15,9 @@ Thumbs.db
 # Bundled CLI binaries (downloaded at build time)
 cli/
 
-# Compiled opencode server for embedded mode (built from MiMo Code fork)
+# Compiled opencode server for embedded mode (built from the old fork)
 opencode-dist/
-.mimocode/
+.xiake/
 
 # Agent 工具的本地状态目录（会话续跑记录 / 插件根），不入库
 .omo/

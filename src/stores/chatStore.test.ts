@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // mock 掉所有外部依赖
-// 内核：chatStore/chatFlow 走 getEngine()。此前这里 mock 的是已删除的 mimoClient，
+// 内核：chatStore/chatFlow 走 getEngine()。此前这里 mock 的是已删除的旧 HTTP/SSE 客户端，
 // 断言恒真、agent 路径零覆盖 —— 现在 mock 真内核，agent 分支才测得到
 const engineMock = vi.hoisted(() => ({
   isConnected: false,

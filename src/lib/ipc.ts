@@ -1,7 +1,15 @@
 // 类型安全的 Electron IPC 客户端
 // 精简版：只保留原生能力和设置；聊天流量经 engine 桥接到主进程的 opencode-v2 宿主
 
-import type { SkillInfo, McpServerConfig, McpServerInput } from './mimoTypes'
+import type {
+  SkillInfo,
+  McpServerConfig,
+  McpServerInput,
+  KernelConfigSnapshot,
+  KernelConfigWriteResult,
+  KernelAgentInput,
+  KernelCommandInput,
+} from './xiakeTypes'
 
 export interface ElectronAPI {
   // === 本地设置 ===
@@ -23,7 +31,8 @@ export interface ElectronAPI {
   engine: {
     ensureHost: () => Promise<{ ok: boolean; reused?: boolean; running?: boolean; error?: string }>
     stopHost: () => Promise<{ ok: boolean }>
-    sessionList: () => Promise<any[]>
+    sessionList: (opts?: { archived?: boolean }) => Promise<any[]>
+    sessionDiff: (args: { sessionID: string; from?: string; to?: string; context?: number }) => Promise<any[]>
     sessionCreate: (opts?: { title?: string; parentID?: string; model?: unknown }) => Promise<any>
     sessionGet: (sessionID: string) => Promise<any>
     sessionUpdate: (sessionID: string, data: Record<string, unknown>) => Promise<any>
@@ -33,13 +42,40 @@ export interface ElectronAPI {
       text: string
       files?: { uri: string; name?: string }[]
       model?: { providerID: string; modelID: string }
+      // @ 提及的技能（内核 PromptInput.skills）
+      skills?: { id: string; mention?: { start: number; end: number; text: string } }[]
     }) => Promise<any>
     sessionAbort: (sessionID: string) => Promise<{ ok: boolean }>
     sessionMessages: (sessionID: string) => Promise<any[]>
     skills: () => Promise<any[]>
     providers: () => Promise<any[]>
+    models: () => Promise<any[]>
+    modelDefault: () => Promise<any>
+    agents: () => Promise<any[]>
+    commands: () => Promise<any[]>
+    sessionCompact: (sessionID: string) => Promise<{ ok: boolean; data?: any; error?: string }>
+    sessionFork: (sessionID: string) => Promise<{ ok: boolean; data?: any; error?: string }>
+    switchAgent: (sessionID: string, agent: string) => Promise<{ ok: boolean; error?: string }>
+    sessionCommand: (args: { sessionID: string; name: string; text?: string }) => Promise<{ ok: boolean; error?: string }>
     permissionReply: (args: { sessionID: string; requestID: string; reply: string; message?: string }) => Promise<{ ok: boolean }>
+    permissionSavedList: () => Promise<{ ok: boolean; data?: any[]; error?: string }>
+    permissionSavedRemove: (id: string) => Promise<{ ok: boolean; error?: string }>
+    // OpenCode 账号（device 登录）：type = 'oauth'（应用内登录）| 'key'（遗留 API key）
+    accountStatus: () => Promise<{ ok: boolean; connected?: boolean; type?: 'oauth' | 'key' | null; label?: string | null; error?: string }>
+    accountLoginStart: () => Promise<{ ok: boolean; attemptID?: string; url?: string; instructions?: string; expires?: number | null; error?: string }>
+    accountLoginStatus: (attemptID: string) => Promise<{ ok: boolean; status?: 'pending' | 'complete' | 'failed' | 'expired'; message?: string | null; error?: string }>
+    accountLoginCancel: (attemptID: string) => Promise<{ ok: boolean; error?: string }>
+    accountLogout: () => Promise<{ ok: boolean; removed?: number; error?: string }>
     setAuth: (providerID: string, apiKey: string) => Promise<{ ok: boolean; error?: string }>
+    // 内核凭据删除：显式摘掉 opencode.jsonc 里该 provider 的 apiKey，并清掉加密存储里的那份
+    removeAuth: (providerID: string) => Promise<KernelConfigWriteResult>
+    // 内核配置（opencode.jsonc）通用读写：agents / commands / 其它根键
+    configRead: () => Promise<KernelConfigSnapshot>
+    configWrite: (text: string) => Promise<KernelConfigWriteResult>
+    agentSave: (input: KernelAgentInput) => Promise<KernelConfigWriteResult>
+    agentRemove: (name: string) => Promise<KernelConfigWriteResult>
+    commandSave: (input: KernelCommandInput) => Promise<KernelConfigWriteResult>
+    commandRemove: (name: string) => Promise<KernelConfigWriteResult>
     syncConfig: (payload: {
       params: Record<string, { baseURL?: string; temperature?: number; maxTokens?: number }>
       modelsByProvider?: Record<string, string[]>

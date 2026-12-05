@@ -1,12 +1,12 @@
 // EngineClient — 内核抽象层
 //
 // 暇客 的聊天流量全部经过这个接口。当前只有 opencode-v2 一个实现
-// （上游 OpenCode v2，@opencode/sdk 进程内宿主，经 IPC 桥接）；mimocode 实现已随 v1.7 单内核收敛移除。
+// （上游 OpenCode v2，@opencode/sdk 进程内宿主，经 IPC 桥接）；旧 fork 内核实现已随 v1.7 单内核收敛移除。
 //
 // 约定：
 // 1. 事件词表以本应用归一化后的 { type, properties } 为准（SSEEventPayload），
 //    各实现负责把内核原生事件翻译成这个词表 —— 消费方（sseHandlers/chatFlow）不感知内核差异。
-// 2. 所有方法签名与 MimoClient 现有公共面一致，这是从实际调用点反推的契约。
+// 2. 所有方法签名与旧 HTTP/SSE 客户端的公共面一致，这是从实际调用点反推的契约。
 
 import type {
   SessionInfo,
@@ -16,11 +16,16 @@ import type {
   FileDiff,
   AgentInfo,
   ProviderInfo,
+  KernelModelInfo,
+  KernelCommandInfo,
+  KernelAgentInfo,
   HealthResponse,
   PermissionReply,
+  KernelPermissionRule,
+  SavedPermission,
   GlobalSSEEvent,
   SSEEventPayload,
-} from '../mimoTypes'
+} from '../xiakeTypes'
 
 export type EventHandler = (payload: SSEEventPayload, event: GlobalSSEEvent) => void
 
@@ -32,6 +37,8 @@ export interface EngineConnectOptions {
 export interface EngineSendMessageOptions {
   model?: { providerID: string; modelID: string }
   agent?: string
+  // @ 提及的技能：内核 PromptInput.skills 只认 { id, mention? }，文本里的 @name 才是给模型看的
+  skills?: { id: string }[]
 }
 
 export interface EngineClient {
@@ -46,10 +53,10 @@ export interface EngineClient {
   on(eventType: string, handler: EventHandler): () => void
 
   // === Session API ===
-  listSessions(): Promise<SessionInfo[]>
+  listSessions(opts?: { archived?: boolean }): Promise<SessionInfo[]>
   createSession(opts?: { title?: string; parentID?: string; contextFrom?: string }): Promise<SessionInfo>
   getSession(sessionID: string): Promise<SessionInfo>
-  updateSession(sessionID: string, data: { title?: string; permission?: unknown; time?: { archived?: number } }): Promise<SessionInfo>
+  updateSession(sessionID: string, data: { title?: string; permissions?: KernelPermissionRule[]; archived?: boolean }): Promise<SessionInfo>
   deleteSession(sessionID: string): Promise<void>
 
   // === Message / Prompt API ===
@@ -64,11 +71,27 @@ export interface EngineClient {
   listSkills(): Promise<SkillInfo[]>
 
   // === Diff API ===
-  getSessionDiff(sessionID: string, messageID?: string): Promise<FileDiff[]>
+  getSessionDiff(sessionID: string, opts?: { from?: string; to?: string; context?: number }): Promise<FileDiff[]>
+
+  // === 已保存授权（「始终允许」落地的规则）===
+  listSavedPermissions(): Promise<{ ok: boolean; data?: SavedPermission[]; error?: string }>
+  removeSavedPermission(id: string): Promise<{ ok: boolean; error?: string }>
 
   // === Agent / Provider API ===
   listAgents(): Promise<AgentInfo[]>
   listProviders(): Promise<ProviderInfo[]>
+
+  // === 内核自带模型目录（含 opencode 官方免费模型）与默认模型 ===
+  listModels(): Promise<KernelModelInfo[]>
+  getDefaultModel(): Promise<KernelModelInfo | null>
+
+  // === 内核命令 / 会话动作 ===
+  listKernelAgents(): Promise<KernelAgentInfo[]>
+  listCommands(): Promise<KernelCommandInfo[]>
+  runCommand(sessionID: string, name: string, text?: string): Promise<{ ok: boolean; error?: string }>
+  compactSession(sessionID: string): Promise<{ ok: boolean; error?: string }>
+  forkSession(sessionID: string): Promise<{ ok: boolean; data?: any; error?: string }>
+  switchAgent(sessionID: string, agent: string): Promise<{ ok: boolean; error?: string }>
 
   // === PTY（终端）API ===
   listPtys(): Promise<any[]>

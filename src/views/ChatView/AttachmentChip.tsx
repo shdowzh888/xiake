@@ -11,7 +11,7 @@
 
 import { useState } from 'react'
 import { X, FileText, FileCode, File as FileIcon, Image as ImageIcon, AlertTriangle } from 'lucide-react'
-import type { DraftAttachment } from '@/lib/mimoTypes'
+import type { DraftAttachment } from '@/lib/xiakeTypes'
 
 const CODE_EXTS = new Set([
   'ts',
@@ -93,8 +93,8 @@ export default function AttachmentChip({
   return (
     <div
       onAnimationEnd={handleAnimationEnd}
-      className={`group relative flex items-center gap-1.5 bg-mc-elevated rounded-lg pl-1.5 pr-2 py-1 max-w-[220px] ${
-        isBinary ? 'border border-dashed border-mc-border' : 'border border-mc-border'
+      className={`group relative flex items-center gap-1.5 bg-mc-fill rounded-lg pl-1.5 pr-1.5 py-1 max-w-[220px] transition-colors ${
+        isBinary ? 'border border-dashed border-mc-border' : 'border border-mc-separator hover:border-mc-border-hover'
       } ${warning ? 'ring-1 ring-mc-warning/40' : ''} ${
         removing ? 'animate-slide-down-out pointer-events-none' : 'animate-slide-up'
       }`}
@@ -106,7 +106,7 @@ export default function AttachmentChip({
       ) : isBinary ? (
         <span className="flex items-center gap-1 text-mc-text-muted shrink-0">
           <FileIcon size={14} />
-          <span className="text-[10px] font-mono uppercase tracking-tight">{extBadge(att.filename)}</span>
+          <span className="text-2xs font-mono uppercase tracking-tight">{extBadge(att.filename)}</span>
         </span>
       ) : (
         <span className="text-mc-text-muted shrink-0">
@@ -127,8 +127,9 @@ export default function AttachmentChip({
       )}
       <button
         onClick={handleRemoveClick}
-        className="shrink-0 text-mc-text-muted hover:text-mc-error transition-colors"
+        className="mc-press shrink-0 w-4 h-4 flex items-center justify-center rounded text-mc-text-muted hover:text-mc-error hover:bg-mc-hover transition-colors cursor-pointer"
         title="移除附件"
+        aria-label={`移除 ${att.filename}`}
       >
         <X size={12} />
       </button>

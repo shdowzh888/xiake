@@ -68,8 +68,8 @@ export function modelSupports(
   capability: ModelCapability,
 ): CapabilityResult {
   if (!providerId || !modelId) return 'unknown'
-  // mimo provider 是 MiMo Code 的内部路由，下游模型不确定，统一 unknown 不打扰
-  if (providerId === 'mimo' || providerId === 'opencode') return 'unknown'
+  // xiake provider 是本应用的内置路由，下游模型不确定，统一 unknown 不打扰
+  if (providerId === 'xiake' || providerId === 'opencode') return 'unknown'
 
   const tpl = modelTemplate(providerId, modelId)
   if (tpl?.capabilities) {

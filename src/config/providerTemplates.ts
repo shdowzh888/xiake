@@ -246,7 +246,7 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
 
 /** Coding Plan — 推荐用于编程的模型组合 */
 export const CODING_PLANS = [
-  // MiMo Free 已移除：小米免费模型停服（[APIError] 401），免费路径见 provider 'opencode'（OpenCode Zen）
+  // 旧免费 provider 已移除：小米免费模型停服（[APIError] 401），免费路径见 provider 'opencode'（OpenCode Zen）
   {
     name: 'Claude Code',
     description: 'Claude Sonnet 5 — AI 编程标杆',

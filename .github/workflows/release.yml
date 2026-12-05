@@ -144,7 +144,7 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
-          API_BASE="https://gitee.com/api/v5/repos/shdowzh/mimo-studio"
+          API_BASE="https://gitee.com/api/v5/repos/shdowzh/xiake"
           TOKEN="$GITEE_TOKEN"
           [ -n "$TOKEN" ] || { echo "ERROR: 仓库未配置 GITEE_TOKEN secret"; exit 1; }
 
@@ -177,7 +177,7 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
-          API_BASE="https://gitee.com/api/v5/repos/shdowzh/mimo-studio"
+          API_BASE="https://gitee.com/api/v5/repos/shdowzh/xiake"
           TOKEN="$GITEE_TOKEN"
           TAG="${{ github.ref_name }}"
           [ -n "$TOKEN" ] || { echo "ERROR: 仓库未配置 GITEE_TOKEN secret"; exit 1; }
@@ -213,7 +213,7 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
-          API_BASE="https://gitee.com/api/v5/repos/shdowzh/mimo-studio"
+          API_BASE="https://gitee.com/api/v5/repos/shdowzh/xiake"
           TOKEN="$GITEE_TOKEN"
           TAG="${{ github.ref_name }}"
           TAG_NUM="${TAG#v}"

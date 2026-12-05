@@ -1,8 +1,8 @@
 # 暇客（Xiake）— 项目文档
 
-> 命名沿革：产品名 MiMo Studio → **暇客（Xiake）**（v1.6.0 后）；`mimo-app://` 协议、`~/.mimocode` 数据目录、npm 包名 `mimo-studio` 均保持不变。下文历史章节中的 MiMo Studio 为当时名称，按上下文理解。
+> 命名沿革：产品名 旧产品名 → **暇客（Xiake）**（v1.6.0 后）。2026-12-06 起项目标识整体改名：npm 包名 / 仓库名 / 本地目录旧标识 → `xiake`、协议旧标识 → `xiake-app://`、数据目录旧标识 → `~/.xiake`（启动自动迁移）、日志旧文件名 → `xiake-debug.log`、类型文件旧文件名 → `src/lib/xiakeTypes.ts`。下文历史章节中的旧产品名 / 旧包名为当时名称，按上下文理解。
 >
-> **架构时效**：第 1–9 章描述的是 mimocode（mimo serve）时代的架构；v1.7 起已收敛为 opencode-v2 单内核（主进程 SDK 宿主 + IPC 桥），第 1–9 章保留作历史参考。
+> **架构时效**：第 1–9 章描述的是旧 fork 内核 serve 时代的架构；v1.7 起已收敛为 opencode-v2 单内核（主进程 SDK 宿主 + IPC 桥），第 1–9 章保留作历史参考。
 >
 > **校正记录（2026-12-04）**：第 10 章操作手册（安装包名、首次启动、终端下线、模型选择、MCP 读写 `opencode.jsonc`）与第 11 章开发指南（调试、技术债务）已按单内核现状校正；文末追加「未发版（main）」改动记录。当前架构以 [AGENTS.md](AGENTS.md) / [CLAUDE.md](CLAUDE.md) 为准。
 
@@ -23,20 +23,20 @@
 
 ## 1. 项目概述
 
-**MiMo Studio** 是小米 MiMo Code 的桌面客户端。MiMo Code 是一个 AI 编码 Agent，能够执行工具调用（读写文件、运行命令、搜索代码等），而不仅仅是聊天。本项目将其完整能力封装为跨平台桌面应用，提供简洁高效的交互界面。
+**旧产品名** 是小米旧 fork 内核的桌面客户端。旧 fork 内核是一个 AI 编码 Agent，能够执行工具调用（读写文件、运行命令、搜索代码等），而不仅仅是聊天。本项目将其完整能力封装为跨平台桌面应用，提供简洁高效的交互界面。
 
 ### 核心目标
 - **不是又一个聊天客户端** — 完整呈现 Agent 的工具调用、文件变更、权限请求
-- **基于 MiMo Code 源码** — 深入研读 `github.com/XiaomiMiMo/MiMo-Code`，复用其 SSE 实时推送、Part 多态消息、Session 管理、Skill 发现等能力
-- **开箱即用** — 内置 MiMo 免费模型，同时支持 OpenAI、Anthropic、DeepSeek、阿里百炼等外部 Provider
+- **基于上游 Agent 引擎源码** — 深入研读上游 Agent 引擎仓库，复用其 SSE 实时推送、Part 多态消息、Session 管理、Skill 发现等能力
+- **开箱即用** — 内置旧免费 provider 模型（已停服），同时支持 OpenAI、Anthropic、DeepSeek、阿里百炼等外部 Provider
 - **本地优先** — API Key 存储于本地 SQLite，不上传任何第三方
 
-### 与 MiMo Code 的关系
+### 与上游 Agent 引擎的关系
 ```
-MiMo Code (官方)          MiMo Studio (本项目)
+上游 Agent 引擎 (官方)        旧产品名 (本项目)
 ┌─────────────────┐      ┌──────────────────────────┐
 │  CLI / TUI       │      │  Electron 桌面应用          │
-│  mimo serve (服务器) │◀────│  渲染器直连 HTTP/SSE       │
+│  旧 fork 内核 (服务器)  │◀────│  渲染器直连 HTTP/SSE       │
 │  SSE 事件推送    │      │  Part 多态渲染             │
 │  16 个内置技能   │      │  模型选择 & Provider 管理   │
 │  Agent 循环      │      │  终端（PTY/本地）          │
@@ -48,18 +48,18 @@ MiMo Code (官方)          MiMo Studio (本项目)
 ## 2. 设计理念
 
 ### 2.1 瘦客户端原则
-mimo serve 本身就是完整的 Agent 服务器。本项目**不重新实现**会话管理、Provider 管理、技能系统，而是通过 HTTP/SSE 直连复用其全部能力。
+旧 fork 内核 serve 本身就是完整的 Agent 服务器。本项目**不重新实现**会话管理、Provider 管理、技能系统，而是通过 HTTP/SSE 直连复用其全部能力。
 
 ### 2.2 双模式运行
 | 模式 | 通道 | 能力 |
 |------|------|------|
-| **Agent 模式** | mimo serve SSE | 完整 Agent：工具调用、文件 Diff、权限、16 个内置技能 |
+| **Agent 模式** | 旧 fork 内核 serve SSE | 完整 Agent：工具调用、文件 Diff、权限、16 个内置技能 |
 | **直连模式** (Fallback) | 直接调 OpenAI/Anthropic API | 纯聊天：流式文本输出，无工具调用 |
 
-模式切换对用户透明：mimo serve 在线 → Agent 模式；离线 → 自动 fallback。
+模式切换对用户透明：旧 fork 内核 serve 在线 → Agent 模式；离线 → 自动 fallback。
 
 ### 2.3 Part 多态渲染
-区别于传统聊天客户端的扁平 `{role, content}` 结构，MiMo Code 的消息由 **多态 Part** 组成：
+区别于传统聊天客户端的扁平 `{role, content}` 结构，上游 Agent 引擎的消息由 **多态 Part** 组成：
 
 ```
 Message
@@ -84,11 +84,11 @@ Message
 ┌─────────────────────────────────────────────────────┐
 │                   Electron Main Process             │
 │  ┌──────────────┐  ┌────────────┐  ┌─────────────┐ │
-│  │ mimo serve   │  │ SQLite     │  │ 终端 spawn  │ │
+│  │ 旧 fork 内核    │  │ SQLite     │  │ 终端 spawn  │ │
 │  │ 进程管理     │  │ 设置/Key   │  │ cmd.exe     │ │
 │  └──────────────┘  └────────────┘  └─────────────┘ │
 │         │                │               │         │
-│    IPC: mimo:start  IPC: settings:  IPC: terminal: │
+│    IPC: 旧内核:start   IPC: settings:  IPC: terminal: │
 │         │           get/set         create/write   │
 └─────────┼────────────────┼───────────────┼─────────┘
           │                │               │
@@ -102,7 +102,7 @@ Message
 │  │  chatStore │ uiStore │ themeStore            │   │
 │  └──────────────────────────────────────────────┘   │
 │  ┌──────────────────────────────────────────────┐   │
-│  │              MimoClient (HTTP/SSE)            │   │
+│  │              旧 HTTP/SSE 客户端                   │   │
 │  │  Session API │ Message API │ Skill API       │   │
 │  │  Provider API │ PTY API    │ Permission API  │   │
 │  └──────────────────────────────────────────────┘   │
@@ -120,17 +120,17 @@ Message
 
 ### 关键设计决策
 
-**为什么渲染器直连 mimo serve 而不是通过 IPC 代理？**
-- MiMo Code 官方桌面端也是这个架构（主进程启动服务器，渲染器直连）
+**为什么渲染器直连旧 fork 内核 serve 而不是通过 IPC 代理？**
+- 上游 Agent 引擎官方桌面端也是这个架构（主进程启动服务器，渲染器直连）
 - IPC 代理会增加延迟和复杂度
 - SSE 事件需要低延迟实时推送，IPC 序列化/反序列化开销大
 
 **为什么保留 SQLite？**
 - 本地设置（主题、字体大小、Session 追踪列表、API Keys）需要持久化
-- mimo serve 的 SQLite 存储的是完整的会话/消息/事件日志，属于服务端数据
+- 旧 fork 内核 serve 的 SQLite 存储的是完整的会话/消息/事件日志，属于服务端数据
 
 **为什么有两种聊天模式？**
-- Agent 模式依赖 `mimo serve` 进程（需要安装 MiMo CLI）
+- Agent 模式依赖旧 fork 内核 serve 进程（需要安装旧版内置 CLI）
 - 直连模式确保用户在没装 CLI 时也能用 OpenAI/Anthropic 聊天
 - 自动切换，用户无需手动选择
 
@@ -155,20 +155,20 @@ Message
 ## 5. 目录结构
 
 ```
-mimo-studio/
+xiake/
 ├── electron/                    # Electron 主进程
 │   ├── main.cjs                 # 入口：窗口创建、IPC 注册、server 管理
 │   ├── preload.cjs              # contextBridge：安全暴露 IPC API
 │   └── services/
-│       ├── streaming.cjs        # mimo serve 启动/停止（startMimoServe/stopMimoServe）
+│       ├── streaming.cjs        # 旧 fork 内核 serve 启动/停止（旧 serve 启停模块）
 │       ├── database.cjs         # SQLite：settings 表
 │       ├── files.cjs            # 文件 I/O：Memory、Skills 读写
-│       ├── mimoInstaller.cjs    # MiMo CLI 检测与安装
+│       ├── 旧 CLI 安装器            # 旧版内置 CLI 检测与安装
 │       └── secret.cjs            # safeStorage 封装（API Key 加密）
 ├── src/                         # 渲染进程
 │   ├── lib/
-│   │   ├── mimoTypes.ts         # 类型定义（Part 多态、SSE 事件、Session、Skill 等）
-│   │   ├── mimoClient.ts        # HTTP/SSE 客户端：所有 mimo serve API 通信
+│   │   ├── xiakeTypes.ts        # 类型定义（Part 多态、SSE 事件、Session、Skill 等）
+│   │   ├── 旧 HTTP/SSE 客户端       # 与旧 fork 内核 serve 的 HTTP/SSE API 通信
 │   │   ├── directChat.ts        # 直连 Provider API fallback（OpenAI/Anthropic）
 │   │   ├── api.ts               # 便捷方法 + connectToServer
 │   │   ├── ipc.ts               # ElectronAPI 类型定义 + isElectron/getAPI
@@ -183,7 +183,7 @@ mimo-studio/
 │   │   ├── providerModels.ts    # Provider API 动态模型获取
 │   │   ├── recentPrompts.ts     # 最近 prompt 持久化
 │   │   ├── safeJson.ts          # JSON.parse 安全兜底
-│   │   └── *.test.ts            # 单测（attachments/directChat/errorTranslate/fileUrl/mimoClient/modelCapabilities）
+│   │   └── *.test.ts            # 单测（attachments/directChat/errorTranslate/fileUrl/旧 HTTP/SSE 客户端/modelCapabilities）
 │   ├── stores/
 │   │   ├── chatStore.ts         # 纯状态 + 薄 action（discriminated union 状态机）
 │   │   ├── chatFlow.ts          # 业务编排：sendMessage 三条路径分流
@@ -250,10 +250,10 @@ mimo-studio/
 
 ## 6. 核心模块详解
 
-### 6.1 mimoClient.ts — HTTP/SSE 客户端
+### 6.1 旧 HTTP/SSE 客户端
 
 ```typescript
-class MimoClient {
+class 旧 HTTP/SSE 客户端 {
   // 生命周期
   connect(port: number, password?: string): void
   disconnect(): void
@@ -306,7 +306,7 @@ type ServerState =
   | { status: 'error'; error: string; port: number; password: string; mode: string }
 
 interface ChatState {
-  serverState: ServerState       // mimo serve 连接状态机
+  serverState: ServerState       // 旧 fork 内核 serve 连接状态机
   currentSessionID: string|null  // 当前会话
   sessions: SessionInfo[]        // 本应用创建的 Session 列表
   pinnedSessionIds: string[]     // 置顶会话 ID（存本地设置）
@@ -342,7 +342,7 @@ interface ChatState {
 用户发送消息
     ↓
 chatStore.sendMessage → chatFlow.sendMessageFlow(text, attachments, abortController)
-    ├── ① Agent 模式（selectors.serverConnected && mimoClient.isConnected）
+    ├── ① Agent 模式（selectors.serverConnected && 旧 HTTP/SSE 客户端.isConnected）
     │     创建服务端 Session → POST prompt_async → 等 SSE 推送（工具调用/权限/文件 Diff）
     ├── ② Fallback（serve 离线）→ directChat() 流式调用 → 本地更新消息
     │     会话 ID 带 ephemeral- 前缀（刷新即丢，不入 DB）
@@ -410,15 +410,15 @@ MessageInput → chatStore.sendMessage → chatFlow.sendMessageFlow（三条路�
     ↓
 selectors.serverConnected? YES（Agent 模式）
     ↓
-mimoClient.createSession({title}) → POST /session → 返回 SessionInfo
+旧 HTTP/SSE 客户端.createSession({title}) → POST /session → 返回 SessionInfo
     ↓
-mimoClient.sendMessage(sessionID, [{type:'text', text}]) → POST prompt_async → 204
+旧 HTTP/SSE 客户端.sendMessage(sessionID, [{type:'text', text}]) → POST prompt_async → 204
     ↓
-mimo serve Agent 循环开始：
+旧 fork 内核 serve Agent 循环开始：
     推理 → 工具调用(read_file/write_file/bash) → 代码生成
     ↓ 发布 SSE 事件
     ↓
-MimoClient SSE 监听 → 解包 SyncEvent → dispatchEvent
+旧 HTTP/SSE 客户端 SSE 监听 → 解包 SyncEvent → dispatchEvent
     ↓
 chatStore 事件处理：
     message.part.delta → 逐字追加 text
@@ -451,7 +451,7 @@ onDone → store 写入完整消息 + idle 状态
 
 ## 8. 通信协议
 
-### 8.1 mimo serve HTTP API（实例路由）
+### 8.1 旧 fork 内核 serve HTTP API（实例路由）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -526,11 +526,11 @@ onDone → store 写入完整消息 + idle 状态
 
 | 通道 | 方向 | 说明 |
 |------|------|------|
-| `mimo:startServer` | renderer→main | 启动 mimo serve，返回 `{port, password}` |
-| `mimo:stopServer` | renderer→main | 停止 mimo serve |
-| `mimo:serverStatus` | renderer→main | 查询 server 状态 |
-| `mimo:detect` | renderer→main | 检测 CLI 安装状态 |
-| `mimo:install` | renderer→main | 安装 CLI |
+| `旧内核:startServer` | renderer→main | 启动旧 fork 内核 serve，返回 `{port, password}` |
+| `旧内核:stopServer` | renderer→main | 停止旧 fork 内核 serve |
+| `旧内核:serverStatus` | renderer→main | 查询 server 状态 |
+| `旧内核:detect` | renderer→main | 检测 CLI 安装状态 |
+| `旧内核:install` | renderer→main | 安装 CLI |
 | `settings:get` | renderer→main | 读取设置 |
 | `settings:set` | renderer→main | 写入设置 |
 | `terminal:create` | renderer→main | 创建本地终端，返回 id |
@@ -550,26 +550,26 @@ onDone → store 写入完整消息 + idle 状态
 
 ### V1 → V2 架构重构（2026-06-14）
 
-**背景：** 初始版本自建了 SQLite 会话管理、自定义 IPC 流式协议、硬编码 Provider、手动技能系统，但未复用 mimo serve 的核心能力。通过深入研读 MiMo-Code 源码发现消息是 Part 多态结构、SSE 是主要实时通道、服务端自带技能发现和 Provider 管理。
+**背景：** 初始版本自建了 SQLite 会话管理、自定义 IPC 流式协议、硬编码 Provider、手动技能系统，但未复用旧 fork 内核 serve 的核心能力。通过深入研读上游 Agent 引擎源码发现消息是 Part 多态结构、SSE 是主要实时通道、服务端自带技能发现和 Provider 管理。
 
 **核心变更：**
 
 | 模块 | 旧实现 | 新实现 |
 |------|--------|--------|
-| 通信层 | Renderer→IPC→Main→mimo serve (阻塞HTTP) | Renderer→HTTP/SSE→mimo serve (直连) |
+| 通信层 | Renderer→IPC→Main→旧 fork 内核 serve (阻塞HTTP) | Renderer→HTTP/SSE→旧 fork 内核 serve (直连) |
 | 流式推送 | `chat:chunk/done/error` 自定义 IPC 事件 | SSE `message.part.delta` 逐字推送 |
 | 消息结构 | `Message { content: string }` 扁平 | Part 多态（text/reasoning/tool/step-* 等 10 种） |
 | 会话管理 | 自建 SQLite conversations/messages 表 | 服务端 Session API + SSE 实时同步 |
 | 技能系统 | `builtinSkills.ts` 写死 4 个 | `GET /skill` 加载 16+ compose 技能 |
-| Provider | `config/models.ts` 硬编码 4 个 | 模板化 8 个 + mimo serve 原生 Provider API |
+| Provider | `config/models.ts` 硬编码 4 个 | 模板化 8 个 + 旧 fork 内核 serve 原生 Provider API |
 | 工具调用 | 无 | ToolCallCard 可视化 + PermissionDialog |
 | Agent 元数据 | `streamingMeta: any[]` hack | 原生 part 类型（step-start/step-finish） |
 | 终端 | IPC stub | PTY WebSocket + 本地 cmd.exe 双模式 |
 | IPC 层 | 30+ 通道 | 精简到 20 通道（移除聊天相关） |
 
 **新建文件：**
-- `src/lib/mimoTypes.ts` — 完整 Part/SSE/Session 类型定义
-- `src/lib/mimoClient.ts` — HTTP/SSE 客户端
+- `src/lib/xiakeTypes.ts` — 完整 Part/SSE/Session 类型定义
+- `旧 HTTP/SSE 客户端` — 与旧 fork 内核 serve 通信的 HTTP/SSE 客户端
 - `src/lib/directChat.ts` — 直连 Provider Fallback
 - `src/views/ChatView/ToolCallCard.tsx` — 工具调用可视化
 - `src/views/ChatView/PermissionDialog.tsx` — 权限确认
@@ -580,14 +580,14 @@ onDone → store 写入完整消息 + idle 状态
 - `src/views/ChatView/MessageBubble.tsx` — Part 多态渲染
 - `src/views/ChatView/ChatHeader.tsx` — 模型选择器
 - `src/views/ChatView/ConversationList.tsx` — Session API
-- `src/views/SkillsView/index.tsx` — mimo serve Skill API
+- `src/views/SkillsView/index.tsx` — 旧 fork 内核 serve Skill API
 - `src/views/SettingsView/index.tsx` — 模板化 Provider 配置
 - `src/views/TerminalView/index.tsx` — PTY+本地双模式
 - `electron/main.cjs` — 精简 IPC + server 管理 + 本地终端
 - `electron/preload.cjs` — 精简 IPC 桥接
 
 **删除文件：**
-- `src/config/builtinSkills.ts` — 被 mimo serve Skill API 替代
+- `src/config/builtinSkills.ts` — 被旧 fork 内核 serve Skill API 替代
 - `src/config/models.ts` — 被 providerTemplates 替代
 - `src/config/theme.ts` — inline 到 themeStore
 - `src/views/ChatView/AddProviderModal.tsx` — 合并到 SettingsView
@@ -600,13 +600,13 @@ onDone → store 写入完整消息 + idle 状态
 |------|--------|--------|
 | 模型选择 | isActive 加载时固化，切换无响应 | 动态计算 currentProvider/currentModel，选中立即反映 |
 | 模型获取 | 仅硬编码 Provider 模板 | 并行从 Provider API 动态拉取 + 模板回退 |
-| API Key | 仅存本地 SQLite | 本地存储 + 自动同步到 MiMo Serve（PUT /auth） |
+| API Key | 仅存本地 SQLite | 本地存储 + 自动同步到旧 fork 内核 serve（PUT /auth） |
 | 聊天模式 | 无视觉区分 | 横幅标识：在线 Agent 模式 vs 离线纯文本模式 |
 | Fallback 对话 | 无上下文 | 注入 USER.md/MEMORY.md/Skills 作为 system prompt |
 | Provider | 仅 7 个模板 | +自定义 OpenAI 兼容 Provider（Ollama 等） |
 | 错误处理 | lastError 不显示 | 红色错误横幅 + 可关闭 |
 | 终端 | xterm CSS 未导入，PTY 报错 | 导入 CSS，PTY 失败静默回退本地终端 |
-| MiMo 模型 | 离线时消失 | 始终显示，离线标注"需连接" |
+| 旧 fork 内核模型 | 离线时消失 | 始终显示，离线标注"需连接" |
 
 **新建文件：**
 - `src/lib/providerModels.ts` — Provider API 动态模型获取
@@ -614,10 +614,10 @@ onDone → store 写入完整消息 + idle 状态
 - `README.md` / `LICENSE` / `CONTRIBUTING.md` — 开源文档
 
 **修改文件：**
-- `src/views/ChatView/ChatHeader.tsx` — 动态 isActive、始终显示 MiMo、并行加载
+- `src/views/ChatView/ChatHeader.tsx` — 动态 isActive、始终显示旧 fork 内核模型、并行加载
 - `src/views/ChatView/index.tsx` — 模式横幅、错误显示
 - `src/lib/directChat.ts` — 模板 Provider 支持、Anthropic system prompt
-- `src/lib/mimoClient.ts` — setAuth/removeAuth API
+- `旧 HTTP/SSE 客户端` — setAuth/removeAuth API
 - `src/lib/api.ts` — 连接时自动同步 Key
 - `src/stores/chatStore.ts` — 发消息前同步 Key、错误恢复、Memory+Skill 注入
 - `src/stores/uiStore.ts` — settingsTab 状态
@@ -632,23 +632,23 @@ onDone → store 写入完整消息 + idle 状态
 
 | 模块 | 旧实现 | 新实现 |
 |------|--------|--------|
-| 进程退出 | `mimoServeProcess.kill()` | 确认弹窗 + `taskkill /f /t` 杀进程树，不再残留 |
-| 模型路由 | MiMo 模型=Agent，外部模型=直连 | 在线时所有模型统一经 MiMo Code Provider 系统 |
+| 进程退出 | 旧 serve 进程对象的 `kill()` | 确认弹窗 + `taskkill /f /t` 杀进程树，不再残留 |
+| 模型路由 | 旧 fork 内核模型=Agent，外部模型=直连 | 在线时所有模型统一经上游 Agent 引擎 Provider 系统 |
 | 空状态 | 显示"正在连接..."，快捷提示禁用 | 智能引导：安装 CLI 或配置 API Key |
-| MiMo CLI | 仅在引导中安装，跳过无法再装 | 设置 → MiMo Serve 区域常驻安装按钮 |
+| 旧版内置 CLI | 仅在引导中安装，跳过无法再装 | 设置 → 旧 fork 内核 serve 区域常驻安装按钮 |
 | 崩溃 | terminalSessions 作用域错误导致退出崩溃 | 提升到模块顶层作用域 |
 | 制品 | 仅 NSIS 安装包 | NSIS 安装包 + macOS DMG (x64/arm64) + Linux deb + 全平台 tar.xz |
-| 文件锁 | 退出后 mimo 进程残留锁住文件 | 退出时 `taskkill /f /t /im mimo.exe` 彻底清理 |
+| 文件锁 | 退出后旧 CLI 进程残留锁住文件 | 退出时 `taskkill /f /t /im <旧 CLI 可执行文件>` 彻底清理 |
 
 **修改文件：**
 - `electron/main.cjs` — 关闭确认弹窗、taskkill 杀进程树、terminalSessions 作用域修复
 - `src/views/ChatView/index.tsx` — Agent 模式判定改为仅看 serverConnected
 - `src/views/ChatView/ChatHeader.tsx` — 模型分组标签统一
 - `src/views/ChatView/EmptyState.tsx` — 新用户引导（安装 CLI / 配置 Key）
-- `src/views/SettingsView/index.tsx` — MimoCliInstall 组件
+- `src/views/SettingsView/index.tsx` — 旧 CLI 安装组件
 - `README.md` / `package.json` — 制品列表、构建目标更新
 - `.github/workflows/release.yml` — 全平台 CI
-- `~/.mimocode/MEMORY.md` — 引用 [[mimo-workflow]] 技能
+- `~/.xiake/MEMORY.md` — 引用 [[xiake-workflow]] 技能
 
 ### V4 → V5 macOS 构建与启动体验（2026-06-15）
 
@@ -657,18 +657,18 @@ onDone → store 写入完整消息 + idle 状态
 | 模块 | 旧实现 | 新实现 |
 |------|--------|--------|
 | macOS 构建 | DMG 打包失败（图标太小 + 无代码签名 + 缺 vite build） | 图标放大到 1024px + 跳过签名 + CI 加 vite build 步骤 |
-| MiMo CLI 安装 | 引导页从 GitHub 下载（国内慢，30+ 秒） | 内置 CLI 秒装 → Gitee 镜像 → GitHub → npm |
+| 旧版内置 CLI 安装 | 引导页从 GitHub 下载（国内慢，30+ 秒） | 内置 CLI 秒装 → Gitee 镜像 → GitHub → npm |
 | CLI 覆盖 | 无检查，直接覆盖已安装版本 | 检测已有版本，已装则跳过避免降级 |
 | 启动速度 | `connectToServer()` 阻塞 UI 渲染，黑屏数秒 | 异步连接，UI 先渲染，后台建立连接 |
-| CLI 未安装 | `spawn('mimo')` 失败后等 15 秒超时 | 启动前先 `mimoDetect()`，未装直接跳过 |
+| CLI 未安装 | 启动旧 CLI 可执行文件失败后等 15 秒超时 | 启动前先调用旧 CLI 检测函数，未装直接跳过 |
 | 服务初始化 | 连接即显示"Agent 模式"（实际技能不可用） | `serverReady` 状态：初始化中蓝色横幅 → 完成后绿色 Agent 模式 |
 | macOS 布局 | 交通灯按钮被对话列表遮挡 | 所有视图顶部加 36px drag region |
-| 技能加载 | mimo serve 初始化期间技能列表空 | `serverReady` 后自动刷新技能 |
+| 技能加载 | 旧 fork 内核 serve 初始化期间技能列表空 | `serverReady` 后自动刷新技能 |
 | Electron 下载 | 默认从 GitHub 下载二进制（国内慢） | `.npmrc` 配置 npmmirror 镜像 |
 
 **新建/修改文件：**
 - `build/icon.png` — 256×256 → 1024×1024
-- `electron/services/mimoInstaller.cjs` — `installFromBundled()` + 本项目码云 release 下载 + 已安装检测
+- 旧 CLI 安装器 — `installFromBundled()` + 本项目码云 release 下载 + 已安装检测
 - `electron/services/streaming.cjs` — CLI 不存在时自动从内置安装
 - `src/lib/api.ts` — `connectToServer()` 改为非阻塞
 - `src/stores/chatStore.ts` — `serverReady` 状态 + 初始化完成自动加载 sessions/skills
@@ -677,7 +677,7 @@ onDone → store 写入完整消息 + idle 状态
 - `src/views/ChatView/ConversationList.tsx` — 顶部 drag region + 对话标题上移
 - `src/views/ChatView/ChatHeader.tsx` — 顶部 padding 对齐
 - `src/views/*/index.tsx` — 所有视图加 36px drag region
-- `scripts/release.cjs` — 构建前自动下载 MiMo CLI
+- `scripts/release.cjs` — 构建前自动下载旧版内置 CLI
 - `.github/workflows/release.yml` — 三平台下载 CLI + vite build + 跳过 >100MB Gitee 上传
 - `.gitignore` — 排除 `cli/` 目录
 
@@ -689,9 +689,9 @@ onDone → store 写入完整消息 + idle 状态
 |------|------|------|
 | directChat Fallback | `abortController` 未定义导致消息发送必然崩溃 | 模块级 `currentAbortController`，`sendMessage` 声明 + `finally` 清理，`abortSession` 优先 abort fallback |
 | CLI 安装 | `execFileSync` 未导入导致版本检测静默失败 | 补充 import |
-| CLI 安装 | `streaming.cjs` 调用 `mimoInstall(null)` 丢弃所有进度消息 | 新增 `installSilent()` 函数，控制台输出安装日志 |
-| 连接状态 | `mimoClient.connect()` 覆盖 `onConnectionChange` 导致 zustand 不同步 | 改为 `Set` 多回调模式，`notifyConnectionChange()` 遍历通知 |
-| 自动安装 | `autoInstallIfNeeded` 定义但无人调用 | `main.cjs` 启动时调用；`preload.cjs` 桥接 `mimo:status` 事件 |
+| CLI 安装 | `streaming.cjs` 调用旧 CLI 安装函数（传入 null）丢弃所有进度消息 | 新增 `installSilent()` 函数，控制台输出安装日志 |
+| 连接状态 | `旧 HTTP/SSE 客户端.connect()` 覆盖 `onConnectionChange` 导致 zustand 不同步 | 改为 `Set` 多回调模式，`notifyConnectionChange()` 遍历通知 |
+| 自动安装 | `autoInstallIfNeeded` 定义但无人调用 | `main.cjs` 启动时调用；`preload.cjs` 桥接 `旧内核:status` 事件 |
 | 初始化超时 | `serverReady` 30s 盲超时设 true 导致虚假就绪 | 超时设 `initError` 错误状态 + `retryInit()` 重试 |
 | 连接重试 | `connectToServer` 一次失败永久离线 | 3 次指数退避重试（1s/2s/4s）+ EmptyState 重试按钮 |
 | 设置页 | `serverOk` 一次性检查，服务器上线后不更新 | 改用 zustand 响应式订阅 `serverConnected` / `serverReady` |
@@ -704,36 +704,36 @@ onDone → store 写入完整消息 + idle 状态
 | CLI 安装进度 | 原始文本 + pulse 动画 | 百分比解析 → 真实进度条 + 步骤标签 |
 | CLI 下载可靠性 | 每源无重试无整体超时（累计可达 10 分钟） | 每源 2 次重试 + 5 分钟整体超时 + `Promise.race` |
 | 安装后体验 | 安装完无反应，用户需手动切换 | 安装成功自动调用 `connectToServer()` + 显示连接过渡状态 |
-| 安装代码 | SettingsView 和 Onboarding 两套重复实现 | 提取共享 `useMimoInstaller` Hook |
+| 安装代码 | SettingsView 和 Onboarding 两套重复实现 | 提取共享旧 CLI 安装 Hook |
 | Windows 安装 | `oneClick: true` 无法选目录 | `oneClick: false` + `allowToChangeInstallationDirectory: true` |
 | 服务端嵌入 | 仅 spawn 模式 | 新增 `startEmbedded()` 支持直接 import opencode 编译产物（`opencode-dist/`），spawn 保留为 fallback |
 
 **新建文件：**
-- `src/hooks/useMimoInstaller.ts` — 共享 CLI 安装 Hook（状态检测/下载进度/自动重试/安装后连接）
-- `scripts/build-opencode.cjs` — 从 MiMo Code fork 编译嵌入模式服务端
+- `src/hooks/` 旧 CLI 安装 Hook 文件 — 共享 CLI 安装 Hook（状态检测/下载进度/自动重试/安装后连接）
+- `scripts/build-opencode.cjs` — 从旧 fork 内核编译嵌入模式服务端
 
 **修改文件：**
 - `electron/services/streaming.cjs` — 嵌入模式 + spawn fallback 双模式重构 + `installSilent`
-- `electron/services/mimoInstaller.cjs` — 修复 `execFileSync` + `installSilent` + 下载重试 + 整体超时
+- 旧 CLI 安装器 — 修复 `execFileSync` + `installSilent` + 下载重试 + 整体超时
 - `electron/main.cjs` — `autoInstallIfNeeded` 调用 + `getServeMode` 导入
-- `electron/preload.cjs` — 桥接 `mimo:status` 事件
+- `electron/preload.cjs` — 桥接 `旧内核:status` 事件
 - `src/stores/chatStore.ts` — `abortController` + `initError` + `retryInit` + `serveMode`
-- `src/lib/mimoClient.ts` — `onConnectionChange` 多回调模式
+- `旧 HTTP/SSE 客户端` — `onConnectionChange` 多回调模式
 - `src/lib/api.ts` — 连接重试 + 响应式 `serveMode` 同步 + 移除旧 monkey-patch
 - `src/lib/ipc.ts` — `serverStatus.mode` / `onStatus` 类型
-- `src/App.tsx` — 改用 `mimoClient.onConnectionChange()`
+- `src/App.tsx` — 改用 `旧 HTTP/SSE 客户端.onConnectionChange()`
 - `src/views/ChatView/index.tsx` — `initError` 横幅 + 重试按钮 + `serveMode` 标识
 - `src/views/ChatView/EmptyState.tsx` — `initError` 提示 + 重试连接按钮
-- `src/views/SettingsView/index.tsx` — 响应式 `serverOk` + 进度条 + `useMimoInstaller`
+- `src/views/SettingsView/index.tsx` — 响应式 `serverOk` + 进度条 + 旧 CLI 安装 Hook
 - `src/views/SkillsView/index.tsx` — 直接下载 + 超时验证 + Toast
-- `src/components/Onboarding/index.tsx` — 进度条 + `useMimoInstaller`
+- `src/components/Onboarding/index.tsx` — 进度条 + 旧 CLI 安装 Hook
 - `package.json` — NSIS 安装目录选择 + `opencode:build` 脚本 + `opencode-dist/` 打包配置
 - `scripts/release.cjs` — 构建前尝试编译 opencode
 - `.gitignore` — 排除 `opencode-dist/`
 
 ### V6 → V7 打包后启动黑屏与对话流稳定性（2026-06-18）
 
-**背景：** V6 打包后双击 exe 出现黑屏不显示界面，即使界面出来也卡在「正在初始化 MiMo 服务...」、对话发出后无回复、技能页打开崩溃、终端不可用。逐项排查后发现一连串相互独立的问题，从 Electron 协议加载、SSE 鉴权、状态机、SSE 事件批量更新顺序到服务端 PTY 路径都有 bug。
+**背景：** V6 打包后双击 exe 出现黑屏不显示界面，即使界面出来也卡在「正在初始化旧 fork 内核服务...」、对话发出后无回复、技能页打开崩溃、终端不可用。逐项排查后发现一连串相互独立的问题，从 Electron 协议加载、SSE 鉴权、状态机、SSE 事件批量更新顺序到服务端 PTY 路径都有 bug。
 
 **故障根因（排查顺序）：**
 
@@ -746,23 +746,23 @@ onDone → store 写入完整消息 + idle 状态
 | 5 | 自定义 Provider 保存失败 | `SettingsView` 用 `useState` 解构出 `setApiKey`，遮蔽了 `@/lib/secret` 同名函数 |
 | 6 | 技能页一打开就 `Cannot read properties of undefined (reading 'includes')` | 本地 `files.cjs` 的 `readSkills()` 返回的对象缺 `location` 字段，渲染层直接调 `skill.location.includes('.bundle')` 崩溃 |
 | 7 | 自定义协议返回 403 | `path.normalize('/dist/index.html')` 在 Windows 上被解释为绝对路径 `D:\dist\...`，落到 baseDir 之外被防穿越拦截 |
-| 8 | SSE 始终 401 | streaming.cjs 给 `MIMOCODE_SERVER_PASSWORD` 生成了随机密码，但 mimo serve 的 `/global/event` 仅在空密码时放行，密码注入反而打破契约 |
+| 8 | SSE 始终 401 | streaming.cjs 给旧 fork 内核的 server 密码环境变量生成了随机密码，但旧 fork 内核 serve 的 `/global/event` 仅在空密码时放行，密码注入反而打破契约 |
 | 9 | 服务卡在「正在初始化」 | SSE 401 后没通知 `connectionChange(false)`，store 永远停在 `initializing` |
 | 10 | 第一句回复后续不更新 | rAF 批量更新里同帧 `message.updated` 被同帧 `part.updated` 浅合并覆盖；`pendingUpdates.reduce({...})` 浅合并 `messages` 字段直接丢失先到的更新 |
 | 11 | 一直「Agent 执行中」无法发新消息 | `session.idle` 事件未注册 handler，busy 状态无法回到 idle |
 | 12 | 消息已到达但界面不显示 | Virtuoso 容器 `flex-1` 但父容器 flex 收缩导致高度为 0，频繁报 `Zero-sized element` 警告 |
 | 13 | `applyMergedDelta` 直接 mutate part 对象 | Zustand 浅比较看不到引用变化，渲染层不更新 |
-| 14 | 终端开不起来 | mimo serve PTY 接口路径是 `/pty`，旧代码写成 `/pty/`，服务端返 503「Web UI is temporarily unavailable」，fallback 到本地 cmd 又不是真 PTY |
+| 14 | 终端开不起来 | 旧 fork 内核 serve PTY 接口路径是 `/pty`，旧代码写成 `/pty/`，服务端返 503「Web UI is temporarily unavailable」，fallback 到本地 cmd 又不是真 PTY |
 
 **关键修复：**
 
 | 模块 | 旧实现 | 新实现 |
 |------|--------|--------|
-| 协议加载 | `mainWindow.loadFile()` 走 file:// | 注册 `mimo-app://` 自定义协议（`registerSchemesAsPrivileged` + `protocol.handle`），返回 `Access-Control-Allow-Origin: *`，所有静态资源走该协议 |
+| 协议加载 | `mainWindow.loadFile()` 走 file:// | 注册 `xiake-app://` 自定义协议（`registerSchemesAsPrivileged` + `protocol.handle`），返回 `Access-Control-Allow-Origin: *`，所有静态资源走该协议 |
 | 路径解析 | `path.normalize(url.pathname.replace(/^\/app\//, ''))` | `replace(/^\//, '')` 去前导 `/` 避免 Windows 把 pathname 当绝对路径 |
 | 启动健壮性 | 无错误兜底 | `app.whenReady` 全程 try-catch + `dialog.showErrorBox` + `process.on('uncaughtException')` 兜底；electron-updater 加 try/catch require + 调用前空值检查 |
-| 文件日志 | 无 | `mimo-debug.log` 写到 exe 同目录，记录主进程事件 + 渲染进程 console + 协议每次请求 + WebContents `did-fail-load` |
-| Serve 密码 | 随机 32 byte | 强制空密码（mimo serve 的 SSE 端点契约）|
+| 文件日志 | 无 | `xiake-debug.log` 写到 exe 同目录，记录主进程事件 + 渲染进程 console + 协议每次请求 + WebContents `did-fail-load` |
+| Serve 密码 | 随机 32 byte | 强制空密码（旧 fork 内核 serve 的 SSE 端点契约）|
 | `applyMergedDelta` 导入 | 缺 | `chatStore.ts` 导入 |
 | `applyMergedDelta` 实现 | mutate 原 part | 不可变更新（新 parts、新 msg、新 messages map） |
 | SSE 批量更新 | rAF 队列 + reduce 浅合并 | 非 delta 事件即时 set；delta 走 rAF 队列；处理 delta 时若有未刷的 message.updated 走最新 state |
@@ -785,13 +785,13 @@ onDone → store 写入完整消息 + idle 状态
 
 **修改文件：**
 - `electron/main.cjs` — 自定义协议 + path 兜底 + 启动 try-catch + 全局异常 handler + 文件日志 + electron-updater 安全加载
-- `electron/services/streaming.cjs` — 强制空密码（保留 `getMimoServePassword` 兼容已调用点）
+- `electron/services/streaming.cjs` — 强制空密码（保留旧 serve 密码获取函数兼容已调用点）
 - `electron/services/files.cjs` — 本地技能补 `location` 字段
 - `index.html` — 启动期诊断 overlay（加载中 / JS 错误 / 模块加载失败 / 3s 后 root 仍为空），方便用户在 prod 排错
 - `src/main.tsx` — React 渲染前隐藏诊断 loading
 - `vite.config.ts` — `transformIndexHtml` 移除 `crossorigin` 属性（防御性，配合协议改造）
-- `src/App.tsx` — `mimoClient.onConnectionChange` 触发 `retryInit()`，避免依赖 `server.connected` SSE 事件
-- `src/lib/mimoClient.ts` — SSE 401 通知 `connectionChange(false)`、不带 `properties` 时自动展平 raw 字段、`pty/` → `pty`
+- `src/App.tsx` — `旧 HTTP/SSE 客户端.onConnectionChange` 触发 `retryInit()`，避免依赖 `server.connected` SSE 事件
+- `旧 HTTP/SSE 客户端` — SSE 401 通知 `connectionChange(false)`、不带 `properties` 时自动展平 raw 字段、`pty/` → `pty`
 - `src/stores/chatStore.ts` — 即时 set 非 delta 事件 + rAF 仅 delta + 多次 delta 合并使用最新 state + `applyMergedDelta` 导入
 - `src/stores/sseHandlers.ts` — `applyMergedDelta` 改为不可变更新；`handlePartUpdated` 创建 placeholder；新增 `handleSessionIdle`；`handleSessionStatus` 兜底
 - `src/stores/chatFlow.ts` — 直连用户消息立即入 store；`onDone` 规范化 final 消息 id/sessionID
@@ -804,7 +804,7 @@ onDone → store 写入完整消息 + idle 状态
 - `package.json` — 版本 1.0.0 → 1.1.0
 
 **调试与诊断方案（沉淀）：**
-- 凡是 prod 黑屏 / 无报错的问题，**先加 `mimo-debug.log` 文件日志**（exe 同目录），把主进程 + 渲染进程 console + 协议请求 + WebContents fail/finish 事件全写进去。比凭直觉改代码省 5 倍以上时间。
+- 凡是 prod 黑屏 / 无报错的问题，**先加 `xiake-debug.log` 文件日志**（exe 同目录），把主进程 + 渲染进程 console + 协议请求 + WebContents fail/finish 事件全写进去。比凭直觉改代码省 5 倍以上时间。
 - Electron 主进程加载 ESM 必须用自定义协议或 dev server，`file://` 不行。
 - SSE rAF 批量更新需要保证「依赖事件先 set」+「自身事件再合并」的顺序；reduce 浅合并 `messages` 是隐式 bug。
 - 不可变更新原则：handler 内不能 mutate 入参，否则 zustand/React 渲染失效。
@@ -812,7 +812,7 @@ onDone → store 写入完整消息 + idle 状态
 
 ### V7 → V8 CI/CD 与制品优化（2026-06-19）
 
-**背景：** GitHub Actions 流水线从未成功跑通过，码云 Release 上传持续失败，macOS DMG 体积达 225MB 远超码云 100MB 限制。逐个修复 CI 配置、ESLint/Typecheck/Test 错误、electron-builder 自动发布报错，移除内置 MiMo CLI 减小包体积，新增 macOS tar.xz 格式适配码云分发。
+**背景：** GitHub Actions 流水线从未成功跑通过，码云 Release 上传持续失败，macOS DMG 体积达 225MB 远超码云 100MB 限制。逐个修复 CI 配置、ESLint/Typecheck/Test 错误、electron-builder 自动发布报错，移除旧版内置 CLI 减小包体积，新增 macOS tar.xz 格式适配码云分发。
 
 **CI 修复（共 4 轮迭代 v1.1.1→v1.1.6）：**
 
@@ -821,7 +821,7 @@ onDone → store 写入完整消息 + idle 状态
 | v1.1.1 | ESLint 12 error + 88 warning 导致 `npm run lint` 失败 | 降级 `react-hooks` error→warn；修复 `no-useless-assignment` 和测试文件 TypeScript 错误 |
 | v1.1.1 | `chatStore.test.ts` 引用已移除的 `serverConnected`/`serverReady` 属性 | 改为 `serverState.status` 结构 |
 | v1.1.1 | `providerModels.ts` 死代码赋值 | 移除不可达的 `= []` 初始化 |
-| v1.1.2 | 所有平台 electron-builder 报 `GH_TOKEN not set` | `package.json` 的 `publish.owner/repo` 指向了 `XiaomiMiMo/MiMo-Code`，且 CI 未设 `--publish never` |
+| v1.1.2 | 所有平台 electron-builder 报 `GH_TOKEN not set` | `package.json` 的 `publish.owner/repo` 指向了上游 Agent 引擎仓库，且 CI 未设 `--publish never` |
 | v1.1.2 | Release 缺少 tar.xz 制品上传 | Windows/Linux 构建产 tar.xz 但未 upload-artifact |
 | v1.1.3 | Gitee 上传脚本 `python3 -c` JSON 解析崩溃 | 改为 `jq` 解析；后续又改为 Node.js 行内脚本 |
 | v1.1.4 | `GITEE_TOKEN` secret 过期 | 通过 `gh secret set` 更新为有效 token |
@@ -831,7 +831,7 @@ onDone → store 写入完整消息 + idle 状态
 
 | 项目 | 旧 (V7 及以前) | 新 (V8) |
 |------|------|------|
-| MiMo CLI | 构建时下载打进安装包（~25MB 额外体积） | 不内置，用户首次启动自动下载（码云镜像→GitHub→npm fallback） |
+| 旧版内置 CLI | 构建时下载打进安装包（~25MB 额外体积） | 不内置，用户首次启动自动下载（码云镜像→GitHub→npm fallback） |
 | macOS 格式 | 仅 DMG | DMG + tar.xz（tar.xz 压缩率 ~2.4x，从 225MB→77MB） |
 | 码云分发 | 尝试上传所有（>100MB 跳过） | 仅上传 <100MB：exe/portable/deb/tar.xz；DMG/AppImage 走 GitHub Releases |
 | 构建目标 | Win nsis / Mac dmg / Linux AppImage+deb | 全平台增加 tar.xz（macOS / Linux）；Windows 仅 NSIS exe |
@@ -869,7 +869,7 @@ Gitee CI（`.gitee-ci.yml`）配置已就绪，但需在 Gitee 项目手动开�
 - `package.json` — mac 加 tar.xz target + publish owner/repo 修正 + build script 加 `--publish never`
 - `eslint.config.js` — react-hooks error→warn
 - `src/lib/providerModels.ts` — 移除 dead code 赋值
-- `src/lib/mimoClient.test.ts` — ts 类型断言修复
+- 旧 HTTP/SSE 客户端测试 — ts 类型断言修复
 - `src/stores/chatStore.test.ts` — 迁移到 `serverState` 结构
 - `README.md` — 制品列表 + 版本号 + CLI 安装说明更新
 
@@ -989,7 +989,7 @@ Gitee CI（`.gitee-ci.yml`）配置已就绪，但需在 Gitee 项目手动开�
 下载 `Xiake-<version>-linux-x64.tar.xz`，解压即用：
 ```bash
 tar xf Xiake-<version>-linux-x64.tar.xz
-./mimo-studio
+./xiake
 ```
 
 **Linux — deb**
@@ -1013,7 +1013,7 @@ open 暇客.app
 
 > **macOS 用户**：首次打开可能会提示"无法验证开发者"，请在系统设置 → 隐私与安全性中点击"仍要打开"。
 >
-> **码云没有安装包**：v1.7.1 起全部制品都超过码云单文件 100MB 限制，码云 release 只保留源码归档；安装包与历史版本请到 GitHub Releases（`shdowzh888/mimo-studio`）下载。
+> **码云没有安装包**：v1.7.1 起全部制品都超过码云单文件 100MB 限制，码云 release 只保留源码归档；安装包与历史版本请到 GitHub Releases（`shdowzh888/xiake`）下载。
 
 **首次启动**
 1. 显示欢迎引导 → 点击「开始使用」
@@ -1021,7 +1021,7 @@ open 暇客.app
 3. 宿主创建期间显示「正在初始化」横幅
 4. 初始化完成后切换为「Agent 模式」
 
-> **不需要 MiMo CLI**：v1.7 起启动不再检测 / 安装 MiMo CLI，`~/.mimocode/bin/mimo` 是否存在都不影响使用。
+> **不需要旧版内置 CLI**：v1.7 起启动不再检测 / 安装旧版内置 CLI，`~/.xiake/bin/` 下是否存在旧 CLI 可执行文件都不影响使用。
 
 **退出程序**
 - 点击 ✕ 按钮弹出确认对话框，防止误关
@@ -1124,7 +1124,7 @@ npm run electron:build
 ### 11.2 关键代码路径
 
 **添加新的 Part 类型：**
-1. `src/lib/mimoTypes.ts` — 添加类型定义
+1. `src/lib/xiakeTypes.ts` — 添加类型定义
 2. `src/views/ChatView/MessageBubble.tsx` — 添加渲染分支（`renderPart` 函数）
 3. 如果是工具类 Part → `ToolCallCard.tsx`
 
@@ -1141,7 +1141,7 @@ npm run electron:build
 
 ### 11.3 调试
 
-**主进程日志：** `mimo-debug.log` 写在 exe 同目录（开发时在项目根目录），打包后看不到控制台，靠它排查；关键路径用 `debugLog` / `debugError`，别用裸 `console.log`。
+**主进程日志：** `xiake-debug.log` 写在 exe 同目录（开发时在项目根目录），打包后看不到控制台，靠它排查；关键路径用 `debugLog` / `debugError`，别用裸 `console.log`。
 
 **内核事件：** 主进程 `electron/services/opencodeHost.cjs` 订阅 SDK 事件流、翻译后经 `engine:event` 推给渲染层，`src/stores/sseHandlers.ts` 分发。要看原始事件，在 `opencodeHost.cjs` 的事件泵里加 `debugLog`。
 
@@ -1156,22 +1156,22 @@ window.__ZUSTAND__ = useChatStore.getState()
 - 颜色一律走 `mc-*` 语义 token（`bg-mc-bg` / `text-mc-text` / `border-mc-border` 等），禁止写死色值
 - token 两层结构：Tailwind `mc.*` 颜色类（tailwind.config.js）→ 底层 CSS 变量（globals.css 的 `:root` / `[data-theme]`：`--bg-*` / `--text-*` / `--accent*` / `--brand-*`）
 - 字号收敛 `text-2xs(11) / xs(12) / sm(13) / base(14) / lg(16)`，禁止 `text-[Npx]`；圆角分级 4/6/8/12px
-- IPC 通道命名：`namespace:verb`（如 `mimo:startServer`, `settings:get`）
+- IPC 通道命名：`namespace:verb`（如 `旧内核:startServer`, `settings:get`）
 - 文件命名：Component PascalCase / module camelCase
-- 类型优先从 `mimoTypes.ts` 导入，`types.ts` 仅重导出 + 本地类型
+- 类型优先从 `xiakeTypes.ts` 导入，`types.ts` 仅重导出 + 本地类型
 
 ### 11.5 技术债务（截至 2026-12-05）
 
 - **安装包仍超码云单文件上限 3.9MB**：v1.7.2 瘦身后 Windows 包 108.7MB（上限 104.9MB）。余下几乎全是 Electron 自身载荷 —— NSIS 压缩级别调到 maximum 体积不变；内核 bundle 压缩后只占约 3MB（minify 也只再省 0.75MB，不值得冒反射 / 可读性的风险）。还能动的只有裁剪 Electron 可选 DLL（`dxcompiler.dll` / `vk_swiftshader.dll` / `d3dcompiler_47.dll` / `ffmpeg.dll`，压缩后合计约 10MB，需 `afterPack` 钩子，有渲染降级风险）或分卷 / 直链分发，待定
 - **lint warning 95 条**（多为 `any` + react-hooks 规则）：按「宽松模式、逐步收紧」策略处理（eslint.config.js 注释），warning 清零另开议题
 - **无入库的 e2e/集成测试**：打包后行为（协议加载、事件流、更新器）依赖手动验证。v1.7.2 的单测（`opencodev2.test.ts` / `opencodeConfig.test.cjs` / `opencodeEvents.test.cjs`）都 mock 了内核；真机回归靠一次性 CDP 脚本驱动打包版（多轮对话 / 工具 / 权限 / 停止），脚本未入库
-- **会话不跨重启保留**：内嵌宿主不带参数调用 `OpenCode.create()`，内核库是内存库（实测换进程后 `session.list` 为空），`mySessionIds` 追踪名单因此全是悬空 id。修法是给 `create()` 传 `database: { path }`（落 `~/.mimocode/`），要带上「打开失败回退内存库」的兜底与重启回归，属于产品决策，未在 v1.7.2 处理
+- **会话不跨重启保留**：内嵌宿主不带参数调用 `OpenCode.create()`，内核库是内存库（实测换进程后 `session.list` 为空），`mySessionIds` 追踪名单因此全是悬空 id。修法是给 `create()` 传 `database: { path }`（落 `~/.xiake/`），要带上「打开失败回退内存库」的兜底与重启回归，属于产品决策，未在 v1.7.2 处理
 - **权限弹窗遮挡输入区**：`PermissionDialog` 固定在右下角，会盖住模型选择与停止按钮（v1.7.2 之前弹窗从未出现过，布局没被看到过）
 - **文本非逐字流式**：回复由 `message.list` 轮询回放（1.5s 一拍整段刷新）。接上流式需要让轮询跳过已有流式 part 的消息，见 v1.7.2 小节
-- **正文同步滞后**：第 1–9 章仍是 mimocode 时代架构存档（文首已标注），改动信息以 changelog 为准
+- **正文同步滞后**：第 1–9 章仍是旧 fork 时代架构存档（文首已标注），改动信息以 changelog 为准
 - **安全取舍**：`webSecurity:false` 为已知取舍。当前真正依赖它的是渲染层 directChat（fallback 直连各 Provider API）的跨域请求，SSE 时代的理由已失效；把 directChat 迁到主进程（`net.fetch`）后即可恢复并收紧 `connect-src`，待做
 - **宿主未就绪时的发送**：`sendMessageFlow` 会落到不入库的 `ephemeral-` 直连会话（刷新即丢），输入框未按就绪状态拦截
-- **零散残留**：输入框 `@` 按钮无 onClick；`files.cjs` 预置技能仍叫「MiMo Workflow」；开发态下宿主日志写在 `node_modules/electron/dist/mimo-debug.log`（与主日志不在一处）
+- **零散残留**：输入框 `@` 按钮无 onClick；`files.cjs` 预置技能已改名「Xiake Workflow」；开发态下宿主日志写在 `node_modules/electron/dist/xiake-debug.log`（与主日志不在一处）
 - **已收口（v1.7.2）**：无用依赖（`react-virtuoso` / `react-router-dom` / `@types/better-sqlite3` / `@types/dompurify`）已删；旧链路脚本 `build-opencode.cjs` 与一次性补丁脚本 `patch-builtin-shim.cjs` 已删；`build-sdk-bundle.cjs` 的死垫片插件与过时注释已清；孤儿设置键 `mcpServers` 已由 migration 3 → 4 清理
 
 ### 11.6 发布与退出行为约定（2026-11-26 定稿）
@@ -1179,7 +1179,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 **唯一发布链路 = GitHub Actions**（`.github/workflows/release.yml`）
 
 - `.gitee-ci.yml`（GiteeGo）已停用：只产 Linux 制品、缺 CLI 转存、缺 Windows 更新清单，且与 GitHub Actions 并行会在同一码云 release 上重复上传制品。
-- 发版：`git tag -a vX.X.X && git push github vX.X.X`（`github` remote = github.com/shdowzh888/mimo-studio 发布仓；`origin` = Gitee 主仓库）。
+- 发版：`git tag -a vX.X.X && git push github vX.X.X`（`github` remote = github.com/shdowzh888/xiake 发布仓；`origin` = Gitee 主仓库）。
 - 质量门（v1.7.2 起）：`release.yml` 先跑 lint / typecheck / test（依赖用 `npm ci`），不过不建包、不发布；三个平台 job 都 `needs: quality`。
 - 产物分工：GitHub Release 放多平台安装包 + `latest.yml`/`blockmap`（Windows 自动更新读它）；码云 release 只做国内下载分发（>100MB 的文件跳过）。
 
@@ -1197,13 +1197,13 @@ window.__ZUSTAND__ = useChatStore.getState()
 - 码云单文件硬限 100MB → `.dmg`（109–113MB）与 `.AppImage`（116MB）会被跳过，**码云 release 上没有 macOS dmg 和 AppImage**，这两个需回 GitHub Release 下载。
 - `GITEE_TOKEN` secret 失效时码云一律返回 `{"message":"401 Unauthorized"}`，脚本会先校验 token 再干活，避免后面 jq 解析错误体时报出看不懂的错。
 
-> **已过时（v1.7 起）**：单内核不再需要 MiMo CLI。当前 `release.yml` 里没有任何 CLI 下载 / 转存步骤，`scripts/release.cjs` 的下载步骤也已删除；下面整段保留作历史参考。
+> **已过时（v1.7 起）**：单内核不再需要旧版内置 CLI。当前 `release.yml` 里没有任何 CLI 下载 / 转存步骤，`scripts/release.cjs` 的下载步骤也已删除；下面整段保留作历史参考。
 
-**MiMo CLI 归档转存（国内下载源）**
+**旧版内置 CLI 归档转存（国内下载源）**
 
-- CI 从上游 `XiaomiMiMo/MiMo-Code` 的固定 tag（`MIMO_CLI_VERSION`，当前 v0.1.17）拉归档，转存到本项目同名 tag 的码云 release；安装器按应用版本（`app.getVersion()`）寻址，CLI 版本由 CI 固定。
+- CI 从上游 Agent 引擎仓库的固定 tag（CLI 版本变量，当前 v0.1.17）拉归档，转存到本项目同名 tag 的码云 release；安装器按应用版本（`app.getVersion()`）寻址，CLI 版本由 CI 固定。
 - **版本号必须真实存在** —— 填一个上游没有的 tag 会让 curl 404 → 整个发版 job 挂掉。
-- 上游为 **MIT** 许可：再分发二进制必须附带许可声明，CI 一并转存 `mimocode-LICENSE.txt`。
+- 上游为 **MIT** 许可：再分发二进制必须附带许可声明，CI 一并转存上游的 MIT LICENSE 文件。
 - 覆盖平台 = 应用实际发布的平台：`windows-x64` / `darwin-arm64` / `darwin-x64`（macOS 同时发 x64 与 arm64）/ `linux-x64`。
 - 校验：同 release 下 `SHA256SUMS`，有则强校验、无则记录哈希放行（fail-open 取舍，上游源本身没有 sums）。
 - **配额与清理**：码云附件总配额 1GB，应用制品约 400MB + CLI 归档 157MB ≈ 560MB/版本，**装不下两个版本**。
@@ -1211,15 +1211,15 @@ window.__ZUSTAND__ = useChatStore.getState()
   - 原因：码云 API v5 **没有"删除单个附件"的端点**（`DELETE /releases/{id}/attach_files/{name}` 实测 404），只能整体删 release（`DELETE /releases/{id}` 可用）。
   - 副作用：码云上只保留最新版 release 页面；历史版本安装包在 GitHub Release 仍有，CLI 回退 GitHub 上游；旧 tag 的 release 源码包链接失效（tag 与源码不受影响）。
   - 附带好处：当前版本重建为全新 release，重跑 workflow 不会撞同名附件。
-  - 手工清理（无 CI 时）：码云 release 页面直接删 release，或 `DELETE /api/v5/repos/shdowzh/mimo-studio/releases/{id}?access_token=...`。
+  - 手工清理（无 CI 时）：码云 release 页面直接删 release，或 `DELETE /api/v5/repos/shdowzh/xiake/releases/{id}?access_token=...`。
 
 **仓库与发布位置（2026-11-26 起）**
 
-- 代码主仓库 = Gitee `shdowzh/mimo-studio`（国内下载源）；**发布仓 = GitHub `shdowzh888/mimo-studio`**（GitHub Actions 构建 + GitHub Release + 自动更新 feed）。
-- 起因：原 GitHub 镜像 `shdowzh/mimo-studio` 的属主账号在本机取不到写权限 —— gh 的 `ghu_`（GitHub App 用户令牌）受 App 安装范围限制，既不能推代码也不能改协作者；故 v1.6.0 起改在 `shdowzh888` 名下发布。
-- 代价：v1.5.0 及更早版本的自动更新 feed 仍指向 `shdowzh/mimo-studio`，**老用户收不到 v1.6.0 的自动更新**，需手动下载；新版本 feed 随 `build.publish.owner` 指向新仓。
+- 代码主仓库 = Gitee `shdowzh/xiake`（国内下载源）；**发布仓 = GitHub `shdowzh888/xiake`**（GitHub Actions 构建 + GitHub Release + 自动更新 feed）。
+- 起因：原 GitHub 镜像 `shdowzh/xiake` 的属主账号在本机取不到写权限 —— gh 的 `ghu_`（GitHub App 用户令牌）受 App 安装范围限制，既不能推代码也不能改协作者；故 v1.6.0 起改在 `shdowzh888` 名下发布。
+- 代价：v1.5.0 及更早版本的自动更新 feed 仍指向 `shdowzh/xiake` 改名前的旧路径，**老用户收不到 v1.6.0 的自动更新**，需手动下载；新版本 feed 随 `build.publish.owner` 指向新仓。
 - 新仓必须配置 `GITEE_TOKEN` 仓库密钥（码云私人令牌，projects 权限），否则 `gitee-release` job 失败 —— 码云 release 不会产出。
-- 旧镜像 `shdowzh/mimo-studio` 冻结在 v1.5.0；等属主账号恢复写权限后，再把 main 与标签同步过去。
+- 旧镜像 `shdowzh/xiake` 冻结在 v1.5.0；等属主账号恢复写权限后，再把 main 与标签同步过去。
 
 **退出确认框行为约定**
 
@@ -1227,9 +1227,9 @@ window.__ZUSTAND__ = useChatStore.getState()
 - 程序化退出（Cmd+Q / 自动更新 `quitAndInstall`）→ **静默退出不弹框**：自动更新重装必须能直接退出，macOS 惯例亦如此。
 - `before-quit` 先置 `isQuitting` 再 `cleanupAll()`：目的是避免 close 事件重复弹框、`cleanupAll()` 双跑（双跑才是真 bug），不是为了让所有退出路径都静默。
 
-> **已过时**：`src/lib/mimoClient.ts` 已删除。当前事件流由主进程 `electron/services/opencodeHost.cjs` 订阅 SDK 事件、翻译后经 `engine:event` 桥接到渲染层，连接生命周期由宿主负责；下面这段保留作历史参考。
+> **已过时**：旧 HTTP/SSE 客户端（`src/lib/` 下的客户端模块）已删除。当前事件流由主进程 `electron/services/opencodeHost.cjs` 订阅 SDK 事件、翻译后经 `engine:event` 桥接到渲染层，连接生命周期由宿主负责；下面这段保留作历史参考。
 
-**SSE 连接生命周期**（`src/lib/mimoClient.ts`）
+**SSE 连接生命周期**（旧 HTTP/SSE 客户端）
 
 - `connect()` 语义 = 开启一段新连接：必须先 abort 上一条 SSE 流（否则旧流的 `abortController` 被覆盖成孤儿，新旧两条流同时推送事件 = 事件双发），并重置 `connecting`/`connected`。
 - `startSSE()` 带"身份标记" `isCurrent()`：被更新连接取代的旧流在成功路径、事件分发、流结束、异常四个出口都不再改共享状态。
@@ -1257,7 +1257,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 
 **新建文件：**
 - `src/lib/modelCapabilities.ts` — 模型能力三态查询（yes/no/unknown，保守原则：未知不冤枉）
-- `src/lib/modelCapabilities.test.ts` — 模板优先 / 启发式 / 未知模型 / mimo provider 用例
+- `src/lib/modelCapabilities.test.ts` — 模板优先 / 启发式 / 未知模型 / 旧内核 provider 用例
 - `src/lib/errorTranslate.ts` — 错误转译表 + `formatTranslatedError`
 - `src/lib/errorTranslate.test.ts` — 6 类错误正则 + hasImage 上下文加权
 
@@ -1272,7 +1272,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 
 **设计决策：**
 - **binary 不读内容**：路径作为字符串拼到 text part，Agent 自行决定何时用什么工具读（Read 读 pdf 是乱码，Bash 调 pdftotext / python 才合适，让 LLM 判断）。这样客户端零服务端依赖，立即可用
-- **能力三态**：`'yes' | 'no' | 'unknown'`。**未声明 ≠ 不支持** —— 只对显式声明 capabilities 但不含 vision 的模型提示，避免冤枉新模型 / 第三方自定义 provider。`mimo`/`opencode` provider 路由下游模型不可见，一律 'unknown' 不打扰
+- **能力三态**：`'yes' | 'no' | 'unknown'`。**未声明 ≠ 不支持** —— 只对显式声明 capabilities 但不含 vision 的模型提示，避免冤枉新模型 / 第三方自定义 provider。旧内核 / `opencode` provider 路由下游模型不可见，一律 'unknown' 不打扰
 - **事前提示不阻塞发送**：白名单可能过时，最终真相在 Provider API 响应。chip 显示 ⚠️ 即可，仍允许发送。事后由 `errorTranslate` 兜底转译
 - **路径 backtick 包裹**：避免 Windows 反斜杠路径 `C:\Users\foo` 被 Markdown 吞掉变成 `C:Usersfoo`，Agent 收到的 raw 字符串保持原样
 - **fallback 阻塞 binary**：图片在 fallback 下也能发（dataUrl 内联），但 binary 只有路径，纯文本 Provider 拿到一行路径字符串毫无意义，事前拦截比事后报错更好
@@ -1285,7 +1285,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 
 ## v1.4.0 — 聊天附件（feat）
 
-**背景：** V1.3.x 只支持纯文本输入，无法向 AI 传递文件上下文（代码片段、截图、日志等）。MiMo Code 上游已支持多模态 Part（`FilePartInput`：`data:` base64 内联图片 + `file://` 路径引用文本），客户端缺的是完整的附件收集 → 草稿管理 → 发送编排链路。
+**背景：** V1.3.x 只支持纯文本输入，无法向 AI 传递文件上下文（代码片段、截图、日志等）。上游 Agent 引擎已支持多模态 Part（`FilePartInput`：`data:` base64 内联图片 + `file://` 路径引用文本），客户端缺的是完整的附件收集 → 草稿管理 → 发送编排链路。
 
 **核心变更：**
 
@@ -1312,7 +1312,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 - `src/views/ChatView/AttachmentChip.tsx` — 草稿附件 chip 组件
 
 **修改文件：**
-- `src/lib/mimoTypes.ts` — 新增 `DraftAttachment` 类型（`absolutePath?` 可选，`kind` 含 `'binary'`）
+- `src/lib/xiakeTypes.ts` — 新增 `DraftAttachment` 类型（`absolutePath?` 可选，`kind` 含 `'binary'`）
 - `src/stores/chatStore.ts` — `draftAttachments` 状态 + 4 个 action + `sendMessage` 签名加 `attachments?`
 - `src/stores/chatFlow.ts` — parts 构造逻辑（dataUrl 内联 / file:// 路径 / binary 跳过）
 - `src/views/ChatView/MessageInput.tsx` — drag/paste 事件 + overlay + 批量错误 toast
@@ -1343,7 +1343,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 | JSON.parse 崩溃 | 9 处持久化数据直接 `JSON.parse`，数据损坏时崩渲染进程白屏 | 新增 `lib/safeJson.ts` 统一安全解析兜底 |
 | CI gitee 上传卡死 | `attach_files` 的 `curl` 无超时/重试，单文件传输挂起致 job 无限空转 | 加 `--max-time 600 --retry 3 --retry-all-errors` + job `timeout-minutes: 30` 兜底 |
 
-**未改动（评估后判定为设计取舍或本地软件低风险）：** `webSecurity: false`（自定义协议 SSE 跨域所需）、`ensurePassword` 空串（MiMo serve SSE 不支持非空密码）、路径遍历 / 终端 spawn（本地单机操作，无外部攻击面）。
+**未改动（评估后判定为设计取舍或本地软件低风险）：** `webSecurity: false`（自定义协议 SSE 跨域所需）、`ensurePassword` 空串（旧 fork 内核 serve SSE 不支持非空密码）、路径遍历 / 终端 spawn（本地单机操作，无外部攻击面）。
 
 ---
 
@@ -1351,19 +1351,19 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 > 归档更正（2026-12-05）：这一节对应的提交 `4c1477f` 在 `v1.7.1` tag（`76f2004`）之后，实际随 **v1.7.2** 发布。`v1.7.1` 线上包只有 `76f2004` 一笔：事件泵自愈、switchModel 形状、setAuth 竞态、发送后轮询补发渲染事件、默认模型选择、quota-exhausted 错误类。
 
-**背景：** v1.7 把内核收敛为 opencode-v2（`@opencode/sdk` 进程内宿主），但启动链路、附件链路与文案仍停留在 mimocode 时代，实际行为与界面/文档描述不一致。
+**背景：** v1.7 把内核收敛为 opencode-v2（`@opencode/sdk` 进程内宿主），但启动链路、附件链路与文案仍停留在旧 fork 时代，实际行为与界面/文档描述不一致。
 
 | 问题 | 根因 | 修复 |
 |------|------|------|
-| 新用户启动静默下载 MiMo CLI | `main.cjs` 在 app ready 后无条件 `autoInstallIfNeeded()`，而 opencode-v2 不消费 CLI；渲染层对 `mimo:*` IPC 零引用 | 移除启动时的自动检测/安装调用 |
-| 退出时误杀同名进程 | `cleanupAll()` 里 `taskkill /f /t /im mimo.exe` | 单内核不再拉起 mimo serve，整段兜底删除 |
+| 新用户启动静默下载旧版内置 CLI | `main.cjs` 在 app ready 后无条件 `autoInstallIfNeeded()`，而 opencode-v2 不消费 CLI；渲染层对 `旧内核:*` IPC 零引用 | 移除启动时的自动检测/安装调用 |
+| 退出时误杀同名进程 | `cleanupAll()` 里 `taskkill /f /t /im <旧 CLI 可执行文件>` | 单内核不再拉起旧 fork 内核 serve，整段兜底删除 |
 | 图片/文本附件被静默丢弃 | `opencodev2.sendMessage` 只取 text part，file part 直接过滤掉 | 映射成 SDK `PromptInput.files`（`{ uri, name? }`，uri 支持 `data:` / `file:` URL，单个上限 20MB），经 IPC 透传到 `host.session.prompt` |
 | 发送失败后自动降级 | `sendViaAgent` catch 后 `return false`，与「错误消费后不要自动降级」约定相反 | 改为消费错误（`lastError` 走 `translateModelError`）并 `return true`，不再重发 |
-| 指引失效 | 多处文案仍写「安装 MiMo CLI」「双内核」「切换 mimocode 内核」 | 逐处改为当前内核语义；README / package.json / AGENTS.md / CLAUDE.md 同步 |
+| 指引失效 | 多处文案仍写「安装旧版内置 CLI」「双内核」「切换旧 fork 内核」 | 逐处改为当前内核语义；README / package.json / AGENTS.md / CLAUDE.md 同步 |
 
 **验证：** `npm run typecheck` 通过；`npm run test` 86 passed / 2 skipped。
 
-**同批清理（已删除）：** `src/lib/mimoClient.ts` 及其测试、`src/views/TerminalView/`、`electron/services/streaming.cjs` 与 `mimoInstaller.cjs`、`preload` / `ipc.ts` 的 `mimo` 与 `terminal` 命名空间、`main.cjs` 的 `mimo:*` 与 `terminal:*` IPC、`ViewId` 的 `terminal`、`package.json` 的 xterm 三件套。
+**同批清理（已删除）：** 旧 HTTP/SSE 客户端及其测试、`src/views/TerminalView/`、`electron/services/streaming.cjs` 与旧 CLI 安装器、`preload` / `ipc.ts` 的旧内核与 `terminal` 命名空间、`main.cjs` 的 `旧内核:*` 与 `terminal:*` IPC、`ViewId` 的 `terminal`、`package.json` 的 xterm 三件套。
 
 **仍待处理：** `chatStore.test.ts` 未 mock `@/lib/engine`，agent 路径零覆盖；README 码云列因 v1.7.1 制品全部超 100MB 而无安装包。
 
@@ -1387,8 +1387,8 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **同批代码清理（2026-12-04）：**
 
-- `scripts/release.cjs`：删除 MiMo CLI 下载步骤与 `getAssetName` / `downloadBundledCli`（连带 `os` / `cliDir` / `GITHUB_RELEASE_BASE`），第 0 步由 `build-opencode.cjs` 改为 `build-sdk-bundle.cjs` —— 原步骤会清空 `opencode-dist/` 并删掉宿主需要的 `sdk.mjs`
-- 源码里 12 处「mimo serve」注释改为单内核现状（`main.cjs` CSP 注释、`opencodeHost.cjs`、`secret.cjs` / `secret.ts`、`sseHandlers.ts`、`chatStore.ts`、`mimoTypes.ts`、`ConversationList.tsx`、`ChatView/index.tsx`）；`main.cjs` 的 CSP 策略本身未改动
+- `scripts/release.cjs`：删除旧版内置 CLI 下载步骤与 `getAssetName` / `downloadBundledCli`（连带 `os` / `cliDir` / `GITHUB_RELEASE_BASE`），第 0 步由 `build-opencode.cjs` 改为 `build-sdk-bundle.cjs` —— 原步骤会清空 `opencode-dist/` 并删掉宿主需要的 `sdk.mjs`
+- 源码里 12 处「旧 fork 内核 serve」注释改为单内核现状（`main.cjs` CSP 注释、`opencodeHost.cjs`、`secret.cjs` / `secret.ts`、`sseHandlers.ts`、`chatStore.ts`、`xiakeTypes.ts`、`ConversationList.tsx`、`ChatView/index.tsx`）；`main.cjs` 的 CSP 策略本身未改动
 - `electron/services/database.cjs` 追加 migration 3 → 4：启动时删除孤儿设置键 `mcpServers`（本机实测该键不存在，删 0 行）
 - 验证：`node --check` 7 个改动文件全过；`typecheck` 0 错；`lint` 0 error / 95 warnings；`test` 8 文件 99 passed / 2 skipped；`build` exit 0
 
@@ -1434,4 +1434,4 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **已知问题（未在本次处理）：** 会话不跨重启保留（内存库，见 11.5）；权限弹窗固定在右下角，会盖住输入框右侧的模型选择与停止按钮（弹窗此前从未出现过，布局没被看到过）；文本是 1.5s 一拍的整段刷新而非逐字流式。
 
-**同批清理：** 删除 `scripts/build-opencode.cjs` 与 `npm run opencode:build`（会清空 `opencode-dist/`）、一次性补丁脚本 `patch-builtin-shim.cjs`、`build-sdk-bundle.cjs` 里从未注册的 `builtinShimPlugin` 与 `globalThis.__mimoRealRequire`（bundle 内零引用）；过时文案（「MiMo 服务」「终端会话」）；`release.cjs` 补 `--publish never`；文档更正（改名自 v1.7.0 起、README 技术栈与功能描述、v1.7.1 归档范围）。
+**同批清理：** 删除 `scripts/build-opencode.cjs` 与 `npm run opencode:build`（会清空 `opencode-dist/`）、一次性补丁脚本 `patch-builtin-shim.cjs`、`build-sdk-bundle.cjs` 里从未注册的 `builtinShimPlugin` 与 `globalThis` 上的旧 require 垫片变量（bundle 内零引用）；过时文案（「旧 fork 内核服务」「终端会话」）；`release.cjs` 补 `--publish never`；文档更正（改名自 v1.7.0 起、README 技术栈与功能描述、v1.7.1 归档范围）。

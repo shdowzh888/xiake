@@ -1,15 +1,15 @@
 {
-  "name": "mimo-studio",
+  "name": "xiake",
   "version": "1.7.2",
   "type": "module",
   "description": "暇客 Xiake — AI 编码 Agent 桌面工作站（OpenCode v2 单内核，进程内 SDK 宿主），支持工具调用、文件操作、多模型切换",
   "main": "electron/main.cjs",
-  "author": "Xiake Contributors <mimo-studio@outlook.com>",
+  "author": "Xiake Contributors",
   "license": "MIT",
-  "homepage": "https://gitee.com/shdowzh/mimo-studio",
+  "homepage": "https://gitee.com/shdowzh/xiake",
   "repository": {
     "type": "git",
-    "url": "https://gitee.com/shdowzh/mimo-studio.git"
+    "url": "https://gitee.com/shdowzh/xiake.git"
   },
   "scripts": {
     "dev": "vite",
@@ -37,7 +37,7 @@
     "publish": {
       "provider": "github",
       "owner": "shdowzh888",
-      "repo": "mimo-studio"
+      "repo": "xiake"
     },
     "directories": {
       "output": "release"
@@ -112,7 +112,8 @@
       ],
       "icon": "build/icon.png",
       "artifactName": "Xiake-${version}-linux-${arch}.${ext}",
-      "category": "Development"
+      "category": "Development",
+      "maintainer": "Xiake Contributors"
     }
   },
   "dependencies": {

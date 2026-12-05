@@ -14,12 +14,14 @@ interface EmptyHintProps {
 
 export default function EmptyHint({ icon: Icon, title, description, action, className = '' }: EmptyHintProps) {
   return (
-    <div className={`flex flex-1 items-center justify-center ${className}`}>
+    <div className={`flex flex-1 items-center justify-center animate-rise ${className}`}>
       <div className="text-center space-y-3 max-w-xs px-4">
         {Icon && (
-          <Icon size={36} strokeWidth={1} className="text-mc-text-muted/50 mx-auto mb-1" />
+          <div className="mx-auto mb-4 mc-tile mc-tile-lg mc-tile-coral">
+            <Icon size={19} strokeWidth={1.75} />
+          </div>
         )}
-        <p className="text-sm text-mc-text-secondary font-medium">{title}</p>
+        <p className="text-sm font-medium text-mc-text">{title}</p>
         {description && (
           <p className="text-xs text-mc-text-muted leading-relaxed">{description}</p>
         )}

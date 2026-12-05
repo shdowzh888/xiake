@@ -107,7 +107,7 @@ esbuild
     outfile,
     minify: false,
     sourcemap: false,
-    banner: { js: "import { createRequire as __mimoCreateRequire } from 'module'; const require = __mimoCreateRequire(import.meta.url);" },
+    banner: { js: "import { createRequire as __xiakeCreateRequire } from 'module'; const require = __xiakeCreateRequire(import.meta.url);" },
     logLevel: 'warning',
     alias: { 'jsonc-parser': path.join(__dirname, '..', 'node_modules', 'jsonc-parser', 'lib', 'esm', 'main.js') },
     plugins: [stubPlugin],

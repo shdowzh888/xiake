@@ -41,7 +41,7 @@ vi.mock('@/lib/ipc', () => ({
 
 import { OpencodeV2Engine } from './opencodev2'
 import { findTurnIdle, mapV2Message } from './v2message'
-import type { ToolPart } from '../mimoTypes'
+import type { ToolPart } from '../xiakeTypes'
 
 const S = 'ses_1'
 // 推进一拍（与 POLL_INTERVAL_MS 一致）

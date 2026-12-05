@@ -5,16 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>暇客</title>
     <style>
-      #mimo-loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#09090b; color:#a1a1aa; font-family:sans-serif; font-size:14px; z-index:99999; }
-      #mimo-error { display:none; position:fixed; inset:0; background:#1a0000; color:#ff4444; font-family:monospace; font-size:12px; padding:20px; z-index:99999; white-space:pre-wrap; overflow:auto; }
+      #xiake-loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#09090b; color:#a1a1aa; font-family:sans-serif; font-size:14px; z-index:99999; }
+      #xiake-error { display:none; position:fixed; inset:0; background:#1a0000; color:#ff4444; font-family:monospace; font-size:12px; padding:20px; z-index:99999; white-space:pre-wrap; overflow:auto; }
     </style>
   </head>
   <body>
-    <div id="mimo-loading">暇客 加载中...</div>
-    <div id="mimo-error"></div>
+    <div id="xiake-loading">暇客 加载中...</div>
+    <div id="xiake-error"></div>
     <div id="root"></div>
     <!-- 错误捕获脚本外置：CSP script-src 'self' 禁止内联脚本。相对路径 ./ 保证打包后
-         （mimo-app://app/dist/index.html）解析到 dist/error-catcher.js -->
+         （xiake-app://app/dist/index.html）解析到 dist/error-catcher.js -->
     <script src="./error-catcher.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

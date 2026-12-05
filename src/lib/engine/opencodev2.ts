@@ -2,7 +2,7 @@
 //
 // 主进程持有 SDK 宿主（opencodeHost.cjs），本适配器把 EngineClient 接口
 // 翻译成 engine:* IPC 调用；内核事件经主进程翻译成应用归一化词表后
-// 通过 'engine:event' 频道回流，本类按 MimoClient 相同的分发模式派发。
+// 通过 'engine:event' 频道回流，本类按旧 HTTP/SSE 客户端相同的分发模式派发。
 //
 // 已知限制：
 // - 终端 PTY：v2 SDK 侧未接入，调用抛不支持（主进程本地 shell 终端 IPC 也已随单内核收敛删除）
@@ -17,11 +17,16 @@ import type {
   FileDiff,
   AgentInfo,
   ProviderInfo,
+  KernelModelInfo,
+  KernelCommandInfo,
+  KernelAgentInfo,
   HealthResponse,
   PermissionReply,
+  KernelPermissionRule,
+  SavedPermission,
   GlobalSSEEvent,
   SSEEventPayload,
-} from '../mimoTypes'
+} from '../xiakeTypes'
 import { getAPI, isElectron } from '../ipc'
 import { mapV2Message, sortAscending, findTurnIdle } from './v2message'
 
@@ -47,6 +52,7 @@ function mapSession(s: any): SessionInfo {
     time: s.time ?? { created: Date.now(), updated: Date.now() },
     share: s.share,
     summary: s.summary,
+    permissions: Array.isArray(s.permissions) ? s.permissions : undefined,
     revert: s.revert,
   }
 }
@@ -63,7 +69,7 @@ export class OpencodeV2Engine implements EngineClient {
     return getAPI().engine
   }
 
-  // === 事件分发（与 MimoClient 相同的模式）===
+  // === 事件分发（与旧 HTTP/SSE 客户端相同的模式）===
 
   private dispatch(payload: SSEEventPayload) {
     if (!payload?.type) return
@@ -168,8 +174,8 @@ export class OpencodeV2Engine implements EngineClient {
 
   // === Session API ===
 
-  async listSessions(): Promise<SessionInfo[]> {
-    const list = await this.api().sessionList()
+  async listSessions(opts?: { archived?: boolean }): Promise<SessionInfo[]> {
+    const list = await this.api().sessionList(opts)
     return (Array.isArray(list) ? list : []).map(mapSession)
   }
 
@@ -181,8 +187,16 @@ export class OpencodeV2Engine implements EngineClient {
     return mapSession(await this.api().sessionGet(sessionID))
   }
 
-  async updateSession(sessionID: string, data: { title?: string }): Promise<SessionInfo> {
-    return mapSession(await this.api().sessionUpdate(sessionID, { title: data?.title }))
+  async updateSession(
+    sessionID: string,
+    data: { title?: string; permissions?: KernelPermissionRule[]; archived?: boolean },
+  ): Promise<SessionInfo> {
+    // 只带这次真正要改的键：内核对未知 / undefined 键会按入参校验拒掉
+    const payload: Record<string, unknown> = {}
+    if (data?.title !== undefined) payload.title = data.title
+    if (data?.permissions !== undefined) payload.permissions = data.permissions
+    if (data?.archived !== undefined) payload.archived = data.archived
+    return mapSession(await this.api().sessionUpdate(sessionID, payload))
   }
 
   async deleteSession(sessionID: string): Promise<void> {
@@ -279,6 +293,8 @@ export class OpencodeV2Engine implements EngineClient {
         text,
         files: files.length > 0 ? files : undefined,
         model: opts?.model ? { providerID: opts.model.providerID, modelID: opts.model.modelID } : undefined,
+        // @ 提及的技能：只带 id（mention 可选，文本里的 @name 才是模型真正看到的）
+        skills: opts?.skills?.length ? opts.skills.map((s) => ({ id: s.id })) : undefined,
       })
     } catch (e) {
       if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
@@ -314,20 +330,117 @@ export class OpencodeV2Engine implements EngineClient {
 
   // === Diff API ===
 
-  async getSessionDiff(_sessionID: string, _messageID?: string): Promise<FileDiff[]> {
-    // v2 的 diff 在 /api/vcs/diff，接入待 P3+；暂返回空
-    return []
+  async getSessionDiff(sessionID: string, opts?: { from?: string; to?: string; context?: number }): Promise<FileDiff[]> {
+    const r = await this.api().sessionDiff({ sessionID, from: opts?.from, to: opts?.to, context: opts?.context })
+    const list = Array.isArray(r) ? r : []
+    // 内核形状 { file, patch, additions, deletions, status, more? } → 应用形状
+    return list.map((d: any) => ({
+      path: d?.file ?? '',
+      content: d?.patch ?? '',
+      type: d?.status,
+      additions: d?.additions,
+      deletions: d?.deletions,
+      truncated: d?.more === true,
+    }))
+  }
+
+  // === 已保存授权 ===
+
+  async listSavedPermissions(): Promise<{ ok: boolean; data?: SavedPermission[]; error?: string }> {
+    const r = await this.api().permissionSavedList()
+    return { ok: !!r?.ok, data: Array.isArray(r?.data) ? r.data : [], error: r?.error }
+  }
+
+  async removeSavedPermission(id: string): Promise<{ ok: boolean; error?: string }> {
+    const r = await this.api().permissionSavedRemove(id)
+    return { ok: !!r?.ok, error: r?.error }
   }
 
   // === Agent / Provider API ===
 
   async listAgents(): Promise<AgentInfo[]> {
-    return []
+    const list = await this.listKernelAgents()
+    return list.map((a) => ({
+      id: a.name,
+      name: a.name,
+      model: typeof a.model === 'object' && a.model ? a.model : undefined,
+    }))
+  }
+
+  async listKernelAgents(): Promise<KernelAgentInfo[]> {
+    const r = await this.api().agents()
+    return (Array.isArray(r) ? r : [])
+      .filter((a: any) => a && typeof a.name === 'string')
+      .map((a: any) => ({
+        name: a.name,
+        description: a.description,
+        mode: a.mode,
+        hidden: a.hidden === true,
+        model: a.model,
+      }))
   }
 
   async listProviders(): Promise<ProviderInfo[]> {
     const r = await this.api().providers()
     return (Array.isArray(r) ? r : []) as ProviderInfo[]
+  }
+
+  async listModels(): Promise<KernelModelInfo[]> {
+    const r = await this.api().models()
+    return (Array.isArray(r) ? r : []) as KernelModelInfo[]
+  }
+
+  async getDefaultModel(): Promise<KernelModelInfo | null> {
+    const r = await this.api().modelDefault()
+    return (r ?? null) as KernelModelInfo | null
+  }
+
+  async listCommands(): Promise<KernelCommandInfo[]> {
+    const r = await this.api().commands()
+    return (Array.isArray(r) ? r : []) as KernelCommandInfo[]
+  }
+
+  // 内核命令与 prompt 一样会起一轮执行：内容仍由轮询独占回放，
+  // 所以这里要在提交前记下本轮时刻（idle 行只认这一时刻之后创建的），并在提交后起轮询
+  async runCommand(sessionID: string, name: string, text = ''): Promise<{ ok: boolean; error?: string }> {
+    const prevSentAt = this.turnSentAt.get(sessionID)
+    const wasDone = this.turnDone.delete(sessionID)
+    this.turnSentAt.set(sessionID, Date.now())
+    let r: { ok: boolean; error?: string }
+    try {
+      r = await this.api().sessionCommand({ sessionID, name, text })
+    } catch (e) {
+      if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
+      else this.turnSentAt.set(sessionID, prevSentAt)
+      if (wasDone) this.turnDone.add(sessionID)
+      throw e
+    }
+    if (!r?.ok) {
+      if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
+      else this.turnSentAt.set(sessionID, prevSentAt)
+      if (wasDone) this.turnDone.add(sessionID)
+      return r
+    }
+    if (!this.polling.has(sessionID)) {
+      this.polling.add(sessionID)
+      void this.pollMessages(sessionID)
+    }
+    return r
+  }
+
+  async compactSession(sessionID: string): Promise<{ ok: boolean; error?: string }> {
+    const r = await this.api().sessionCompact(sessionID)
+    return { ok: r.ok, error: r.error }
+  }
+
+  async forkSession(sessionID: string): Promise<{ ok: boolean; data?: any; error?: string }> {
+    const r = await this.api().sessionFork(sessionID)
+    return { ok: r.ok, data: r.data, error: r.error }
+  }
+
+  async switchAgent(sessionID: string, agent: string): Promise<{ ok: boolean; error?: string }> {
+    const r = await this.api().switchAgent(sessionID, agent)
+    return { ok: r.ok, error: r.error }
   }
 
   // === PTY（终端）API ===
@@ -359,7 +472,11 @@ export class OpencodeV2Engine implements EngineClient {
   }
 
   async removeAuth(providerID: string): Promise<void> {
-    await this.api().setAuth(providerID, '')
+    // 走专用 IPC：显式摘掉 opencode.jsonc 里该 provider 的 apiKey（顶层与 options 两种写法），
+    // 不依赖 appManagedProviders 记账 —— 此前借道 setAuth(providerID, '') 同步，
+    // 应用没记过账的凭据删不掉，而且失败被静默吞掉（配置写不进去也没人知道）
+    const r = await this.api().removeAuth(providerID)
+    if (!r?.ok) throw new Error(r?.error || '内核凭据删除失败')
   }
 
   // === Health ===

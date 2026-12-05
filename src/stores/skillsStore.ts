@@ -2,7 +2,7 @@
 import { create } from 'zustand'
 import { getEngine } from '@/lib/engine'
 import { isElectron, getAPI } from '@/lib/ipc'
-import type { SkillInfo } from '@/lib/mimoTypes'
+import type { SkillInfo } from '@/lib/xiakeTypes'
 
 export interface SkillsState {
   skills: SkillInfo[]

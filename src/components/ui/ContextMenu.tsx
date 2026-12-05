@@ -37,20 +37,20 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
   return (
     <div
       ref={ref}
-      className="fixed z-50 min-w-[160px] py-1 bg-mc-surface border border-mc-border rounded-lg shadow-xl animate-fade-in"
+      className="mc-popover mc-glass origin-top-left fixed z-50 min-w-[168px] p-1 rounded-xl shadow-mc-popover"
       style={{ left: x, top: y }}
     >
       {items.map((item, i) => (
         <button
           key={i}
           onClick={() => { item.onClick(); onClose() }}
-          className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs rounded-md transition-colors ${
+          className={`mc-press w-full flex items-center gap-2.5 px-2.5 h-7 text-sm rounded-md cursor-pointer ${
             item.danger
-              ? 'text-mc-error hover:bg-mc-error/10 hover:text-mc-error'
-              : 'text-mc-text-secondary hover:text-mc-text hover:bg-mc-hover'
+              ? 'text-mc-error hover:bg-mc-error/10'
+              : 'text-mc-text hover:bg-mc-hover'
           }`}
         >
-          {item.icon && <span className="shrink-0">{item.icon}</span>}
+          {item.icon && <span className="shrink-0 opacity-70">{item.icon}</span>}
           <span>{item.label}</span>
         </button>
       ))}

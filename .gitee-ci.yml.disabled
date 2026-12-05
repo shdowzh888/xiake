@@ -8,7 +8,7 @@
 #
 # 唯一发布链路是 .github/workflows/release.yml（GitHub Actions）。停用原因：
 #   1. 本文件只构建 Linux 制品，产不出 Windows 自动更新清单（latest.yml + blockmap）
-#   2. 也不转存 MiMo CLI 归档 → 新装用户没有国内下载源
+#   2. 也不转存内置 CLI 归档 → 新装用户没有国内下载源
 #   3. 与 GitHub Actions 并行时会在同一个码云 release 上重复上传制品
 # 保留本文件仅作历史参考；如需恢复，先把上述 1、2 两项能力与 release.yml 对齐。
 # ================================================================
@@ -68,7 +68,7 @@ release:
       echo "==> Tag: $TAG  Version: $TAG_NUM"
       echo "==> Token exists: $([ -n "$(GITEE_TOKEN)" ] && echo YES || echo NO)"
 
-      API="https://gitee.com/api/v5/repos/shdowzh/mimo-studio"
+      API="https://gitee.com/api/v5/repos/shdowzh/xiake"
 
       # 1. 查找已存在的 Release
       echo "==> Looking for existing release..."
@@ -84,7 +84,7 @@ release:
         echo "==> Creating release for $TAG..."
         RESP=$(curl -s -X POST "$API/releases" \
           -H "Content-Type: application/json" \
-          -d "{\"access_token\":\"$(GITEE_TOKEN)\",\"tag_name\":\"$TAG\",\"name\":\"MiMo Studio $TAG_NUM\",\"body\":\"Linux builds by Gitee CI\",\"prerelease\":false,\"target_commitish\":\"main\"}")
+          -d "{\"access_token\":\"$(GITEE_TOKEN)\",\"tag_name\":\"$TAG\",\"name\":\"Xiake $TAG_NUM\",\"body\":\"Linux builds by Gitee CI\",\"prerelease\":false,\"target_commitish\":\"main\"}")
         RELEASE_ID=$(echo "$RESP" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).id||'')")
       fi
 

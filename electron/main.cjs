@@ -3,7 +3,7 @@ const fs = require('fs')
 const path = require('path')
 
 // ============================================================
-// 文件日志 — 写入 exe 同目录的 mimo-debug.log
+// 文件日志 — 写入 exe 同目录的 xiake-debug.log
 // 打包后用户看不到控制台，有这个文件就能排查问题
 // ============================================================
 let logStream = null
@@ -12,7 +12,7 @@ function initLogFile() {
     const logDir = app.isPackaged
       ? path.dirname(app.getPath('exe'))
       : path.join(__dirname, '..')
-    const logPath = path.join(logDir, 'mimo-debug.log')
+    const logPath = path.join(logDir, 'xiake-debug.log')
     logStream = fs.createWriteStream(logPath, { flags: 'a' })
     logStream.write(`\n=== 暇客 ${new Date().toISOString()} ===\n`)
     logStream.write(`packaged: ${app.isPackaged}, electron: ${process.versions.electron}, node: ${process.versions.node}\n`)
@@ -42,10 +42,19 @@ const { initDatabase, getDb, closeDatabase } = require('./services/database.cjs'
 const { readMemory, writeMemory, readSkills, readSkill, writeSkill, deleteSkill, bootstrapDefaultFiles, readAsDataUrl, statFile } = require('./services/files.cjs')
 const secret = require('./services/secret.cjs')
 const opencodeHost = require('./services/opencodeHost.cjs')
+// 改名收尾：Chromium profile 目录从 mimo-studio 变成 xiake，而 safeStorage 的主密钥存在
+// profile 的 Local State 里 —— 不搬这份旧文件，升级用户的 API Key 会全部静默解不开。
+// 必须在 app.whenReady() 之前跑：Chromium 一旦建好新 profile 的 Local State 就来不及了。
+const { adoptLegacySafeStorageState } = require('./services/profileMigration.cjs')
+const profileMigration = adoptLegacySafeStorageState({
+  userData: app.getPath('userData'),
+  appData: app.getPath('appData'),
+  legacyProfileNames: ['mimo-studio'],
+})
 // 注册自定义协议（必须在 app.whenReady 之前）
 protocol.registerSchemesAsPrivileged([
   {
-    scheme: 'mimo-app',
+    scheme: 'xiake-app',
     privileges: {
       standard: true,
       secure: true,
@@ -69,7 +78,7 @@ try {
 process.on('uncaughtException', (err) => {
   debugError('Uncaught exception:', err)
   try {
-    dialog.showErrorBox('程序错误', `暇客 遇到未处理的错误：\n\n${err.message}\n\n详情见 mimo-debug.log`)
+    dialog.showErrorBox('程序错误', `暇客 遇到未处理的错误：\n\n${err.message}\n\n详情见 xiake-debug.log`)
   } catch {}
 })
 process.on('unhandledRejection', (reason) => {
@@ -113,8 +122,8 @@ function createWindow() {
   // Chromium 会触发 will-navigate 把 file:// 当跳转，导致整个应用替换为单个文件的预览。
   // 一律拦截：跨 origin 跳转交给 shell.openExternal，本地 file:// 直接吃掉。
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    // 允许 mimo-app:// 内部跳转（生产环境加载入口）和开发 vite 热重载
-    if (url.startsWith('mimo-app://') || url.startsWith('http://localhost:5173')) return
+    // 允许 xiake-app:// 内部跳转（生产环境加载入口）和开发 vite 热重载
+    if (url.startsWith('xiake-app://') || url.startsWith('http://localhost:5173')) return
     event.preventDefault()
     debugLog(`will-navigate blocked: ${url}`)
   })
@@ -174,7 +183,7 @@ function createWindow() {
     debugLog('loading dev URL: http://localhost:5173')
     mainWindow.loadURL('http://localhost:5173')
   } else {
-    const appUrl = 'mimo-app://app/dist/index.html'
+    const appUrl = 'xiake-app://app/dist/index.html'
     debugLog(`loading production URL: ${appUrl}`)
     debugLog(`baseDir for protocol: ${path.join(__dirname, '..')}`)
     mainWindow.loadURL(appUrl)
@@ -292,10 +301,11 @@ function setupIPC() {
 app.whenReady().then(async () => {
   initLogFile()
   debugLog('app.whenReady — starting initialization')
+  if (profileMigration.reason !== 'no-legacy') debugLog('[app] legacy safeStorage profile: ' + JSON.stringify(profileMigration))
 
   // === 注册自定义协议 handler（必须在 app.whenReady 之后，否则 Session not ready） ===
   // file:// 协议缺少 CORS 头，ES module 脚本会被 Chromium 拦截 → 白屏/黑屏
-  // mimo-app:// 协议在每次请求中都附带 Access-Control-Allow-Origin 头
+  // xiake-app:// 协议在每次请求中都附带 Access-Control-Allow-Origin 头
   // CSP 也在此下发（对文档生效）：webSecurity:false 是上游 CORS 白名单所迫的取舍，
   // CSP 作为纵深防御把 XSS 注入脚本拦在源头（script-src 无 'unsafe-inline'）。
   // 注意：registerSchemesAsPrivileged 中不能带 bypassCSP，否则此策略被绕过。
@@ -317,7 +327,7 @@ app.whenReady().then(async () => {
     "form-action 'none'",
     "frame-ancestors 'none'",
   ].join('; ')
-  protocol.handle('mimo-app', (request) => {
+  protocol.handle('xiake-app', (request) => {
     const url = new URL(request.url)
     // pathname 以 / 开头（如 /dist/index.html），去掉前导 / 避免 Windows 上被当绝对路径
     let filePath = path.normalize(url.pathname.replace(/^\//, ''))
@@ -395,14 +405,14 @@ app.whenReady().then(async () => {
     ipcMain.handle('window:close', () => mainWindow?.close())
     ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized() ?? false)
 
-    // v1.7 起为 opencode-v2 单内核（进程内 SDK 宿主），MiMo CLI 不再参与运行链路。
-    // 旧版「首次启动自动安装 MiMo CLI」已移除：新用户不会静默下载用不上的 CLI 二进制。
+    // v1.7 起为 opencode-v2 单内核（进程内 SDK 宿主），旧版内置 CLI 不再参与运行链路。
+    // 旧版「首次启动自动安装内置 CLI」已移除：新用户不会静默下载用不上的 CLI 二进制。
 
     // 自动更新检查（仅生产环境）
     setupAutoUpdater()
   } catch (e) {
     debugError('Fatal startup error:', e)
-    dialog.showErrorBox('启动失败', `暇客 初始化时遇到错误：\n\n${e.message}\n\n详情见 mimo-debug.log`)
+    dialog.showErrorBox('启动失败', `暇客 初始化时遇到错误：\n\n${e.message}\n\n详情见 xiake-debug.log`)
     app.quit()
     return
   }

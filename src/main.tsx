@@ -4,7 +4,7 @@ import App from './App'
 import './styles/globals.css'
 
 // 隐藏启动加载指示器
-const loadingEl = document.getElementById('mimo-loading')
+const loadingEl = document.getElementById('xiake-loading')
 if (loadingEl) loadingEl.style.display = 'none'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ViewId } from '@/lib/types'
 
-type SettingsTab = 'appearance' | 'providers' | 'about'
+type SettingsTab = 'appearance' | 'providers' | 'kernel' | 'about'
 
 interface UIState {
   // Navigation
@@ -23,6 +23,9 @@ interface UIState {
   // Chat sub-panel
   conversationListOpen: boolean
   toggleConversationList: () => void
+  // 消息区是否已滚动（离开顶部）— 聊天顶栏据此决定要不要画底边线
+  chatScrolled: boolean
+  setChatScrolled: (scrolled: boolean) => void
 
   // Modals
   activeModal: string | null
@@ -36,7 +39,7 @@ interface UIState {
   removeToast: (id: string) => void
 }
 
-export const useUIStore = create<UIState>()((set) => ({
+export const useUIStore = create<UIState>()((set, get) => ({
   currentView: 'chat',
   setCurrentView: (view) => set({ currentView: view }),
 
@@ -54,6 +57,9 @@ export const useUIStore = create<UIState>()((set) => ({
 
   conversationListOpen: true,
   toggleConversationList: () => set((s) => ({ conversationListOpen: !s.conversationListOpen })),
+
+  chatScrolled: false,
+  setChatScrolled: (scrolled) => { if (get().chatScrolled !== scrolled) set({ chatScrolled: scrolled }) },
 
   activeModal: null,
   modalData: null,

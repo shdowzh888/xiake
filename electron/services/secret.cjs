@@ -142,7 +142,7 @@ function getAllApiKeys() {
   return out
 }
 
-// syncKernelConfig（mimocode.jsonc 凭据同步）已随 mimocode 内核一起移除：
+// syncKernelConfig（旧内核凭据同步）已随旧 fork 内核一起移除：
 // 产品只走 opencode-v2，凭据经 opencodeHost.syncOpenCodeConfig 写 opencode.jsonc。
 
 module.exports = {

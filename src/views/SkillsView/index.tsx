@@ -1,5 +1,6 @@
-// 技能视图 — Phase 4 T4.2 三栏布局
-// 左侧分类 + 中间技能列表 + 右侧详情面板
+// 技能视图 — 三栏：左侧分类（底材层）+ 中间列表（内容面）+ 右侧详情（底材层）
+//
+// 选中态只靠一层淡色填充 + 文字加重表达，不画左侧色条；颜色只留给状态与主操作。
 
 import { useState, useEffect, useMemo } from 'react'
 import { useChatStore, selectors } from '@/stores/chatStore'
@@ -9,10 +10,12 @@ import { getEngine } from '@/lib/engine'
 import { Sparkles, Plus, Trash2, BookOpen, Edit, EyeOff, Download, Package, User, Layers, ExternalLink } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import Modal from '@/components/ui/Modal'
+import Input from '@/components/ui/Input'
 import StatusDot from '@/components/ui/StatusDot'
 import EmptyHint from '@/components/ui/EmptyHint'
 import Spinner from '@/components/ui/Spinner'
-import type { SkillInfo } from '@/lib/mimoTypes'
+import ViewHeader from '@/components/ui/ViewHeader'
+import type { SkillInfo } from '@/lib/xiakeTypes'
 
 type CategoryId = 'all' | 'compose' | 'user' | 'store'
 
@@ -154,54 +157,66 @@ export default function SkillsView() {
   }
 
   return (
-    <div className="flex flex-col h-full">
-      {/* 工具栏 */}
-      <div className="shrink-0 flex items-center justify-between px-3 h-11 border-b border-mc-border-subtle no-drag">
-        <div className="flex items-center gap-2">
-          <Sparkles size={14} className="text-mc-text-muted" />
-          <span className="text-xs font-medium text-mc-text">技能</span>
-          {!serverConnected && <StatusDot tone="warning" />}
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" icon={<Download size={12} />} onClick={() => setDownloadOpen(true)}>下载</Button>
-          <Button variant="ghost" size="sm" icon={<Plus size={12} />} onClick={handleCreate}>新建</Button>
-        </div>
-      </div>
+    <div className="flex flex-col h-full bg-mc-chrome">
+      <ViewHeader
+        icon={Sparkles}
+        tint="amber"
+        title="技能"
+        sub={
+          <span className="flex items-center gap-1.5">
+            <span className="tabular-nums">{availableSkills.length} 个可用</span>
+            {!serverConnected && !loading && (
+              <span className="flex items-center gap-1.5" title="内核未就绪，只显示本地技能目录">
+                <StatusDot tone="warning" />
+                仅本地
+              </span>
+            )}
+          </span>
+        }
+        actions={
+          <>
+            <Button variant="ghost" size="sm" icon={<Download size={12} />} onClick={() => setDownloadOpen(true)}>下载</Button>
+            <Button variant="secondary" size="sm" icon={<Plus size={12} />} onClick={handleCreate}>新建</Button>
+          </>
+        }
+      />
 
       <div className="flex flex-1 min-h-0">
-        {/* 左侧分类 */}
-        <aside className="w-36 shrink-0 border-r border-mc-border-subtle p-2 space-y-0.5">
+        {/* 左侧分类：底材层 */}
+        <aside className="w-40 shrink-0 px-2 py-3 space-y-0.5">
           {CATEGORIES.map(({ id, icon: Icon, label }) => (
             <button
               key={id}
               onClick={() => { setCategory(id); setSelectedId(null) }}
-              className={`w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-md transition-colors ${
+              className={`mc-press w-full flex items-center gap-2 px-2.5 h-8 text-xs rounded-lg cursor-pointer ${
                 category === id
-                  ? 'bg-mc-bg-active text-mc-brand-text font-medium'
+                  ? 'bg-mc-bg-active text-mc-text font-medium'
                   : 'text-mc-text-secondary hover:bg-mc-hover hover:text-mc-text'
               }`}
             >
-              <Icon size={13} strokeWidth={1.5} />
+              <Icon size={13} strokeWidth={category === id ? 1.75 : 1.5} className={category === id ? 'text-mc-brand-text' : 'text-mc-text-muted'} />
               <span className="flex-1 text-left">{label}</span>
-              <span className="text-2xs opacity-60">{categoryCount(id)}</span>
+              <span className="text-2xs text-mc-text-muted tabular-nums">{categoryCount(id)}</span>
             </button>
           ))}
         </aside>
 
-        {/* 中间列表 */}
-        <div className="flex-1 overflow-y-auto p-2 min-w-0">
+        {/* 中间列表：内容面 */}
+        <div className="flex-1 overflow-y-auto min-w-0 bg-mc-surface shadow-[inset_1px_0_0_var(--separator)]">
           {loading ? (
-            <div className="flex items-center justify-center h-full"><Spinner size={16} /></div>
+            <div className="flex items-center justify-center h-full"><Spinner size={16} tone="muted" /></div>
           ) : category === 'store' ? (
             <StoreContent onDownload={() => setDownloadOpen(true)} />
           ) : filteredSkills.length === 0 ? (
-            <EmptyHint
-              icon={Sparkles}
-              title="暂无技能"
-              description={serverConnected ? '技能将自动从 compose/用户目录/项目目录发现' : '内核未就绪，仅显示本地技能目录'}
-            />
+            <div className="flex h-full">
+              <EmptyHint
+                icon={Sparkles}
+                title="暂无技能"
+                description={serverConnected ? '技能将自动从 compose/用户目录/项目目录发现' : '内核未就绪，仅显示本地技能目录'}
+              />
+            </div>
           ) : (
-            <div className="space-y-0.5">
+            <div className="p-2 space-y-0.5 animate-rise">
               {filteredSkills.map((skill) => (
                 <SkillRow
                   key={skill.name}
@@ -215,9 +230,9 @@ export default function SkillsView() {
           )}
         </div>
 
-        {/* 右侧详情 */}
+        {/* 右侧详情：底材层上的检查器 */}
         {selectedSkill && (
-          <aside className="w-80 shrink-0 border-l border-mc-border-subtle overflow-y-auto p-4 space-y-3">
+          <aside className="w-80 shrink-0 overflow-y-auto px-4 py-4 space-y-3 shadow-[inset_1px_0_0_var(--separator)]">
             <SkillDetailPanel
               skill={selectedSkill}
               isCompose={isComposeSkill(selectedSkill)}
@@ -230,9 +245,15 @@ export default function SkillsView() {
 
       {/* Download modal */}
       <Modal open={downloadOpen} onClose={() => setDownloadOpen(false)} title="下载技能">
-        <div className="space-y-3">
-          <p className="text-xs text-mc-text-muted">输入技能 SKILL.md 文件的 URL，系统将自动下载并保存到本地</p>
-          <input type="url" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} placeholder="https://example.com/SKILL.md" className="w-full bg-mc-bg border border-mc-border rounded-lg px-3 py-2 text-xs text-mc-text focus:outline-none focus:border-mc-brand" />
+        <div className="space-y-4">
+          <p className="text-xs text-mc-text-muted leading-relaxed">输入技能 SKILL.md 文件的 URL，系统将自动下载并保存到本地</p>
+          <Input
+            variant="box"
+            type="url"
+            value={downloadUrl}
+            onChange={(e) => setDownloadUrl(e.target.value)}
+            placeholder="https://example.com/SKILL.md"
+          />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setDownloadOpen(false)}>取消</Button>
             <Button variant="brand" size="sm" onClick={handleDownload} disabled={!downloadUrl.trim() || downloading}>{downloading ? '下载中...' : '下载'}</Button>
@@ -242,7 +263,13 @@ export default function SkillsView() {
 
       {/* Editor modal */}
       <Modal open={editorOpen} onClose={() => setEditorOpen(false)} title={editingSkill ? `编辑: ${editingSkill.name}` : '新建技能'} width="max-w-2xl">
-        <textarea value={editorContent} onChange={(e) => setEditorContent(e.target.value)} className="w-full h-[400px] bg-mc-bg border border-mc-border rounded-lg p-3 text-xs text-mc-text font-mono leading-relaxed resize-none focus:outline-none focus:border-mc-brand" spellCheck={false} placeholder="输入技能内容（YAML frontmatter + Markdown）..." />
+        <textarea
+          value={editorContent}
+          onChange={(e) => setEditorContent(e.target.value)}
+          className="mc-field font-mono h-[400px] resize-none leading-relaxed"
+          spellCheck={false}
+          placeholder="输入技能内容（YAML frontmatter + Markdown）..."
+        />
         <div className="flex justify-end gap-2 mt-3">
           <Button variant="ghost" size="sm" onClick={() => setEditorOpen(false)}>关闭</Button>
           {(!editingSkill || !isComposeSkill(editingSkill)) && <Button variant="brand" size="sm" onClick={handleSave}>保存</Button>}
@@ -259,20 +286,23 @@ function SkillRow({ skill, isCompose, selected, onClick }: {
   return (
     <button
       onClick={onClick}
-      className={`relative w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left transition-colors ${
-        selected ? 'bg-mc-bg-active text-mc-brand-text font-medium' : 'text-mc-text-secondary hover:bg-mc-hover hover:text-mc-text'
+      className={`mc-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left cursor-pointer ${
+        selected
+          ? 'bg-mc-bg-active text-mc-text'
+          : 'text-mc-text-secondary hover:bg-mc-hover hover:text-mc-text'
       }`}
     >
-      <Sparkles size={13} strokeWidth={1.5} className={selected ? 'text-mc-brand' : 'text-mc-text-muted'} />
+      <span className={`mc-tile ${isCompose ? 'mc-tile-indigo' : 'mc-tile-coral'}`}>
+        {isCompose ? <Package size={14} strokeWidth={1.75} /> : <User size={14} strokeWidth={1.75} />}
+      </span>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5">
-          <span className="text-xs font-medium truncate">{skill.name}</span>
-          {isCompose && <span className="text-2xs text-mc-brand bg-mc-brand-soft px-1 py-0.5 rounded">内置</span>}
+          <span className={`text-sm truncate ${selected ? 'font-medium' : ''}`}>{skill.name}</span>
+          {isCompose && <span className="text-2xs text-mc-text-secondary bg-mc-fill px-1.5 py-0.5 rounded">内置</span>}
           {skill.hidden && <EyeOff size={9} className="text-mc-text-muted" />}
         </div>
         {skill.description && <p className="text-2xs text-mc-text-muted truncate">{skill.description}</p>}
       </div>
-      {selected && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 bg-mc-brand rounded-r" />}
     </button>
   )
 }
@@ -283,18 +313,16 @@ function SkillDetailPanel({ skill, isCompose, onEdit, onDelete }: {
 }) {
   return (
     <>
-      <div className="flex items-start justify-between">
-        <div>
-          <h3 className="text-sm font-medium text-mc-text">{skill.name}</h3>
-          <div className="flex items-center gap-1.5 mt-1">
-            {isCompose ? (
-              <span className="text-2xs text-mc-brand bg-mc-brand-soft px-1.5 py-0.5 rounded">内置</span>
-            ) : (
-              <span className="text-2xs text-mc-success bg-mc-success/10 px-1.5 py-0.5 rounded">用户</span>
-            )}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold tracking-heading text-mc-text break-words">{skill.name}</h3>
+          <div className="flex items-center gap-1.5 mt-1.5">
+            <span className="text-2xs text-mc-text-secondary bg-mc-fill px-1.5 py-0.5 rounded">
+              {isCompose ? '内置' : '用户'}
+            </span>
           </div>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           <Button variant="ghost" size="sm" icon={<Edit size={11} />} onClick={onEdit}>编辑</Button>
           {!isCompose && <Button variant="danger" size="sm" icon={<Trash2 size={11} />} onClick={onDelete}>删除</Button>}
         </div>
@@ -305,14 +333,16 @@ function SkillDetailPanel({ skill, isCompose, onEdit, onDelete }: {
       )}
 
       {skill.location && (
-        <div className="text-2xs text-mc-text-muted font-mono truncate bg-mc-bg px-2 py-1 rounded">{skill.location}</div>
+        <div className="text-2xs text-mc-text-muted font-mono truncate bg-mc-fill px-2 py-1 rounded" title={skill.location}>
+          {skill.location}
+        </div>
       )}
 
       {/* 内容预览 */}
       {skill.content && (
-        <div className="mt-2">
-          <div className="text-2xs text-mc-text-muted uppercase tracking-wider mb-1">内容预览</div>
-          <pre className="text-2xs text-mc-text-muted bg-mc-bg rounded p-3 max-h-[300px] overflow-y-auto font-mono leading-relaxed whitespace-pre-wrap">
+        <div className="pt-1">
+          <div className="mc-label mb-1.5 text-mc-text-muted">内容预览</div>
+          <pre className="text-2xs text-mc-text-secondary bg-mc-fill rounded-lg p-3 max-h-[300px] overflow-y-auto font-mono leading-relaxed whitespace-pre-wrap">
             {skill.content.slice(0, 2000)}{skill.content.length > 2000 ? '\n...' : ''}
           </pre>
         </div>
@@ -324,23 +354,23 @@ function SkillDetailPanel({ skill, isCompose, onEdit, onDelete }: {
 // === 商店内容 ===
 function StoreContent({ onDownload }: { onDownload: () => void }) {
   return (
-    <div className="space-y-4 p-2">
+    <div className="mx-auto w-full max-w-2xl px-6 py-5 space-y-4 animate-rise">
       <div>
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-2xs font-semibold text-mc-text-muted uppercase tracking-wider">魔搭社区 (ModelScope)</h3>
-          <a href="https://modelscope.cn/skills" target="_blank" rel="noopener" className="inline-flex items-center gap-1 text-2xs text-mc-brand hover:underline">
+        <div className="flex items-center justify-between mb-1.5">
+          <h3 className="mc-label text-mc-text-muted">魔搭社区 (ModelScope)</h3>
+          <a href="https://modelscope.cn/skills" target="_blank" rel="noopener" className="inline-flex items-center gap-1 text-2xs text-mc-text-secondary hover:text-mc-text-accent underline underline-offset-2">
             打开官网 <ExternalLink size={9} />
           </a>
         </div>
-        <p className="text-2xs text-mc-text-muted mb-3">阿里魔搭社区 Skills 广场，涵盖开发工具、前端、代码质量等类别。</p>
-        <div className="grid grid-cols-2 gap-2 mb-3">
+        <p className="text-xs text-mc-text-muted leading-relaxed">阿里魔搭社区 Skills 广场，涵盖开发工具、前端、代码质量等类别。</p>
+        <div className="grid grid-cols-2 gap-2 mt-3 mb-3">
           {MODELSCOPE_FEATURED.map((item) => (
             <div key={item.name} className="mc-card p-3 space-y-1.5">
               <div className="flex items-center gap-1.5">
                 <span className="text-2xs">{item.icon}</span>
                 <span className="text-xs font-medium text-mc-text">{item.name}</span>
               </div>
-              <p className="text-2xs text-mc-text-muted line-clamp-2">{item.desc}</p>
+              <p className="text-2xs text-mc-text-muted line-clamp-2 leading-relaxed">{item.desc}</p>
             </div>
           ))}
         </div>

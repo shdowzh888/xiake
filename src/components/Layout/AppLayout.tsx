@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import Sidebar from '@/components/Sidebar'
 import AppHeader from './AppHeader'
+import CommandPalette from './CommandPalette'
 
 interface AppLayoutProps {
   children: ReactNode
@@ -8,14 +9,16 @@ interface AppLayoutProps {
 
 export default function AppLayout({ children }: AppLayoutProps) {
   return (
-    <div className="flex flex-col h-screen bg-mc-bg text-mc-text overflow-hidden">
+    <div className="flex flex-col h-screen mc-ambient text-mc-text overflow-hidden">
       <AppHeader />
       <div className="flex flex-1 min-h-0">
         <Sidebar />
-        <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* 主内容是一张压在底材上的「纸」：靠顶部 / 左侧的发丝线与侧栏、标题栏分界 */}
+        <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-mc-surface shadow-[inset_1px_1px_0_var(--separator)]">
           {children}
         </main>
       </div>
+      <CommandPalette />
     </div>
   )
 }

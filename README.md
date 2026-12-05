@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
-  <a href="https://gitee.com/shdowzh/mimo-studio/releases"><img src="https://img.shields.io/badge/release-v1.7.2-green.svg" /></a>
+  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.7.2-green.svg" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" />
 </p>
 
@@ -51,7 +51,7 @@
 - **MCP 视图接入内核配置**：MCP 页面直接读写内核加载的 `~/.config/opencode/opencode.jsonc`（保留注释），保存 / 删除后自动重启内核生效，密钥字段只留在主进程；保存后无论成败都会重读列表
 - **附件恢复可用**：图片 / 文本附件此前在 opencode-v2 下被静默丢弃，现经 SDK `prompt.files` 真正送达内核
 - **发送失败不再自动降级**：内核在线但发送失败时直接报错，避免重复发送、偷换模型与丢附件
-- **不再静默下载 MiMo CLI**：启动时的自动检测 / 安装已移除；退出时不再强杀 `mimo.exe`（会误杀同名进程）
+- **不再静默下载内置 CLI**：启动时的自动检测 / 安装已移除；退出时不再强杀同名进程（会误杀其它程序）
 - **发版链路加质量门**：发版 CI 先跑 lint / typecheck / test，不过不建包、不发布；依赖安装改用 `npm ci`
 - **其它**：聊天顺序反转修复、自定义模型增删与 topP / limit 配置、暇客专属图标、侧边栏移除两个无对应视图的入口
 
@@ -63,7 +63,7 @@
 
 - **🛡️ CSP 内容安全策略**：渲染层启用 `script-src 'self'` 严格模式；白屏诊断脚本外置为独立文件，Inter 字体本地化打包（不再依赖外部 CDN）
 - **🔗 外链管控**：markdown 外链交给系统浏览器打开，不再另开继承 `webSecurity:false` + preload 权限的新窗口
-- **📦 CLI 国内下载源**：MiMo CLI 预编译归档由 CI 转存到本项目码云 release，首次启动下载走国内网络（校验 SHA256）
+- **📦 CLI 国内下载源**：内置 CLI 预编译归档由 CI 转存到本项目码云 release，首次启动下载走国内网络（校验 SHA256）
 - **🔁 SSE 连接修复**：修掉重连时旧流未中止导致的**事件双发**，以及连接回调泄漏引发的 **API Key 重复下发**
 - **🚦 CI 质量门**：修复失效的 typecheck 门（`| true` 吞退出码导致永远绿）；发布流程补齐 Windows 自动更新清单，并新增发版前自动清理旧 release（码云 1GB 配额）
 - **🧹 Provider 模板换代**：按官方文档更新在售模型 ID，新增豆包 / MiniMax / 混元 / OpenCode Zen
@@ -76,7 +76,7 @@
 - **🎨 视觉区分**：binary 附件 chip 用**虚线边框 + 扩展名徽章**（PDF / XLSX / DOCX）和"内联附件"明确区分
 - **⚠️ 模型能力事前提示**：附加图片时，若当前模型不支持视觉（DeepSeek-V3、Qwen Turbo 等），chip 显示 ⚠️ 角标，引导切换到 GPT-4o / Claude / Gemini Pro
 - **🇨🇳 错误消息中文化**：Provider 报错自动转译成中文友好提示 + 建议下一步操作
-- **🚧 离线模式拦截**：MiMo Serve 离线时禁止添加 binary 路径附件，明确提示原因
+- **🚧 离线模式拦截**：内核离线时禁止添加 binary 路径附件，明确提示原因
 
 ### V1.4.0 — 聊天附件
 
@@ -124,21 +124,21 @@
 
 | 平台 | 制品（v1.7.2） |
 |------|------|
-| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.7.2-win-x64.exe](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-Setup-1.7.2-win-x64.exe) (~104MB) |
-| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-1.7.2-linux-x64.tar.xz) (~87MB) / [deb](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-1.7.2-linux-amd64.deb) (~100MB) / [AppImage](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-1.7.2-linux-x86_64.AppImage) (~124MB) |
-| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-1.7.2-mac-arm64.tar.xz) (~79MB) / [DMG](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-1.7.2-mac-arm64.dmg) (~118MB) |
-| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-1.7.2-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/mimo-studio/releases/download/v1.7.2/Xiake-1.7.2-mac-x64.dmg) (~122MB) |
+| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.7.2-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-Setup-1.7.2-win-x64.exe) (~104MB) |
+| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-linux-x64.tar.xz) (~87MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-linux-amd64.deb) (~100MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-linux-x86_64.AppImage) (~124MB) |
+| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-arm64.tar.xz) (~79MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-arm64.dmg) (~118MB) |
+| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-x64.dmg) (~122MB) |
 
-> ⚠️ **v1.7.2 暂无码云安装包**：发版 CI 向码云上传大文件持续超时，[码云 release](https://gitee.com/shdowzh/mimo-studio/releases) 目前只有源码归档，请从 GitHub 下载。另外 Windows 安装包（约 104MB）本身超过码云单文件 100MB 上限，即使补传也只会在 GitHub 提供。
+> ⚠️ **v1.7.2 暂无码云安装包**：发版 CI 向码云上传大文件持续超时，[码云 release](https://gitee.com/shdowzh/xiake/releases) 目前只有源码归档，请从 GitHub 下载。另外 Windows 安装包（约 104MB）本身超过码云单文件 100MB 上限，即使补传也只会在 GitHub 提供。
 
-> **历史版本**：码云只保留最新版，旧版本请到 [GitHub Releases](https://github.com/shdowzh888/mimo-studio/releases) 下载（永久保留）。<br>
+> **历史版本**：码云只保留最新版，旧版本请到 [GitHub Releases](https://github.com/shdowzh888/xiake/releases) 下载（永久保留）。<br>
 > **macOS 用户**：首次打开提示"无法验证开发者"→ 系统设置 → 隐私与安全性 → 仍要打开。
 
 ### 从源码构建
 
 ```bash
-git clone git@gitee.com:shdowzh/mimo-studio.git
-cd mimo-studio
+git clone git@gitee.com:shdowzh/xiake.git
+cd xiake
 
 # 国内用户建议先配置 npm 镜像加速依赖下载
 cp .npmrc.example .npmrc   # 或手动创建 .npmrc 添加镜像配置
@@ -151,7 +151,7 @@ npm run electron:build:linux  # 构建 Linux (AppImage + deb + tar.xz)
 npm run electron:build:all    # 构建全部平台
 ```
 
-> **关于内核**：v1.7 起为 OpenCode v2 单内核（`@opencode/sdk` 进程内宿主），不需要下载或安装任何 CLI 二进制；启动时也不会再检测/安装 MiMo CLI。
+> **关于内核**：v1.7 起为 OpenCode v2 单内核（`@opencode/sdk` 进程内宿主），不需要下载或安装任何 CLI 二进制；启动时也不会再检测/安装任何 CLI。
 
 ## 使用
 
@@ -246,7 +246,7 @@ npm run electron:build  # 构建桌面安装包
 ## 相关项目
 
 - [OpenCode](https://github.com/anomalyco/opencode) — 当前内核上游（v1.7 起）
-- [MiMo Code](https://github.com/XiaomiMiMo/MiMo-Code) — v1.6 及之前使用的 Agent 引擎（已下线）
+- 旧 Agent 引擎（v1.6 及之前使用，已下线）
 
 ## License
 

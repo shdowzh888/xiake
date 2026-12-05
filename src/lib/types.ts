@@ -1,5 +1,5 @@
-// MiMo Code Desktop — 类型定义
-// 重导出 mimoTypes，保持向后兼容
+// 暇客 Xiake — 类型定义
+// 重导出 xiakeTypes，保持向后兼容
 
 export type {
   // Session
@@ -53,8 +53,8 @@ export type {
   HealthResponse,
   // View
   ViewId,
-} from './mimoTypes'
+} from './xiakeTypes'
 
 // 重新导出常用类型别名
-export type Skill = import('./mimoTypes').SkillInfo
+export type Skill = import('./xiakeTypes').SkillInfo
 export type SkillCategory = 'workflow' | 'coding' | 'analysis' | 'writing'

@@ -1,14 +1,14 @@
 // 工具调用可视化卡片
 // 显示 agent 的工具调用过程：pending → running → completed / error
 //
-// Phase 3 T3.4：折叠态单行设计
-// 单行：图标 工具名 · 摘要 · 状态徽标 · 耗时
+// 折叠态单行：图标 工具名 · 摘要 · 状态徽标 · 耗时；详情用 grid 行高过渡展开
 
 import { useState } from 'react'
-import type { ToolPart, ToolState } from '@/lib/mimoTypes'
+import type { ToolPart, ToolState } from '@/lib/xiakeTypes'
 import { ChevronRight, Wrench, FileText, Terminal, FolderOpen, CheckCircle2, XCircle } from 'lucide-react'
 import Spinner from '@/components/ui/Spinner'
 import StatusDot from '@/components/ui/StatusDot'
+import Disclosure from '@/components/ui/Disclosure'
 
 interface ToolCallCardProps {
   part: ToolPart
@@ -21,6 +21,15 @@ function getToolIcon(toolName?: string) {
   if (name.includes('bash') || name.includes('shell') || name.includes('exec')) return Terminal
   if (name.includes('search') || name.includes('find') || name.includes('glob')) return FolderOpen
   return Wrench
+}
+
+/** 工具类别色块：只标识「这是哪一类工具」，不表示状态 */
+function getToolTint(toolName?: string): string {
+  const name = toolName || ''
+  if (name.includes('file') || name.includes('read') || name.includes('write')) return 'mc-tile-sky'
+  if (name.includes('bash') || name.includes('shell') || name.includes('exec')) return 'mc-tile-amber'
+  if (name.includes('search') || name.includes('find') || name.includes('glob')) return 'mc-tile-teal'
+  return 'mc-tile-violet'
 }
 
 /** 工具名称美化 */
@@ -52,27 +61,32 @@ function getInputSummary(state: ToolState): string {
 export default function ToolCallCard({ part }: ToolCallCardProps) {
   const [expanded, setExpanded] = useState(false)
   const Icon = getToolIcon(part.tool)
+  const tint = getToolTint(part.tool)
   const state = part.state
   const summary = getInputSummary(state)
 
-  // 计算耗时（内核给的时间不是数字时就不显示，别渲染出 NaN）
+  // 耗时：10 秒内保留一位小数（否则秒级以内的命令只会显示 0s）；内核给的时间不是数字时就不显示，别渲染出 NaN
   const t = (state as any).time
-  const rawDuration = (state.status === 'completed' || state.status === 'error') && t
-    ? Math.round((Number(t.end) - Number(t.start)) / 1000)
+  const secs = (state.status === 'completed' || state.status === 'error') && t
+    ? (Number(t.end) - Number(t.start)) / 1000
     : NaN
-  const duration = Number.isFinite(rawDuration) ? rawDuration : null
+  const duration = Number.isFinite(secs) && secs >= 0
+    ? secs < 10 ? secs.toFixed(1) : String(Math.round(secs))
+    : null
   const output = toText((state as any).output)
   const errorText = toText((state as any).error)
 
   return (
-    <div className="rounded-md border border-mc-border-subtle bg-mc-surface/40 overflow-hidden">
+    <div className="my-1 rounded-xl bg-mc-fill overflow-hidden">
       {/* 单行 header */}
       <button
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 hover:bg-mc-hover transition-colors text-left"
+        className="w-full flex items-center gap-2 pl-2 pr-2.5 py-1.5 hover:bg-mc-hover transition-colors text-left cursor-pointer"
         onClick={() => setExpanded(!expanded)}
       >
         {/* Tool 图标 */}
-        <Icon size={12} className="text-mc-text-muted shrink-0" />
+        <span className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${tint}`}>
+          <Icon size={12} strokeWidth={1.75} />
+        </span>
 
         {/* Tool 名 */}
         <span className="text-xs font-medium text-mc-text shrink-0">{formatToolName(part.tool)}</span>
@@ -81,67 +95,61 @@ export default function ToolCallCard({ part }: ToolCallCardProps) {
         {summary && (
           <span className="text-2xs text-mc-text-muted truncate flex-1 font-mono">{summary}</span>
         )}
+        {!summary && <span className="flex-1" />}
 
         {/* 状态徽标 */}
         {state.status === 'pending' && <StatusDot tone="muted" pulse />}
         {state.status === 'running' && <Spinner size={10} />}
-        {state.status === 'completed' && <CheckCircle2 size={11} className="text-mc-success shrink-0" />}
-        {state.status === 'error' && <XCircle size={11} className="text-mc-error shrink-0" />}
+        {state.status === 'completed' && <CheckCircle2 size={12} strokeWidth={1.75} className="text-mc-success shrink-0" />}
+        {state.status === 'error' && <XCircle size={12} strokeWidth={1.75} className="text-mc-error shrink-0" />}
 
         {/* 耗时 */}
         {duration !== null && (
-          <span className="text-2xs text-mc-text-muted shrink-0 font-mono">{duration}s</span>
+          <span className="text-2xs text-mc-text-muted shrink-0 font-mono tabular-nums">{duration}s</span>
         )}
 
         {/* 展开图标 */}
-        <ChevronRight size={11} className={`text-mc-text-muted shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
+        <ChevronRight size={11} className={`text-mc-text-muted shrink-0 transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`} />
       </button>
 
-      {/* 详情面板 */}
-      {expanded && (
-        <div className="border-t border-mc-border-subtle px-3 py-2">
-          {/* 输入参数 */}
-          {state.status !== 'pending' && (state as any).input && (
-            <div className="mb-2">
-              <div className="text-2xs text-mc-text-muted mb-1">输入</div>
-              <pre className="text-2xs text-mc-text bg-mc-bg rounded p-2 overflow-x-auto max-h-[200px] overflow-y-auto font-mono leading-relaxed">
-                {typeof (state as any).input === 'string'
-                  ? (state as any).input
-                  : JSON.stringify((state as any).input, null, 2)}
-              </pre>
-            </div>
-          )}
+      {/* 详情面板 —— 弹簧高度：展开中途再点一次会带着速度反向 */}
+      <Disclosure open={expanded}>
+          <div className="border-t border-mc-separator px-3 py-2.5 space-y-2.5">
+            {/* 输入参数 */}
+            {state.status !== 'pending' && (state as any).input && (
+              <div>
+                <div className="mc-label mb-1 text-mc-text-muted">输入</div>
+                <pre className="text-xs text-mc-text bg-mc-elevated/60 rounded-lg p-2.5 overflow-x-auto max-h-[200px] overflow-y-auto font-mono leading-relaxed">
+                  {typeof (state as any).input === 'string'
+                    ? (state as any).input
+                    : JSON.stringify((state as any).input, null, 2)}
+                </pre>
+              </div>
+            )}
 
-          {/* 输出 — completed */}
-          {state.status === 'completed' && output && (
-            <div>
-              <div className="text-2xs text-mc-text-muted mb-1">输出</div>
-              <pre className="text-2xs text-mc-text bg-mc-bg rounded p-2 overflow-x-auto max-h-[300px] overflow-y-auto font-mono leading-relaxed whitespace-pre-wrap">
-                {output.length > 2000
-                  ? output.slice(0, 2000) + '\n... (截断)'
-                  : output}
-              </pre>
-            </div>
-          )}
+            {/* 输出 — completed */}
+            {state.status === 'completed' && output && (
+              <div>
+                <div className="mc-label mb-1 text-mc-text-muted">输出</div>
+                <pre className="text-xs text-mc-text bg-mc-elevated/60 rounded-lg p-2.5 overflow-x-auto max-h-[300px] overflow-y-auto font-mono leading-relaxed whitespace-pre-wrap">
+                  {output.length > 2000
+                    ? output.slice(0, 2000) + '\n... (截断)'
+                    : output}
+                </pre>
+              </div>
+            )}
 
-          {/* 错误 — error */}
-          {state.status === 'error' && (
-            <div>
-              <div className="text-2xs text-mc-error mb-1">错误</div>
-              <pre className="text-2xs text-mc-error bg-mc-bg rounded p-2 overflow-x-auto font-mono leading-relaxed">
-                {errorText}
-              </pre>
-            </div>
-          )}
-
-          {/* 耗时 */}
-          {duration !== null && (
-            <div className="mt-1.5 text-2xs text-mc-text-muted">
-              耗时 {duration}s
-            </div>
-          )}
-        </div>
-      )}
+            {/* 错误 — error */}
+            {state.status === 'error' && (
+              <div>
+                <div className="mc-label mb-1 text-mc-error">错误</div>
+                <pre className="text-xs text-mc-error bg-mc-error/10 rounded-lg p-2.5 overflow-x-auto font-mono leading-relaxed">
+                  {errorText}
+                </pre>
+              </div>
+            )}
+          </div>
+      </Disclosure>
     </div>
   )
 }

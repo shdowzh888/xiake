@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
-import { MessageSquare, CheckCircle, AlertCircle, ChevronRight, KeyRound } from 'lucide-react'
+import { CheckCircle, AlertCircle, ChevronRight, KeyRound } from 'lucide-react'
+import Logo from '@/components/ui/Logo'
 import Button from '@/components/ui/Button'
 import { useUIStore } from '@/stores/uiStore'
 
@@ -27,15 +28,15 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-mc-bg">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-mc-chrome">
       <div className="w-full max-w-md mx-4">
-        {/* Step indicator */}
-        <div className="flex items-center justify-center gap-2 mb-8">
+        {/* Step indicator — 进度只由这两段的长度表达 */}
+        <div className="flex items-center justify-center gap-1.5 mb-8">
           {[1, 2].map((s) => (
             <div
               key={s}
-              className={`h-1 rounded-full transition-all duration-300 ${
-                s <= step ? 'w-8 bg-mc-brand' : 'w-4 bg-mc-border'
+              className={`h-1 rounded-full transition-[width,background-color] duration-300 ${
+                s <= step ? 'w-8 bg-mc-accent' : 'w-4 bg-mc-fill'
               }`}
             />
           ))}
@@ -43,17 +44,14 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
 
         {/* Step 1: Welcome */}
         {step === 1 && (
-          <div className="text-center space-y-6 animate-fade-in">
-            <div className="flex justify-center">
-              <div className="w-16 h-16 rounded-2xl bg-mc-brand-soft flex items-center justify-center">
-                <MessageSquare size={28} strokeWidth={1.5} className="text-mc-brand" />
-              </div>
+          <div className="text-center animate-rise">
+            <div className="mc-brand-tile w-14 h-14 rounded-[16px] mx-auto flex items-center justify-center">
+              <Logo size={28} />
             </div>
-            <div className="space-y-2">
-              <h1 className="text-xl font-light text-mc-text">暇客</h1>
-              <p className="text-sm text-mc-text-muted">AI Agent 编码工作站</p>
-            </div>
-            <div className="space-y-2 text-left max-w-xs mx-auto">
+            <h1 className="mt-4 text-2xl font-semibold tracking-heading text-mc-text">暇客</h1>
+            <p className="mt-1.5 text-sm text-mc-text-secondary">AI Agent 编码工作站</p>
+
+            <div className="mt-6 space-y-2 text-left max-w-xs mx-auto">
               {[
                 'OpenCode v2 内核 · 免 CLI 开箱即用',
                 'Agent 工作流集成',
@@ -65,7 +63,8 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
                 </div>
               ))}
             </div>
-            <Button variant="brand" size="lg" onClick={() => setStep(2)} className="w-full">
+
+            <Button variant="brand" size="lg" onClick={() => setStep(2)} className="w-full mt-7">
               开始使用
               <ChevronRight size={14} />
             </Button>
@@ -74,29 +73,25 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
 
         {/* Step 2: Key 配置引导 */}
         {step === 2 && (
-          <div className="text-center space-y-6 animate-fade-in">
-            <div className="flex justify-center">
-              <div className="w-16 h-16 rounded-2xl bg-mc-elevated flex items-center justify-center">
-                <KeyRound size={28} strokeWidth={1.5} className="text-mc-text-muted" />
-              </div>
+          <div className="text-center animate-rise">
+            <div className="w-14 h-14 rounded-[16px] bg-mc-fill mx-auto flex items-center justify-center">
+              <KeyRound size={24} strokeWidth={1.75} className="text-mc-text-secondary" />
             </div>
-            <div className="space-y-2">
-              <h2 className="text-lg font-light text-mc-text">最后一步</h2>
-              <p className="text-sm text-mc-text-muted max-w-xs mx-auto">
-                配置任一模型 Provider 的 API Key 即可开始（OpenAI / DeepSeek / 智谱等）
-              </p>
-            </div>
+            <h2 className="mt-4 text-xl font-semibold tracking-heading text-mc-text">最后一步</h2>
+            <p className="mt-1.5 text-sm text-mc-text-secondary max-w-xs mx-auto leading-relaxed">
+              配置任一模型 Provider 的 API Key 即可开始（OpenAI / DeepSeek / 智谱等）
+            </p>
 
-            <div className="mc-card rounded-2xl p-4 space-y-2.5 text-left">
+            <div className="mc-card p-4 mt-6 space-y-2.5 text-left">
               <CheckItem label="内核就绪（opencode-v2 · 免安装）" done />
               <CheckItem label="模型 API Key" warn />
             </div>
 
-            <div className="flex gap-2">
-              <Button variant="ghost" size="sm" onClick={finish} className="flex-1">
+            <div className="flex gap-2 mt-6">
+              <Button variant="secondary" size="md" onClick={finish} className="flex-1">
                 稍后配置
               </Button>
-              <Button variant="brand" size="sm" onClick={goToKeyConfig} className="flex-1">
+              <Button variant="brand" size="md" onClick={goToKeyConfig} className="flex-1">
                 去配置
                 <ChevronRight size={12} />
               </Button>
@@ -118,7 +113,7 @@ function CheckItem({ label, done, warn }: { label: string; done?: boolean; warn?
       ) : (
         <span className="w-3 h-3 rounded-full border border-mc-border flex-shrink-0" />
       )}
-      <span className={`text-xs ${done ? 'text-mc-text-secondary' : warn ? 'text-mc-warning' : 'text-mc-text-muted'}`}>
+      <span className={`text-xs ${done ? 'text-mc-text-secondary' : warn ? 'text-mc-text' : 'text-mc-text-muted'}`}>
         {label}
       </span>
     </div>

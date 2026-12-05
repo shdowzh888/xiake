@@ -6,10 +6,10 @@
 
 **暇客（Xiake）** —— AI 编码 Agent 的跨平台 Electron 桌面工作站，**单内核 opencode-v2**：上游 [OpenCode](https://github.com/anomalyco/opencode) v2，`@opencode/sdk` 进程内宿主（主进程持 SDK，IPC 桥接渲染层），免 CLI 免下载开箱即用。
 
-- 2026-11-29 起产品只走 opencode 内核（用户决策：mimocode fork 已过时）。mimocode 引擎已从产品面移除（PTY 终端随之下线），凭据与模型参数统一写 `~/.config/opencode/opencode.jsonc`
-- 产品名自 v1.7.0 起由 MiMo Studio 改为暇客（2026-11-29，提交 `09e0b1c`；v1.6.0 发布时仍叫 MiMo Studio）；`mimo-app://` 协议与 `~/.mimocode` 数据目录（DB/加密 Key）保持不变
+- 2026-11-29 起产品只走 opencode 内核（用户决策：旧 fork 内核已过时）。旧 fork 引擎已从产品面移除（PTY 终端随之下线），凭据与模型参数统一写 `~/.config/opencode/opencode.jsonc`
+- 产品名自 v1.7.0 起改为暇客（2026-11-29，提交 `09e0b1c`）。2026-12-06 起项目标识（npm 包名 / 仓库名 / 本地目录 / 自定义协议 / 用户数据目录 / 文件日志 / 类型文件）统一为 `xiake`，旧标识已全部清除；旧数据目录在启动时自动迁移到 `~/.xiake`
 
-- 代码主仓库在 **Gitee**（`https://gitee.com/shdowzh/mimo-studio`，代码 + 国内下载源）；**发布仓在 GitHub `shdowzh888/mimo-studio`**（CI 构建 + Release + 自动更新 feed），旧镜像 `shdowzh/mimo-studio` 冻结在 v1.5.0。
+- 代码主仓库在 **Gitee**（`https://gitee.com/shdowzh/xiake`，代码 + 国内下载源）；**发布仓在 GitHub `shdowzh888/xiake`**（CI 构建 + Release + 自动更新 feed），旧镜像 `shdowzh/xiake` 冻结在 v1.5.0。
 - 当前版本见 `package.json`；详细历史与架构决策见 `PROJECT.md`（92KB，很全）和 `UI-REDESIGN-PLAN.md`。
 
 ## 常用命令
@@ -81,25 +81,25 @@ npm run electron:build:win
 - **Prettier**：无分号、单引号、尾逗号、`printWidth: 120`、`arrowParens: always`、`endOfLine: lf`。写代码就按这个来，别引 eslint-disable 绕风格。
 - **TypeScript strict 开启**，但 `noUnusedLocals/Parameters` 关掉。允许 `any`（warn 级），新代码尽量收紧但别为了消 warn 搞大重构。
 - **catch 空块允许**（`no-empty: ['error', { allowEmptyCatch: true }]`）—— 主进程清理逻辑常用，别自作主张往里塞 console。
-- **类型定义放 `src/lib/mimoTypes.ts`**（基于 MiMo Code 上游 Zod schema），`types.ts` 只是重导出 + 少量本地类型。新类型优先进 `mimoTypes.ts`。
+- **类型定义放 `src/lib/xiakeTypes.ts`**（基于上游 OpenCode 的 Zod schema），`types.ts` 只是重导出 + 少量本地类型。新类型优先进 `xiakeTypes.ts`。
 - 注释用中文（与现有代码一致），密度跟周围代码匹配。
 
 ## 关键陷阱（踩过的坑，别再踩）
 
 1. **打包后白屏/黑屏** — Electron 用 `file://` 加载时 ES module 的 `crossorigin` 会被 CORS 拦截。两个兜底都别动：
    - `vite.config.ts` 的 `removeCrossorigin()` 插件（构建后移除 crossorigin 属性）
-   - `electron/main.cjs` 的 `mimo-app://` 自定义协议（带 `Access-Control-Allow-Origin` 头）
+   - `electron/main.cjs` 的 `xiake-app://` 自定义协议（带 `Access-Control-Allow-Origin` 头）
    - 协议 handler 里的**路径穿越防护**（`resolved.startsWith(baseDir)` 检查）必须保留。
 
 2. **API Key 存储迁移** — 老版本明文存 `settings.apiKeys`，现在走 `safeStorage` 加密（`electron/services/secret.cjs`），落在另一个键上。**渲染端别再读 `settings:get('apiKeys')`**，会拿到空。`secret.migrateLegacyIfNeeded()` 在 app ready 后调用，别删。
 
-3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹确认框、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；终端与 mimo serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。
+3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹确认框、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；终端与旧 fork 内核 serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。
 
 4. **退出确认框**是产品决策，别改成静默退出。
 
-5. **MiMo CLI 已彻底退出** — v1.7 起单内核 opencode-v2。`mimoInstaller.cjs` / `streaming.cjs` / `mimoClient.ts` / `TerminalView` 以及 `mimo:*`、`terminal:*` IPC 已全部删除，启动不再检测/下载 MiMo CLI。别恢复自动安装，也别把 CLI 二进制 commit 进仓库。旧链路脚本 `scripts/build-opencode.cjs` 与 `npm run opencode:build` 已删除（它会清空 `opencode-dist/`、连带删掉宿主需要的 `sdk.mjs`）；内核 bundle 只由 `scripts/build-sdk-bundle.cjs` 生成。
+5. **旧版内置 CLI 已彻底退出** — v1.7 起单内核 opencode-v2。旧 CLI 安装器 / serve 启停模块 / HTTP-SSE 客户端 / `TerminalView` 以及旧内核与 `terminal:*` IPC 已全部删除，启动不再检测/下载任何 CLI。别恢复自动安装，也别把 CLI 二进制 commit 进仓库。旧链路脚本 `scripts/build-opencode.cjs` 与 `npm run opencode:build` 已删除（它会清空 `opencode-dist/`、连带删掉宿主需要的 `sdk.mjs`）；内核 bundle 只由 `scripts/build-sdk-bundle.cjs` 生成。
 
-6. **文件日志 `mimo-debug.log`** 写在 exe 同目录，打包后用户看不到控制台，靠它排查。主进程关键路径用 `debugLog`/`debugError`，别用裸 `console.log`。
+6. **文件日志 `xiake-debug.log`** 写在 exe 同目录，打包后用户看不到控制台，靠它排查。主进程关键路径用 `debugLog`/`debugError`，别用裸 `console.log`。
 
 7. **新增 Provider 模板**进 `src/config/providerTemplates.ts`，填模板即可在设置页出现，无需改别处。
 
@@ -126,7 +126,7 @@ npm run electron:build:win
 
 ## 其他文档
 
-- `PROJECT.md` — 完整改动记录与设计决策（最权威）；第 1–9 章是 mimocode 时代架构存档，当前架构看本文件
+- `PROJECT.md` — 完整改动记录与设计决策（最权威）；第 1–9 章是旧 fork 内核时代的架构存档，当前架构看本文件
 - `UI-REDESIGN-PLAN.md` — V9 OpenClaw 视觉重设计规范（`mc-*` 语义 token、珊瑚粉品牌色）
 - `CONTRIBUTING.md` — 开发环境、提交规范、PR 流程
 - `README.md` — 用户向说明 + 下载链接

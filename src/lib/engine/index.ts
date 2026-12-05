@@ -1,7 +1,7 @@
 // Engine 工厂 — 内核客户端入口（opencode-v2 单内核）
 //
 // v1.7 起产品只走 opencode-v2（上游 OpenCode v2，@opencode/sdk 进程内宿主）。
-// mimocode（MiMo Code fork 内核）已从产品面移除：小米免费模型停服后 fork 无独立价值，
+// 旧 fork 内核已从产品面移除：小米免费模型停服后 fork 无独立价值，
 // PTY 终端等 fork 特性随之下线；历史 settings 里的 'engine' 键一律忽略。
 //
 // v2 宿主由主进程持有（electron/services/opencodeHost.cjs），渲染层经 IPC 桥接。

@@ -1,16 +1,20 @@
 // MCP 服务器视图 — 读写 opencode.jsonc 的 mcp 字段（内核真正加载的那份配置）
 // 数据源：主进程 engine:mcp:* IPC；headers / environment 的值留在主进程，渲染层只拿到布尔位
+//
+// 视觉：顶栏在底材层，列表在内容面；状态只由状态点表达，颜色不参与装饰。
 
 import { useState, useEffect, useCallback } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
-import { Plug, Plus, Trash2, RefreshCw } from 'lucide-react'
+import { Plug, Plus, Trash2, RefreshCw, Terminal, Globe } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import Modal from '@/components/ui/Modal'
 import Input from '@/components/ui/Input'
-import StatusDot from '@/components/ui/StatusDot'
 import EmptyHint from '@/components/ui/EmptyHint'
+import Spinner from '@/components/ui/Spinner'
+import ViewHeader from '@/components/ui/ViewHeader'
+import Switch from '@/components/ui/Switch'
 import { useUIStore } from '@/stores/uiStore'
-import type { McpServerConfig } from '@/lib/mimoTypes'
+import type { McpServerConfig } from '@/lib/xiakeTypes'
 
 export default function McpView() {
   const addToast = useUIStore((s) => s.addToast)
@@ -124,142 +128,147 @@ export default function McpView() {
   const target = (s: McpServerConfig) => (s.type === 'local' ? (s.command ?? []).join(' ') : s.url ?? '')
 
   return (
-    <div className='flex flex-col h-full'>
-      {/* 工具栏 */}
-      <div className='shrink-0 flex items-center justify-between px-3 h-11 border-b border-mc-border-subtle no-drag'>
-        <div className='flex items-center gap-2'>
-          <Plug size={14} className='text-mc-text-muted' />
-          <span className='text-xs font-medium text-mc-text'>MCP 服务器</span>
-        </div>
-        <div className='flex items-center gap-2'>
-          <span className='text-2xs text-mc-text-muted bg-mc-elevated px-1.5 py-0.5 rounded'>opencode.jsonc</span>
-          <Button variant='ghost' size='sm' icon={<RefreshCw size={12} />} onClick={() => loadServers()}>
-            刷新
-          </Button>
-          <Button variant='ghost' size='sm' icon={<Plus size={12} />} onClick={() => setAddModalOpen(true)}>
-            添加
-          </Button>
-        </div>
-      </div>
+    <div className='flex flex-col h-full bg-mc-chrome'>
+      <ViewHeader
+        icon={Plug}
+        tint='teal'
+        title='MCP 服务器'
+        sub={
+          <span className='flex items-center gap-2'>
+            <span className='tabular-nums'>{servers.length} 个</span>
+            <span className='font-mono text-2xs'>{configPath || '~/.config/opencode/opencode.jsonc'}</span>
+          </span>
+        }
+        actions={
+          <>
+            <Button variant='ghost' size='sm' icon={<RefreshCw size={12} />} onClick={() => loadServers()}>
+              刷新
+            </Button>
+            <Button variant='secondary' size='sm' icon={<Plus size={12} />} onClick={() => setAddModalOpen(true)}>
+              添加
+            </Button>
+          </>
+        }
+      />
 
-      {/* 配置来源说明 */}
-      <div className='px-4 py-2 border-b border-mc-border-subtle/50 bg-mc-elevated/40'>
-        <p className='text-2xs text-mc-text-muted'>
-          配置写入 <span className='font-mono'>{configPath || '~/.config/opencode/opencode.jsonc'}</span>
-          ，由 OpenCode 内核加载；保存或删除后会自动重启内核生效。环境变量与请求头等密钥字段请直接编辑该文件，本页不显示其内容。
-        </p>
-      </div>
+      {/* 内容面：来源说明压成一行脚注，列表本身才是主角 */}
+      <div className='flex-1 min-h-0 overflow-y-auto bg-mc-surface shadow-[inset_1px_0_0_var(--separator)]'>
+        <div className='mx-auto w-full max-w-3xl px-6 pt-1 pb-6'>
+          <p className='text-2xs text-mc-text-muted leading-relaxed'>
+            配置由 OpenCode 内核加载；保存或删除后会自动重启内核生效。环境变量与请求头等密钥字段请直接编辑该文件，本页不显示其内容。
+          </p>
 
-      {/* Server list */}
-      <div className='flex-1 overflow-y-auto p-4'>
-        {loading ? (
-          <div className='flex items-center justify-center h-full'>
-            <p className='text-xs text-mc-text-muted'>加载中...</p>
-          </div>
-        ) : servers.length === 0 ? (
-          <EmptyHint
-            icon={Plug}
-            title='暂无 MCP 服务器'
-            description='点击「添加」把服务器写进 opencode.jsonc 的 mcp 字段'
-            action={
-              <Button variant='brand' size='sm' icon={<Plus size={12} />} onClick={() => setAddModalOpen(true)}>
-                添加服务器
-              </Button>
-            }
-          />
-        ) : (
-          <div className='space-y-2'>
-            {servers.map((server) => (
-              <div key={server.name} className='mc-card p-3 flex items-center gap-3'>
-                <StatusDot tone={server.enabled ? 'success' : 'muted'} />
-                <div className='flex-1 min-w-0'>
-                  <div className='flex items-center gap-2'>
-                    <h4 className='text-xs font-medium text-mc-text truncate'>{server.name}</h4>
-                    <span className='text-2xs text-mc-text-muted bg-mc-elevated px-1.5 py-0.5 rounded'>
-                      {server.type === 'local' ? '本地' : '远程'}
-                    </span>
-                    {server.hasEnvironment && (
-                      <span className='text-2xs text-mc-text-muted bg-mc-elevated px-1.5 py-0.5 rounded'>含环境变量</span>
-                    )}
-                    {server.hasHeaders && (
-                      <span className='text-2xs text-mc-text-muted bg-mc-elevated px-1.5 py-0.5 rounded'>含请求头</span>
-                    )}
+          {loading ? (
+            <div className='flex items-center justify-center h-64'>
+              <Spinner size={16} tone='muted' />
+            </div>
+          ) : servers.length === 0 ? (
+            <div className='flex h-64'>
+              <EmptyHint
+                icon={Plug}
+                title='暂无 MCP 服务器'
+                description='点击「添加」把服务器写进 opencode.jsonc 的 mcp 字段'
+                action={
+                  <Button variant='brand' size='sm' icon={<Plus size={12} />} onClick={() => setAddModalOpen(true)}>
+                    添加服务器
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <div className='mt-4 mc-group animate-rise'>
+              {servers.map((server) => (
+                <div key={server.name} className='mc-group-row'>
+                  <span className={`mc-tile ${server.type === 'local' ? 'mc-tile-teal' : 'mc-tile-sky'}`}>
+                    {server.type === 'local'
+                      ? <Terminal size={15} strokeWidth={1.75} />
+                      : <Globe size={15} strokeWidth={1.75} />}
+                  </span>
+                  <div className='flex-1 min-w-0'>
+                    <div className='flex items-center gap-2'>
+                      <h4 className='text-sm font-medium text-mc-text truncate'>{server.name}</h4>
+                      {server.hasEnvironment && (
+                        <span className='text-2xs text-mc-text-secondary bg-mc-fill px-1.5 py-0.5 rounded'>含环境变量</span>
+                      )}
+                      {server.hasHeaders && (
+                        <span className='text-2xs text-mc-text-secondary bg-mc-fill px-1.5 py-0.5 rounded'>含请求头</span>
+                      )}
+                    </div>
+                    <p className='mt-0.5 text-2xs text-mc-text-muted truncate font-mono'>{target(server)}</p>
                   </div>
-                  <p className='text-2xs text-mc-text-muted truncate font-mono'>{target(server)}</p>
-                </div>
-                <button
-                  onClick={() => handleToggle(server)}
-                  disabled={busyName === server.name}
-                  className={
-                    'text-2xs px-2 py-0.5 rounded transition-colors disabled:opacity-50 ' +
-                    (server.enabled
-                      ? 'text-mc-text-muted bg-mc-elevated hover:bg-mc-hover'
-                      : 'text-mc-success bg-mc-success/10 hover:bg-mc-success/20')
-                  }
-                >
-                  {server.enabled ? '停用' : '启用'}
-                </button>
-                {confirmName === server.name ? (
-                  <button
-                    onClick={() => handleDelete(server)}
+
+                  {busyName === server.name && <Spinner size={12} tone='muted' />}
+
+                  <Switch
+                    checked={server.enabled}
                     disabled={busyName === server.name}
-                    className='text-2xs px-2 py-0.5 rounded text-mc-error bg-mc-error/10 hover:bg-mc-error/20 transition-colors disabled:opacity-50'
-                  >
-                    确认删除
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => setConfirmName(server.name)}
-                    className='p-1 text-mc-text-muted hover:text-mc-error transition-colors'
-                    title='删除'
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+                    onChange={() => handleToggle(server)}
+                    label={`启用 ${server.name}`}
+                  />
+
+                  {confirmName === server.name ? (
+                    <div className='flex items-center gap-1'>
+                      <button
+                        onClick={() => handleDelete(server)}
+                        disabled={busyName === server.name}
+                        className='mc-press h-7 px-2.5 rounded-lg text-xs font-medium text-mc-error bg-mc-error/10 hover:bg-mc-error/20 transition-colors cursor-pointer disabled:opacity-50'
+                      >
+                        确认删除
+                      </button>
+                      <button
+                        onClick={() => setConfirmName(null)}
+                        className='mc-press h-7 px-2 rounded-lg text-xs text-mc-text-muted hover:text-mc-text hover:bg-mc-hover transition-colors cursor-pointer'
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmName(server.name)}
+                      className='mc-press w-7 h-7 flex items-center justify-center rounded-lg text-mc-text-muted hover:text-mc-error hover:bg-mc-error/10 transition-colors cursor-pointer'
+                      title='删除'
+                      aria-label={`删除 ${server.name}`}
+                    >
+                      <Trash2 size={13} strokeWidth={1.75} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Add server modal */}
       <Modal open={addModalOpen} onClose={() => setAddModalOpen(false)} title='添加 MCP 服务器'>
         <div className='space-y-4'>
           <Input
+            variant='box'
             label='名称'
             value={formName}
             onChange={(e) => setFormName(e.target.value)}
             placeholder='my-server'
           />
-          <div className='space-y-1'>
+          <div className='space-y-1.5'>
             <label className='block text-xs font-medium text-mc-text-secondary'>类型</label>
-            <div className='flex gap-2'>
-              <button
-                onClick={() => setFormType('local')}
-                className={
-                  'px-3 py-1.5 text-xs rounded-md transition-colors ' +
-                  (formType === 'local'
-                    ? 'bg-mc-bg-active text-mc-brand-text font-medium'
-                    : 'text-mc-text-muted hover:bg-mc-hover')
-                }
-              >
-                本地（命令）
-              </button>
-              <button
-                onClick={() => setFormType('remote')}
-                className={
-                  'px-3 py-1.5 text-xs rounded-md transition-colors ' +
-                  (formType === 'remote'
-                    ? 'bg-mc-bg-active text-mc-brand-text font-medium'
-                    : 'text-mc-text-muted hover:bg-mc-hover')
-                }
-              >
-                远程（URL）
-              </button>
+            <div className='mc-segment-track inline-flex items-center p-[2px] rounded-lg'>
+              {(['local', 'remote'] as const).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => setFormType(t)}
+                  className={`mc-press px-3 h-7 rounded-[6px] text-xs cursor-pointer ${
+                    formType === t ? 'mc-segment-thumb text-mc-text font-medium' : 'text-mc-text-muted hover:text-mc-text'
+                  }`}
+                  aria-pressed={formType === t}
+                >
+                  {t === 'local' ? '本地（命令）' : '远程（URL）'}
+                </button>
+              ))}
             </div>
           </div>
           {formType === 'local' ? (
             <Input
+              variant='box'
               label='命令'
               value={formCommand}
               onChange={(e) => setFormCommand(e.target.value)}
@@ -267,13 +276,14 @@ export default function McpView() {
             />
           ) : (
             <Input
+              variant='box'
               label='URL'
               value={formUrl}
               onChange={(e) => setFormUrl(e.target.value)}
               placeholder='http://localhost:3000/mcp'
             />
           )}
-          <p className='text-2xs text-mc-text-muted'>
+          <p className='text-2xs text-mc-text-muted leading-relaxed'>
             需要环境变量或请求头时，添加后直接编辑 opencode.jsonc 补全 —— 本页不展示也不改动这些字段。
           </p>
           <div className='flex justify-end gap-2'>

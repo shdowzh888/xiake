@@ -4,7 +4,7 @@
 // mime 判定表需与 electron/services/files.cjs 里的扩展名表保持同步
 // （CJS 主进程与 TS 渲染端无法直接共享常量，靠注释标注同步关系）
 
-import type { DraftAttachment } from './mimoTypes'
+import type { DraftAttachment } from './xiakeTypes'
 import { getAPI, isElectron } from './ipc'
 
 // === 边界 ===

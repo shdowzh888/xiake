@@ -246,3 +246,197 @@ describe('模型参数', () => {
     })
   })
 })
+
+describe('显式删除内核凭据', () => {
+  it('应用没记过账的 provider 也能删（顶层 apiKey 与 options.apiKey 两种写法）', () => {
+    write(USER_FILE)
+    const r = cfg.removeProviderCredential('my-proxy', cfgPath)
+    expect(r).toEqual({ ok: true, changed: true })
+    const text = read()
+    // 注释与其余字段一个字节都不动，只摘 apiKey
+    for (const c of USER_COMMENTS) expect(text).toContain(c)
+    expect(data(text).provider['my-proxy']).toEqual({
+      npm: '@ai-sdk/openai-compatible',
+      options: {},
+    })
+    expect(data(text).provider.openai.options.baseURL).toBe('https://my-proxy.example/v1')
+  })
+
+  it('顶层 apiKey 写法同样摘除', () => {
+    write('{ "provider": { "old": { "apiKey": "sk-old", "options": { "baseURL": "https://old.example/v1" } } } }')
+    expect(cfg.removeProviderCredential('old', cfgPath)).toEqual({ ok: true, changed: true })
+    expect(data().provider.old).toEqual({ options: { baseURL: 'https://old.example/v1' } })
+  })
+
+  it('本来就没有凭据 / provider 不存在：不写盘', () => {
+    write(USER_FILE)
+    const stat = fs.statSync(cfgPath)
+    expect(cfg.removeProviderCredential('openai', cfgPath)).toEqual({ ok: true, changed: false })
+    expect(cfg.removeProviderCredential('nope', cfgPath)).toEqual({ ok: true, changed: false })
+    expect(fs.statSync(cfgPath).mtimeMs).toBe(stat.mtimeMs)
+  })
+
+  it('非法 JSONC：放弃写入，文件原样', () => {
+    write('{ "provider": { "a": 1, } } }')
+    const r = cfg.removeProviderCredential('a', cfgPath)
+    expect(r.ok).toBe(false)
+    expect(r.error).toContain('不是合法 JSONC')
+    expect(read()).toBe('{ "provider": { "a": 1, } } }')
+  })
+
+  it('provider 名为空：直接报错', () => {
+    expect(cfg.removeProviderCredential('  ', cfgPath).ok).toBe(false)
+  })
+})
+
+describe('通用节点读写', () => {
+  it('setNode 新增 agents 条目：注释与其余键原样保留', () => {
+    write(USER_FILE)
+    const r = cfg.setNode(['agents', 'reviewer'], { description: '代码审查', mode: 'subagent' }, cfgPath)
+    expect(r).toEqual({ ok: true, changed: true })
+    const text = read()
+    for (const c of USER_COMMENTS) expect(text).toContain(c)
+    const d = data(text)
+    expect(d.agents.reviewer).toEqual({ description: '代码审查', mode: 'subagent' })
+    expect(d.provider.openai.npm).toBe('@ai-sdk/openai')
+  })
+
+  it('setNode 删除节点', () => {
+    write(USER_FILE)
+    expect(cfg.setNode(['mcp', 'websearch'], undefined, cfgPath)).toEqual({ ok: true, changed: true })
+    expect(data().mcp).toEqual({})
+  })
+
+  it('setNode 幂等：同值不写盘', () => {
+    write(USER_FILE)
+    cfg.setNode(['agents', 'a'], { mode: 'all' }, cfgPath)
+    const first = read()
+    const stat = fs.statSync(cfgPath)
+    expect(cfg.setNode(['agents', 'a'], { mode: 'all' }, cfgPath)).toEqual({ ok: true, changed: false })
+    expect(read()).toBe(first)
+    expect(fs.statSync(cfgPath).mtimeMs).toBe(stat.mtimeMs)
+  })
+
+  it('setNode 路径非法：拒绝', () => {
+    write(USER_FILE)
+    expect(cfg.setNode([], 1, cfgPath).ok).toBe(false)
+    expect(cfg.setNode(['a', ''], 1, cfgPath).ok).toBe(false)
+    expect(cfg.setNode('agents', 1, cfgPath).ok).toBe(false)
+  })
+
+  it('setNode 遇到非法 JSONC / 非对象根节点：放弃写入', () => {
+    write('{ oops }')
+    expect(cfg.setNode(['agents', 'a'], {}, cfgPath).ok).toBe(false)
+    expect(read()).toBe('{ oops }')
+    write('[1, 2]')
+    const r = cfg.setNode(['agents', 'a'], {}, cfgPath)
+    expect(r.ok).toBe(false)
+    expect(r.error).toContain('根节点')
+    expect(read()).toBe('[1, 2]')
+  })
+
+  it('readSnapshot：给出路径 / 是否存在 / 解析错误数 / 原始文本', () => {
+    const missing = cfg.readSnapshot(cfgPath)
+    expect(missing.exists).toBe(false)
+    expect(missing.text).toBe('')
+    expect(missing.data).toEqual({})
+    expect(missing.parseErrors).toBe(0)
+    expect(missing.path).toBe(cfgPath)
+    write(USER_FILE)
+    const snap = cfg.readSnapshot(cfgPath)
+    expect(snap.exists).toBe(true)
+    expect(snap.parseErrors).toBe(0)
+    expect(snap.text).toBe(USER_FILE)
+    expect(snap.data.model).toBe('openai/gpt-4o')
+    write('{ "a": 1, } }')
+    expect(cfg.readSnapshot(cfgPath).parseErrors).toBeGreaterThan(0)
+  })
+
+  it('writeText：合法 JSONC 整体写回，非法内容一律不落盘', () => {
+    write(USER_FILE)
+    const next = '{\n  // 新注释\n  "model": "openai/gpt-5"\n}\n'
+    expect(cfg.writeText(next, cfgPath)).toEqual({ ok: true, changed: true })
+    expect(read()).toBe(next)
+    // 非法 JSONC
+    const bad = cfg.writeText('{ "a": 1, } }', cfgPath)
+    expect(bad.ok).toBe(false)
+    expect(bad.error).toContain('不是合法 JSONC')
+    expect(read()).toBe(next)
+    // 根节点不是对象
+    const arr = cfg.writeText('[1, 2]', cfgPath)
+    expect(arr.ok).toBe(false)
+    expect(arr.error).toContain('根节点')
+    expect(read()).toBe(next)
+    // 空内容
+    expect(cfg.writeText('   ', cfgPath).ok).toBe(false)
+    expect(read()).toBe(next)
+  })
+
+  it('writeText 语义无变化不写盘（只改缩进不算变化）', () => {
+    write(USER_FILE)
+    const stat = fs.statSync(cfgPath)
+    const r = cfg.writeText(JSON.stringify(data(), null, 4), cfgPath)
+    expect(r).toEqual({ ok: true, changed: false })
+    expect(read()).toBe(USER_FILE)
+    expect(fs.statSync(cfgPath).mtimeMs).toBe(stat.mtimeMs)
+  })
+
+  it('writeText 补尾部换行并沿用文件既有 EOL', () => {
+    write(USER_FILE.replace(/\n/g, '\r\n'))
+    expect(cfg.writeText('{ "model": "x" }', cfgPath)).toEqual({ ok: true, changed: true })
+    expect(read()).toBe('{ "model": "x" }\r\n')
+  })
+})
+
+describe('agents / commands 条目构造', () => {
+  it('agent：在既有条目上合并，表单没暴露的字段保留', () => {
+    const existing = { description: '旧描述', color: '#ff0000', permissions: [{ action: 'bash', resource: '*', effect: 'ask' }] }
+    const built = cfg.buildAgentEntry(existing, { name: 'reviewer', description: '代码审查', mode: 'subagent', system: '只挑毛病' })
+    expect(built.error).toBeUndefined()
+    expect(built.name).toBe('reviewer')
+    expect(built.entry).toEqual({
+      description: '代码审查',
+      color: '#ff0000',
+      permissions: [{ action: 'bash', resource: '*', effect: 'ask' }],
+      mode: 'subagent',
+      system: '只挑毛病',
+    })
+    // 入参不改动既有对象
+    expect(existing.description).toBe('旧描述')
+  })
+
+  it('agent：空值摘除字段，布尔与 steps 严格校验', () => {
+    const existing = { description: 'x', mode: 'primary', hidden: true, steps: 5 }
+    const built = cfg.buildAgentEntry(existing, { name: 'a', description: '  ', hidden: false, steps: '' })
+    expect(built.entry).toEqual({ mode: 'primary', hidden: false })
+    expect(cfg.buildAgentEntry(existing, { name: 'a', mode: 'weird' }).error).toContain('mode')
+    expect(cfg.buildAgentEntry(existing, { name: 'a', hidden: 'yes' }).error).toContain('hidden')
+    expect(cfg.buildAgentEntry(existing, { name: 'a', steps: 0 }).error).toContain('steps')
+    expect(cfg.buildAgentEntry(existing, { name: 'a', steps: 1.5 }).error).toContain('steps')
+    expect(cfg.buildAgentEntry(existing, { name: 'a', steps: 12 }).entry.steps).toBe(12)
+  })
+
+  it('名称校验：空 / 空格 / 斜杠 / 控制字符都拒绝', () => {
+    for (const bad of ['', '   ', 'a b', 'a/b', 'a\\b', 'a\tb', 'a\nb']) {
+      expect(cfg.buildAgentEntry({}, { name: bad }).error).toBeTruthy()
+      expect(cfg.buildCommandEntry({}, { name: bad, template: 'x' }).error).toBeTruthy()
+    }
+    expect(cfg.buildAgentEntry({}, { name: '  reviewer  ' }).name).toBe('reviewer')
+    expect(cfg.buildAgentEntry({}, { name: '代码审查' }).error).toBeUndefined()
+  })
+
+  it('command：template 必填，缺省沿用既有值', () => {
+    expect(cfg.buildCommandEntry({}, { name: 'review' }).error).toContain('template')
+    expect(cfg.buildCommandEntry({ template: '   ' }, { name: 'review' }).error).toContain('template')
+    const built = cfg.buildCommandEntry({ template: '旧模板', agent: 'build' }, {
+      name: 'review',
+      description: '审查',
+      agent: '',
+      subagent: true,
+    })
+    expect(built.entry).toEqual({ template: '旧模板', description: '审查', subagent: true })
+    const fresh = cfg.buildCommandEntry(undefined, { name: 'review', template: '看 $ARGUMENTS' })
+    expect(fresh.entry).toEqual({ template: '看 $ARGUMENTS' })
+    expect(cfg.buildCommandEntry({}, { name: 'review', template: 'x', subtask: 'yes' }).error).toContain('subtask')
+  })
+})

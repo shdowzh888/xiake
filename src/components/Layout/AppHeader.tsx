@@ -2,6 +2,8 @@
 // 只保留：中央全局搜索（⌘K） + 右侧主题切换 + Win/Linux 自绘窗口控件
 // macOS 左侧留空给系统交通灯，避免与 Sidebar 顶部 Logo 错位
 // 面包屑下移到各 view 内部工具栏
+//
+// 标题栏与侧栏是同一层底材：这里不画底边线，分界线画在主内容那张「纸」的边缘（见 AppLayout）
 
 import { Monitor, Sun, Moon } from 'lucide-react'
 import { useThemeStore, type ThemeId } from '@/stores/themeStore'
@@ -16,8 +18,8 @@ export default function AppHeader() {
 
   return (
     <header
-      className={`relative shrink-0 h-[44px] drag flex items-center justify-between border-b border-mc-border-subtle bg-mc-bg/80 backdrop-blur-sm z-40 ${
-        IS_MAC ? 'pl-[64px]' : 'pl-3'
+      className={`relative shrink-0 h-11 drag flex items-center justify-between z-40 ${
+        IS_MAC ? 'pl-[76px]' : 'pl-3'
       } pr-0`}
     >
       <div className="flex items-center min-w-0">
@@ -34,16 +36,17 @@ export default function AppHeader() {
 
       {/* 右：主题切换 + 窗口控件 */}
       <div className="no-drag flex items-center h-full">
-        <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-mc-elevated/50 border border-mc-border-subtle mr-2">
+        {/* 分段控件：选中项是一块浮起的滑块 */}
+        <div className="mc-segment-track flex items-center p-[2px] rounded-lg mr-2">
           {(['system', 'light', 'dark'] as ThemeId[]).map((id) => {
             const Icon = { system: Monitor, light: Sun, dark: Moon }[id]
             return (
               <button
                 key={id}
                 onClick={() => setTheme(id)}
-                className={`p-1 rounded-md transition-colors ${
+                className={`mc-press p-1 rounded-[6px] ${
                   theme === id
-                    ? 'bg-mc-surface text-mc-brand-text shadow-sm'
+                    ? 'mc-segment-thumb text-mc-text'
                     : 'text-mc-text-muted hover:text-mc-text'
                 }`}
                 title={id === 'system' ? '跟随系统' : id === 'light' ? '浅色' : '深色'}

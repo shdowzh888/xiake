@@ -3,15 +3,15 @@
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
-const { getMimoDataDir } = require('./database.cjs')
+const { getDataDir } = require('./database.cjs')
 
 function getSkillsDir() {
-  return path.join(getMimoDataDir(), 'skills')
+  return path.join(getDataDir(), 'skills')
 }
 
 function readMemory(type) {
   const filename = type === 'user' ? 'USER.md' : 'MEMORY.md'
-  const filepath = path.join(getMimoDataDir(), filename)
+  const filepath = path.join(getDataDir(), filename)
   try {
     return fs.readFileSync(filepath, 'utf-8')
   } catch {
@@ -20,7 +20,7 @@ function readMemory(type) {
 }
 
 function writeMemory(type, content) {
-  const dir = getMimoDataDir()
+  const dir = getDataDir()
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true })
   }
@@ -90,17 +90,17 @@ function deleteSkill(name) {
 
 // 首次启动时创建默认文件
 function bootstrapDefaultFiles() {
-  const dir = getMimoDataDir()
+  const dir = getDataDir()
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true })
   }
 
-  // 创建默认 MiMo 工作流技能
-  const skillDir = path.join(dir, 'skills', 'mimo-workflow')
+  // 创建默认 Xiake 工作流技能
+  const skillDir = path.join(dir, 'skills', 'xiake-workflow')
   if (!fs.existsSync(skillDir)) {
     fs.mkdirSync(skillDir, { recursive: true })
     const skillContent = `---
-name: MiMo Workflow
+name: Xiake Workflow
 description: "三段式固定工作流：前置检查 + 结构化规划 + 5W1H 知识分层。零例外。"
 triggers:
   - plan
@@ -109,7 +109,7 @@ triggers:
   - workflow
 ---
 
-# MiMo 工作流程规则
+# Xiake 工作流程规则
 
 适用于**所有任务，零例外**。
 

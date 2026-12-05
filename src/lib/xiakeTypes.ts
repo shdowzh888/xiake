@@ -1,9 +1,40 @@
 // 暇客 — OpenCode v2 内核消息 / 事件类型定义（沿用上游 Zod schema 形状）
-// 基于 MiMo-Code 源码 packages/opencode/src/session/message-v2.ts 等文件的 Zod schema
+// 基于上游 OpenCode 源码 packages/opencode/src/session/message-v2.ts 等文件的 Zod schema
 
 // ============================================================
 // Session
 // ============================================================
+
+// 内核自带模型目录条目（model.list）：含 opencode 官方端点的免费模型，
+// 配置流里读不到，只能从内核拿
+export interface KernelModelInfo {
+  id: string
+  providerID: string
+  name?: string
+  type?: string
+  enabled?: boolean
+  cost?: { input: number; output: number; cache_read?: number; cache_write?: number }[]
+  limit?: { context?: number; output?: number }
+  releaseDate?: string
+}
+
+// 内核 Agent（agent.list）：mode = primary 能在会话里直接切换，subagent 只能被主 Agent 派发
+export interface KernelAgentInfo {
+  name: string
+  description?: string
+  mode?: 'primary' | 'subagent' | string
+  hidden?: boolean
+  model?: { providerID: string; modelID: string } | string
+}
+
+// 内核注册的命令（command.list）：斜杠命令 / 插件命令
+export interface KernelCommandInfo {
+  id?: string
+  name: string
+  description?: string
+  agent?: string
+  source?: string
+}
 
 export interface SessionInfo {
   id: string
@@ -27,7 +58,8 @@ export interface SessionInfo {
     files: number
     diffs?: FileDiff[]
   }
-  permission?: PermissionRule[]
+  /** 会话级权限规则（内核 session.get / session.update 的 permissions） */
+  permissions?: KernelPermissionRule[]
   revert?: {
     messageID: string
     partID?: string
@@ -429,11 +461,60 @@ export interface PermissionRequest {
 // ============================================================
 
 export interface SkillInfo {
+  // 内核 Skill.Info 的 id：@ 提及时要作为 PromptInput.skills 的 id 传给内核；
+  // 本地文件兜底（files.readSkills）没有这个字段，那种技能只能插入 @name 文本
+  id?: string
   name: string
   description: string
   location: string
   content: string
   hidden?: boolean
+}
+
+// ============================================================
+// 内核配置（opencode.jsonc）
+// ============================================================
+
+// 配置快照：原始文本 + 解析结果（面板据此显示路径、是否存在、解析是否出错）
+export interface KernelConfigSnapshot {
+  ok: boolean
+  path?: string
+  exists?: boolean
+  text?: string
+  data?: Record<string, unknown>
+  parseErrors?: number
+  error?: string
+}
+
+// agents.<name> 的表单入参：未传的字段保持文件里的原样，空串表示摘除该字段
+export interface KernelAgentInput {
+  name: string
+  description?: string
+  mode?: 'subagent' | 'primary' | 'all' | ''
+  model?: string
+  system?: string
+  hidden?: boolean
+  disabled?: boolean
+  steps?: number | '' | null
+}
+
+// commands.<name> 的表单入参：template 是 schema 里唯一必填字段
+export interface KernelCommandInput {
+  name: string
+  template?: string
+  description?: string
+  agent?: string
+  model?: string
+  subagent?: boolean
+  subtask?: boolean
+}
+
+// 配置写入类 IPC 的统一回执
+export interface KernelConfigWriteResult {
+  ok: boolean
+  changed?: boolean
+  restarted?: boolean
+  error?: string
 }
 
 // ============================================================
@@ -444,6 +525,26 @@ export interface FileDiff {
   path: string
   content: string // unified diff format
   type?: 'added' | 'modified' | 'deleted'
+  additions?: number
+  deletions?: number
+  /** 内核只回了 diff 的开头（FileDiffInfo.more） */
+  truncated?: boolean
+}
+
+/** 内核会话级权限规则：action / resource 是内核自己的词表，effect 决定放行与否 */
+export interface KernelPermissionRule {
+  action: string
+  resource: string
+  effect: 'allow' | 'deny' | 'ask'
+}
+
+/** 「始终允许」落地的已保存授权（permission.saved.list） */
+export interface SavedPermission {
+  id: string
+  projectID?: string
+  action: string
+  resource: string
+  time?: { created: number; updated: number }
 }
 
 // ============================================================

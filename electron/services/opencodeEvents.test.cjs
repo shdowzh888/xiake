@@ -11,7 +11,7 @@ describe('信封：载荷在 data 下', () => {
       id: 'evt_2456a706e0027z7Ia3CaZ6WOT4',
       created: 1796460933230,
       type: 'permission.asked',
-      location: { directory: 'D:\\Projects\\mimo-studio' },
+      location: { directory: 'D:\\Projects\\xiake' },
       data: {
         id: 'per_2456a706e001LcZ98mqGHf0b6Q',
         sessionID: S,

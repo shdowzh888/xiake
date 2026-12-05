@@ -7,8 +7,8 @@ import { isElectron, getAPI } from '@/lib/ipc'
 import { getApiKey } from '@/lib/secret'
 import { encodeFilePath } from '@/lib/fileUrl'
 import { formatBytes } from '@/lib/attachments'
-import { translateModelError, formatTranslatedError } from '@/lib/errorTranslate'
-import type { MessageWithParts, PartInput, DraftAttachment } from '@/lib/mimoTypes'
+import { translateModelError, formatTranslatedError, toErrorInfo, type TranslatedError } from '@/lib/errorTranslate'
+import type { MessageWithParts, PartInput, DraftAttachment } from '@/lib/xiakeTypes'
 import type { ChatState } from './chatStore'
 import { selectors } from './chatStore'
 
@@ -34,7 +34,12 @@ export interface ChatFlowDeps {
 
 // ── 路径 1：Agent 模式（opencode-v2 内核在线） ──
 
-async function sendViaAgent(text: string, attachments: DraftAttachment[], deps: ChatFlowDeps): Promise<boolean> {
+async function sendViaAgent(
+  text: string,
+  attachments: DraftAttachment[],
+  deps: ChatFlowDeps,
+  skills?: { id: string }[],
+): Promise<boolean> {
   const state = deps.get()
   if (!selectors.serverConnected(state) || !getEngine().isConnected) return false
 
@@ -92,7 +97,9 @@ async function sendViaAgent(text: string, attachments: DraftAttachment[], deps: 
   if (parts.length === 0) return true
 
   const opts: any = {}
-  if (state.currentProvider && state.currentProvider !== 'mimo' && state.currentModel) {
+  // @ 提及的技能：只带 id（内核 PromptInput.skills），@name 文本由输入框负责插入
+  if (skills?.length) opts.skills = skills
+  if (state.currentProvider && state.currentProvider !== 'xiake' && state.currentModel) {
     opts.model = { providerID: state.currentProvider, modelID: state.currentModel }
     try {
       if (isElectron()) {
@@ -125,9 +132,13 @@ async function sendViaAgent(text: string, attachments: DraftAttachment[], deps: 
     // 降级会重复发送、偷换 provider/model 并丢掉附件（见 AGENTS.md 发送路径约定）
     const raw = err instanceof Error ? err.message : String(err)
     const hasImage = attachments.some((a) => a.kind === 'image')
-    const friendly = formatTranslatedError(translateModelError(raw, { hasImage }))
+    const translated = translateModelError(raw, { hasImage })
+    const friendly = formatTranslatedError(translated)
+    const info = toErrorInfo(translated, sessionID)
     deps.set((s) => ({
-      lastError: `发送失败：${friendly}（可稍后重试，或在「设置 → Provider」检查 API Key / 切换模型）`,
+      lastError: `发送失败：${friendly}`,
+      lastErrorInfo: info,
+      sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
       // 消息没发出去，这一轮不会有收尾事件，忙态在这里恢复
       sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' as const } },
     }))
@@ -174,15 +185,26 @@ async function sendViaDirectChat(
 
   let providerId = state.currentProvider || 'openai'
   let modelId = state.currentModel || ''
-  // provider/model 必须同源：默认 provider 是 'mimo'（本应用内置 Agent），directChat 不认识它，
+  // provider/model 必须同源：默认 provider 是 'xiake'（本应用内置 Agent），directChat 不认识它，
   // 此时或未选模型时统一回落到 getDefaultProvider 的同源组合，避免 provider/model 错配
-  if (!modelId || providerId === 'mimo') {
+  if (!modelId || providerId === 'xiake') {
     const dp = await getDefaultProvider()
     if (dp) {
       providerId = dp.providerId
       modelId = dp.modelId
     } else {
-      deps.set({ lastError: '未检测到可用的 AI Provider，请在设置中配置 API Key' })
+      const noProvider: TranslatedError = {
+        category: 'auth',
+        friendly: '还没有可用的模型',
+        suggestion: '去「设置 → Provider」填一个 API Key，或登录 OpenCode 账号用官方免费模型',
+        raw: 'no available provider',
+      }
+      const info = toErrorInfo(noProvider, sessionID)
+      deps.set((s) => ({
+        lastError: formatTranslatedError(noProvider),
+        lastErrorInfo: info,
+        sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
+      }))
       return
     }
   }
@@ -202,7 +224,7 @@ async function sendViaDirectChat(
   const history = msgs.map((m) => ({
     role: m.info.role,
     content: m.parts
-      .filter((p): p is import('@/lib/mimoTypes').TextPart => p.type === 'text')
+      .filter((p): p is import('@/lib/xiakeTypes').TextPart => p.type === 'text')
       .map((p) => p.text)
       .join('\n'),
   }))
@@ -283,7 +305,7 @@ async function sendViaDirectChat(
             const partIdx = msg.parts.findIndex((p) => p.id === textPartId)
             if (partIdx < 0) return {}
             const newParts = [...msg.parts]
-            const oldPart = newParts[partIdx] as import('@/lib/mimoTypes').TextPart
+            const oldPart = newParts[partIdx] as import('@/lib/xiakeTypes').TextPart
             newParts[partIdx] = { ...oldPart, text: oldPart.text + delta }
             const newMsgs = [...sessionMsgs]
             newMsgs[msgIdx] = { ...msg, parts: newParts }
@@ -313,6 +335,7 @@ async function sendViaDirectChat(
           const hasImage = attachments.some((a) => a.kind === 'image')
           const translated = translateModelError(error, { hasImage })
           const friendly = formatTranslatedError(translated)
+          const info = toErrorInfo(translated, sessionID)
           deps.set((s) => {
             const sessionMsgs = s.messages[sessionID!]
             if (!sessionMsgs) return {}
@@ -335,6 +358,8 @@ async function sendViaDirectChat(
               messages: { ...s.messages, [sessionID!]: newMsgs },
               sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' } },
               lastError: friendly,
+              lastErrorInfo: info,
+              sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
             }
           })
         },
@@ -347,11 +372,15 @@ async function sendViaDirectChat(
     } else {
       const raw = err instanceof Error ? err.message : String(err)
       const hasImage = attachments.some((a) => a.kind === 'image')
-      const friendly = formatTranslatedError(translateModelError(raw, { hasImage }))
-      deps.set({
+      const translated = translateModelError(raw, { hasImage })
+      const friendly = formatTranslatedError(translated)
+      const info = toErrorInfo(translated, sessionID)
+      deps.set((s) => ({
         lastError: `发送消息失败: ${friendly}`,
-        sessionStatus: { ...deps.get().sessionStatus, [sessionID!]: { type: 'idle' } },
-      })
+        lastErrorInfo: info,
+        sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
+        sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' } },
+      }))
     }
   }
 }
@@ -363,13 +392,19 @@ export async function sendMessageFlow(
   attachments: DraftAttachment[],
   abortController: AbortController,
   deps: ChatFlowDeps,
+  skills?: { id: string }[],
 ): Promise<void> {
   const hasText = text.trim().length > 0
   const hasAtt = attachments.length > 0
   if (!hasText && !hasAtt) return
 
+  // 新一轮开始：清掉上一轮的错误条与失败卡片，别让旧提示一直挂着
+  const prevSessionID = deps.get().currentSessionID
+  deps.set({ lastError: null, lastErrorInfo: null })
+  if (prevSessionID) deps.get().clearSessionError(prevSessionID)
+
   // 先尝试 Agent 模式
-  const handled = await sendViaAgent(text, attachments, deps)
+  const handled = await sendViaAgent(text, attachments, deps, skills)
   if (handled) return
 
   // fallback 到直连

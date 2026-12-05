@@ -1,4 +1,4 @@
-# MiMo Studio UI 重设计计划（已归档）
+# 旧产品名 UI 重设计计划（已归档）
 
 > **状态**：已归档。本计划为 2026-06-20 之前的旧版 UI 改造草案，实际最终交付的是 **OpenClaw 风格改造**，详见 [PROJECT.md](PROJECT.md) 的「V8 → V9 OpenClaw 风格重设计 + 新图标」章节。
 >
@@ -39,7 +39,7 @@
 - ✗ 不要把 `react-virtuoso` 加回来（V7 已经从 virtuoso 切到普通滚动 + auto-scroll，因为 flex 容器高度 0 时 virtuoso 不渲染）
 - ✗ 不要在 SSE handler 里 mutate 入参 part / message 对象（V7 的 zustand 浅比较坑，必须不可变更新）
 - ✗ 不要在 `messages` selector 里返回新数组引用（要么 memo 要么 getState；React 19 #185 报错的根因）
-- ✗ 不要给 `mimo serve` 的 `/global/event` 注入密码（mimo serve 仅在空密码时放行 SSE 端点）
+- ✗ 不要给旧 fork 内核 serve 的 `/global/event` 注入密码（旧 fork 内核 serve 仅在空密码时放行 SSE 端点）
 - ✗ 不要重新引入 `crossorigin` 属性到 index.html（V7 的自定义协议改造前置依赖）
 
 ---
@@ -319,7 +319,7 @@ export default function ServerStatusBadge({ expanded }: { expanded: boolean }) {
   
   const { tone, label, hint } = (() => {
     if (isAgentMode) return { tone: 'success' as const, label: 'Agent 在线', hint: '工具调用 / 文件操作 / 权限均可用' }
-    if (isInitializing) return { tone: 'brand' as const, label: '正在准备', hint: 'MiMo Serve 初始化中' }
+    if (isInitializing) return { tone: 'brand' as const, label: '正在准备', hint: '旧 fork 内核 serve 初始化中' }
     return { tone: 'warning' as const, label: '离线', hint: '点击配置 Provider' }
   })()
   
@@ -523,7 +523,7 @@ const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
 )}
 ```
 
-**置顶功能**：mimo serve 没有原生 pin 字段，前端在 SQLite 存 `pinned-sessions` 数组：
+**置顶功能**：旧 fork 内核 serve 没有原生 pin 字段，前端在 SQLite 存 `pinned-sessions` 数组：
 
 ```ts
 // src/stores/chatStore.ts 新增
@@ -650,7 +650,7 @@ return (
     <div className="flex-1 min-w-0">
       <div className="flex items-center gap-2 mb-1">
         <span className="text-xs font-medium text-mc-text">
-          {isUser ? '你' : 'MiMo'}
+          {isUser ? '你' : '助手'}
         </span>
         {!isUser && message.info.model && (
           <span className="text-2xs text-mc-text-muted">
@@ -1057,7 +1057,7 @@ return (
 
 - Provider 卡片纵向单列、密度过高（一张卡 6 行内容）
 - 主题预览缩略图过小、字段大小无实时预览
-- 安装 CLI 卡片嵌套在 MiMo Serve 区域里，不显眼
+- 安装 CLI 卡片嵌套在旧 fork 内核 serve 区域里，不显眼
 
 **改造点**：
 
@@ -1066,7 +1066,7 @@ return (
 3. **Provider 卡片折叠态**：默认只显示 logo + 名 + 状态 + "配置"按钮；点击展开看 endpoint / model chips / API Key 输入
 4. **主题预览**：每个主题缩略图放大到 120×80，hover 加阴影 + 1.05 scale
 5. **字号滑块**：旁边加实时预览样例：「这是当前字号 14px 的样例文字」
-6. **MiMo CLI 卡片**：单独一段，未安装时显示醒目的 "尚未安装 MiMo CLI" + 进度条
+6. **旧版内置 CLI 卡片**：单独一段，未安装时显示醒目的 "尚未安装旧版内置 CLI" + 进度条
 
 **示例：Provider 卡片折叠态**：
 
@@ -1290,7 +1290,7 @@ function jumpTo(lineNo: number) {
 - 组件文件 PascalCase：`ChatStatusBar.tsx`
 - 工具/store 文件 camelCase：`recentPrompts.ts`、`uiStore.ts`
 - 类名 mc-* 前缀：`mc-bg`、`mc-brand`
-- IPC 通道 `namespace:verb`：`mimo:startServer`
+- IPC 通道 `namespace:verb`：`旧内核:startServer`
 
 ### 提交粒度
 
@@ -1398,7 +1398,7 @@ set(s => ({ messages: { ...s.messages, [sessionID]: [...(s.messages[sessionID] |
 | Flex 容器高度坍塌 | xterm / virtuoso 不渲染 | 父容器加 `flex-1 min-h-0` |
 | SSE 事件丢失 | message.part.delta 后 `applyMergedDelta` 引用错 | 检查 `chatStore.ts` 是否 import |
 | 主题切换字体闪烁 | 5 个 selector 漏改 | grep 同时改 5 处 |
-| Electron prod 黑屏 | file:// + ESM CORS | 已通过 `mimo-app://` 自定义协议解决，不要回退 |
+| Electron prod 黑屏 | file:// + ESM CORS | 已通过 `xiake-app://` 自定义协议解决，不要回退 |
 | Windows 路径处理 | path.normalize 把 /a/b 当绝对路径 | 用 `replace(/^\//, '')` 而非 normalize |
 
 ---
