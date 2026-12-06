@@ -484,12 +484,12 @@ function setupIPC() {
   // OpenCode Zen 官方模型目录：内核 model.list 不带能力字段，渲染层要靠它判断
   // 「支持工具 / 推理 / 视觉」与「免费模型是否已被下架」。缓存 10 分钟，失败只回错误不抛。
   let zenCatalogCache = { at: 0, data: null }
+  // 并发去重：渲染层启动时会连着调好几次（目录刷新 / 出错重试），缓存还没落地时共用同一次请求
+  // —— 否则每次启动都会把官方目录重复拉 2–3 遍
+  let zenCatalogInFlight = null
   const ZEN_CATALOG_TTL_MS = 10 * 60 * 1000
-  ipcMain.handle('native:zenCatalog', async () => {
+  const fetchZenCatalog = async () => {
     const now = Date.now()
-    if (zenCatalogCache.data && now - zenCatalogCache.at < ZEN_CATALOG_TTL_MS) {
-      return { ok: true, data: zenCatalogCache.data, cached: true }
-    }
     try {
       const res = await fetch('https://opencode.ai/zen/v1/models', { headers: { accept: 'application/json' } })
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
@@ -516,6 +516,18 @@ function setupIPC() {
       debugError('[zen] 拉取官方目录失败:', e?.message || e)
       return { ok: false, error: e?.message || String(e) }
     }
+  }
+  ipcMain.handle('native:zenCatalog', async () => {
+    const now = Date.now()
+    if (zenCatalogCache.data && now - zenCatalogCache.at < ZEN_CATALOG_TTL_MS) {
+      return { ok: true, data: zenCatalogCache.data, cached: true }
+    }
+    if (!zenCatalogInFlight) {
+      zenCatalogInFlight = fetchZenCatalog().finally(() => {
+        zenCatalogInFlight = null
+      })
+    }
+    return zenCatalogInFlight
   })
 }
 
