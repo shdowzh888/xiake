@@ -1694,3 +1694,24 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 **验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、126 warnings）/ `npm run test`（15 文件，217 passed / 2 skipped）。
 
 **涉及文件**：`src/lib/engine/{opencodev2.ts,opencodev2.test.ts}`、`src/lib/ipc.ts`、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`、`electron/main.cjs`、`src/stores/{sseHandlers.ts,sseHandlers.test.ts}`、`src/views/ChatView/{MessageBubble.tsx,MessageList.tsx,ToolCallCard.tsx,TurnActivity.tsx,messageParts.tsx,toolMeta.ts,toolMeta.test.ts}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。
+
+## 免费模型挑选 / 失效兜底 + 外观设置（2026-12-06，未发布）
+
+**背景**：用户反馈两点 —— 默认选中的免费模型泛用性不够（目录里第一个免费的可能是 `jev-1.13-free` 这种不支持工具调用的模型，等于 Agent 没法干活），以及「以后这些模型失效了怎么办」；另外希望设置里能调外观（侧边、界面大小、调用链 / 工具调用 / 思考链的显示隐藏）。
+
+**免费模型**（`src/lib/freeModelState.ts` / `src/views/ChatView/ModelPicker.tsx`）
+
+- 缺省挑选从「第一个免费的」改成 **能力过滤 + 偏好名单**：不支持工具调用的免费模型直接淘汰（能力未知不冤枉），剩下按 DeepSeek V4.1 Flash → MiMo V2.6 Flash（家族正则不绑版本号，目录轮换到 v5 仍认得）→ 能力分（工具 + 推理 + 视觉）→ 上下文长度排序。
+- 失效**自动换下一个并提示**：当前免费模型额度用完 / 失败过 / 已从官方目录下架时自动切到下一个可用免费模型，Toast 说明「哪个模型、为什么、换成了谁」；免费全军覆没才退到内核默认模型或有 Key 的 Provider。**不自动重发失败的那一轮**（避免重复副作用），只换选择。
+- 失败记录**落盘**（settings 键 `free-model-failures`）：模型 / Provider 失败记 24 小时、额度用完记 1 小时，重启不再重试坏模型；设置 → Provider → 「免费模型」可查看原因与剩余时间、一键清除。
+- 能力与下架判定的数据源：内核 `model.list` 不带能力字段，新增主进程 `native:zenCatalog`（抓 `https://opencode.ai/zen/v1/models`，缓存 10 分钟，带运行日志）；模板里的免费 ID 同步更新为当前目录（`deepseek-v4.1-flash-free` / `mimo-v2.6-flash-free` / `big-pickle`）。
+
+**外观设置**（`src/stores/appearanceStore.ts` / `src/views/SettingsView/AppearanceTab.tsx`）
+
+- 新增：整页缩放 90%–125%（`native:setZoomFactor` → `webContents.setZoomFactor`，与浏览器缩放同一套机制）、图标轨 / 对话栏显示开关、对话栏宽度三档（220 / 268 / 320px）、活动行（调用链）/ 工具调用 / 思考过程显示开关。
+- 修掉一个老问题：**界面字号以前只在设置页拖动时写 `<html>`，重启后不生效** —— 现在统一由 store 在启动时 `load()` 应用。
+- 语义说明：关掉「活动行」= 中间工作整块不渲染，只剩最终回答；工具调用 / 思考过程的开关只影响活动行展开后的内容与最终回答里的思考块。
+
+**验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、134 warnings）/ `npm run test`（15 文件，227 passed / 2 skipped，含 `freeModelState` 挑选与失败记忆的新用例）。
+
+**涉及文件**：`src/lib/freeModelState.ts`（重写）、`src/lib/freeModelState.test.ts`、`src/views/ChatView/ModelPicker.tsx`、`src/views/ChatView/{ConversationList.tsx,MessageBubble.tsx,TurnActivity.tsx,messageParts.tsx}`、`src/stores/appearanceStore.ts`（新增）、`src/views/SettingsView/{index.tsx,AppearanceTab.tsx（新增）,FreeModelsPanel.tsx（新增）}`、`src/components/Layout/AppLayout.tsx`、`src/App.tsx`、`src/config/providerTemplates.ts`、`src/lib/{ipc.ts,xiakeTypes.ts}`、`electron/{main.cjs,preload.cjs}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。

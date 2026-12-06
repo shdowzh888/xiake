@@ -73,6 +73,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 - 会话行统一单行 32px（标题省略 + 时间靠右），列表独立滚动；`ConversationList` 里的项目子行复用同一个 `SessionItem`，右键菜单 / 悬停删除对项目和置顶区一致。
 - 项目 / 新建 / 移动三处选择统一走 `src/components/ui/ProjectPicker.tsx`（可搜索、↑↓ 选择、Enter 确认、Esc 关闭），项目多了不再平铺成菜单。
 - 助手消息不套气泡：最终回答直接落在纸上；带工具的一轮把「中间工作」（工具 / 思考 / 中间文本）折成一行活动行（`TurnActivity`，可展开看时间线，失败数在折叠态也标红），纯文本回答不折叠。
+- 外观设置（设置 → 外观）：主题、界面字号、整页缩放（`native:setZoomFactor`，走 `webContents.setZoomFactor` 而不是 CSS zoom）、图标轨 / 对话栏开关与宽度、活动行 / 工具调用 / 思考过程显示开关。状态统一在 `src/stores/appearanceStore.ts`（落本地 settings，启动时 `load()` 应用）。**字号以前只在设置页拖动时写 `<html>`，重启就丢** —— 现在由 store 统一应用，别再在组件里直接改 `documentElement.style.fontSize`。
 
 ### 项目 = 工作目录（v1.7.2 之后，未发布）
 
@@ -155,6 +156,8 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 19. **打包后窗口 / 托盘图标路径** — `build/` 不进 asar（`package.json` 的 `build.files` 只有 `dist/ electron/ opencode-dist/`），所以 `path.join(__dirname, '../build/icon.png')` 在打包后指向 `app.asar/build/icon.png` 这个不存在的文件 → 窗口没图标（实测 `WM_GETICON = 0`）、任务栏退化成空白、托盘也是空图标。图标统一走 `resolveAppIconPath()`：打包态读 `process.resourcesPath/icon.ico`（靠 `extraResources` 拷出来），开发态读仓库 `build/`（多尺寸 .ico 优先）。别再在代码里直接拼 `__dirname/../build/...`。
 
 20. **宿主自愈不能重建「主动停止」的实例** — 事件泵在事件流结束时一律自愈重建，但重启宿主 / 退出应用时流同样会结束：重建出来的第二个内核会让退出流程卡住（`app.quit()` 被 `cleanupAll()` 挡着）、内核库被重复打开，表现为「点退出没反应，要再关一次」。现在 `stopHost()` 先把实例登记进 `stoppedHosts`（WeakSet）再 dispose，事件泵看到就 return；退出走 `opencodeHost.shutdown()`（置 `finalShutdown`，把 `ensureHost` 与自愈一起封死）。改事件泵或宿主生命周期时别把这两道去掉。`eventUnsub` 目前无人赋值（事件订阅走 `for await`），别指望它能主动断流。**已真机验证**（2026-12-06）：点关闭 → 确认框 → 「退出应用」→ 全部 electron 进程 2.76 秒退干净、无僵尸，日志确认「事件流因主动停止而结束，不重建宿主」。
+
+21. **免费模型的挑选与失效兜底** — 缺省模型不再是「目录里第一个免费的」：`src/lib/freeModelState.ts` 的 `rankFreeModels` 先按能力过滤（**不支持工具调用的免费模型直接淘汰**，如 `jev-1.13-free`），再按偏好名单（DeepSeek V4.1 Flash → MiMo V2.6 Flash，家族正则不绑版本号）→ 能力分 → 上下文长度排序。失败记录**落盘**在 settings 键 `free-model-failures`（模型 / Provider 失败记 24 小时、额度用完记 1 小时，重启不再重试坏模型），设置 → Provider → 「免费模型」可查看与清除。内核 `model.list` **不带能力字段**，能力与「是否已下架」来自主进程 `native:zenCatalog`（抓 `https://opencode.ai/zen/v1/models`，缓存 10 分钟）—— 渲染层别自己 fetch 官方目录（打包后 CORS / 代理都不稳）。用户手动选过的模型被自动换掉时走 `setModel`（保持「用户显式选过」），否则走 `applyDefaultModel`（它在 `modelPickedByUser` 为真时是空操作）。
 
 ## 发布（详见记忆 `release-workflow`）
 
