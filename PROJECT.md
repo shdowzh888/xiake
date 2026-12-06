@@ -1163,15 +1163,15 @@ window.__ZUSTAND__ = useChatStore.getState()
 ### 11.5 技术债务（截至 2026-12-05）
 
 - **安装包仍超码云单文件上限 3.9MB**：v1.7.2 瘦身后 Windows 包 108.7MB（上限 104.9MB）。余下几乎全是 Electron 自身载荷 —— NSIS 压缩级别调到 maximum 体积不变；内核 bundle 压缩后只占约 3MB（minify 也只再省 0.75MB，不值得冒反射 / 可读性的风险）。还能动的只有裁剪 Electron 可选 DLL（`dxcompiler.dll` / `vk_swiftshader.dll` / `d3dcompiler_47.dll` / `ffmpeg.dll`，压缩后合计约 10MB，需 `afterPack` 钩子，有渲染降级风险）或分卷 / 直链分发，待定
-- **lint warning 95 条**（多为 `any` + react-hooks 规则）：按「宽松模式、逐步收紧」策略处理（eslint.config.js 注释），warning 清零另开议题
+- **lint warning 128 条**（2026-12-06 实测，多为 `any` + react-hooks 规则）：按「宽松模式、逐步收紧」策略处理（eslint.config.js 注释），warning 清零另开议题
 - **无入库的 e2e/集成测试**：打包后行为（协议加载、事件流、更新器）依赖手动验证。v1.7.2 的单测（`opencodev2.test.ts` / `opencodeConfig.test.cjs` / `opencodeEvents.test.cjs`）都 mock 了内核；真机回归靠一次性 CDP 脚本驱动打包版（多轮对话 / 工具 / 权限 / 停止），脚本未入库
 - **会话持久化已修、兜底未做**：`opencodeHost.cjs` 现在带 `database: { path }` 调用 `OpenCode.create()`，内核库落 `~/.xiake/opencode/opencode.db`（本条原描述「内存库 / 会话不跨重启保留」已过时）。仍缺「打开失败回退内存库」的兜底与重启回归，待补
-- **权限弹窗遮挡输入区**：`PermissionDialog` 固定在右下角，会盖住模型选择与停止按钮（v1.7.2 之前弹窗从未出现过，布局没被看到过）
+- **权限弹窗遮挡输入区（已修，2026-12-06）**：`PermissionDialog` 原先固定在右下角、盖住模型选择与停止按钮；现改挂到消息区容器（空态也能弹出），不再遮挡输入区
 - **文本非逐字流式**：回复由 `message.list` 轮询回放（1.5s 一拍整段刷新）。接上流式需要让轮询跳过已有流式 part 的消息，见 v1.7.2 小节
 - **正文同步滞后**：第 1–9 章仍是旧 fork 时代架构存档（文首已标注），改动信息以 changelog 为准
 - **安全取舍**：`webSecurity:false` 为已知取舍。当前真正依赖它的是渲染层 directChat（fallback 直连各 Provider API）的跨域请求，SSE 时代的理由已失效；把 directChat 迁到主进程（`net.fetch`）后即可恢复并收紧 `connect-src`，待做
 - **宿主未就绪时的发送**：`sendMessageFlow` 会落到不入库的 `ephemeral-` 直连会话（刷新即丢），输入框未按就绪状态拦截
-- **零散残留**：输入框 `@` 按钮无 onClick；`files.cjs` 预置技能已改名「Xiake Workflow」；开发态下宿主日志写在 `node_modules/electron/dist/xiake-debug.log`（与主日志不在一处）
+- **零散残留**：~~输入框 `@` 按钮无 onClick~~（已过时：工具栏现在是 `SkillMentionMenu` 的 @ 提及技能入口，没有死按钮）；`files.cjs` 预置技能已改名「Xiake Workflow」；开发态下宿主日志写在 `node_modules/electron/dist/xiake-debug.log`（与主日志不在一处）
 - **已收口（v1.7.2）**：无用依赖（`react-virtuoso` / `react-router-dom` / `@types/better-sqlite3` / `@types/dompurify`）已删；旧链路脚本 `build-opencode.cjs` 与一次性补丁脚本 `patch-builtin-shim.cjs` 已删；`build-sdk-bundle.cjs` 的死垫片插件与过时注释已清；孤儿设置键 `mcpServers` 已由 migration 3 → 4 清理
 
 ### 11.6 发布与退出行为约定（2026-11-26 定稿）
@@ -1457,16 +1457,16 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 - 窗口关闭弹三选一（退出应用 / 最小化到托盘 / 取消）；新增设置「后台运行」（`keep-running-in-background`），开启后关闭按钮直接缩托盘不弹框。
 - 托盘常驻，右键「显示窗口 / 退出应用」；托盘图标经 `extraResources` 从 `build/icon.ico` 单源供给（不再在仓库里放二进制副本）。
-- `cleanupAll()` 改异步单例，等 `stopHost()` 真停下再关库；`before-quit` 对自动更新（`isUpdating`）豁免；`window-all-closed` 置 `isQuitting`，修掉 `cleanupAll()` 双跑。
+- `cleanupAll()` 改异步单例，等宿主真停下再关库；`before-quit` 统一 `preventDefault` + 清理 + `app.quit()`（自动更新不再豁免）；`window-all-closed` 除 macOS 外一律退出。**该条已被同日「退出卡死修复」重写**（`shutdown()` + 3 秒超时兜底），以新章节为准。
 - 端到端验证：主进程语法检查通过、托盘创建与三选一弹框走通（dev 态真机运行实证，全程 0 ERROR）。
 
 **事件层扩容（Phase 0）**
 
-- 主进程 `opencodeEvents.cjs` 加白名单信号，共 39 类：插件 / 后台任务 / 产物 / 表单 / worktree / 终端 / 消息排队 / 回滚 / 用量 / MCP / 安装 / 版本控制 / 文件 / 配置面 / 工具持久标记 / 协作空间。载荷原样带出，不编造字段；`experimental.*` 去掉前缀做归一化（`experimental.job.updated` → `job.updated`、`experimental.mcp.event` → `mcp.event`、`experimental.space.*` → `space.*`）。
+- 主进程 `opencodeEvents.cjs` 加白名单信号，共 38 类：插件 / 后台任务 / 产物 / 表单 / worktree / 终端 / 消息排队 / 回滚 / 用量 / MCP / 安装 / 版本控制 / 文件 / 配置面 / 工具持久标记 / 协作空间。载荷原样带出，不编造字段；`experimental.*` 去掉前缀做归一化（`experimental.job.updated` → `job.updated`、`experimental.mcp.event` → `mcp.event`、`experimental.space.*` → `space.*`）。
 - 内核自己的 `session.status` 事件单独归一化成界面认识的 `{ sessionID, status }` 形状。
-- 渲染层 `SSEEventPayload` 新增 `KernelSignalPayload`（宽松载荷），`SSE_HANDLER_MAP` 注册 39 个信号入口（当前统一安全忽略，等 Phase 1 各视图上线再按事件类型分流）。
+- 渲染层 `SSEEventPayload` 新增 `KernelSignalPayload`（宽松载荷），`SSE_HANDLER_MAP` 注册 38 个信号入口（当前统一安全忽略，等 Phase 1 各视图上线再按事件类型分流）。
 - **内容类事件仍然不转发** —— 那条路是渲染层轮询 `message.list`，两条路同时走会重复出文出卡；单测里加了防回归断言。
-- 单测从 195 条增到 199 条（含白名单归一化、内容类不转发、未知事件丢弃）。
+- 单测从 195 条增到 201 条通过 + 2 条 skipped（含白名单归一化、内容类不转发、未知事件丢弃）。
 
 **Phase 1：定时任务 + 插件（两线并行，已落地）**
 
@@ -1490,7 +1490,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 3. **插件禁用后启用不回来**：`changed` 判定用了数组长度比较，而 `['-id'] → [id]` 长度相同被误判成「无变化」不写盘 → 改成内容比较。
 4. **插件被禁用后从列表里彻底消失**：内核不加载被禁用的插件，`plugin.list` 里没有它，界面就没那一行，用户再也点不回来 → store 用配置里的 `-id` 补一条占位行（已禁用 + 开关）。
 5. **启用时不该补正向条目**：插件可能来自目录自动发现（本来就不在数组里），补一条正向条目会让内核去装同名 npm 包 → 启用只去掉 `-id` 标记。
-6. **v1 配置的 `plugin` 键**：用户配置里插件登记在 v1 的 `plugin` 数组（v2 是 `plugins`），两者是并集关系 → 移除时同时清 v1 键；并按「包名」匹配（v1 里是 `@openviking/opencode-plugin`，内核给的是 id `openviking`）。
+6. **v1 配置的 `plugin` 键**：老配置里插件登记在 v1 的 `plugin` 数组（v2 是 `plugins`）。**内核 schema（`@opencode/schema` 的 config）只有 `plugins` 根键、根本不读 `plugin`** —— 所以两者不是并集，移除时顺手清 v1 键只是清理历史残留（清理逻辑保留，但别当成内核会加载它）；匹配按「包名」（v1 里是 `@openviking/opencode-plugin`，内核给的是 id `openviking`）。
 7. **shell 动作也要会话**：`A shell action needs a session` —— 动作是 shell / code 时同样要带 `sessionID`，不只是 prompt。
 8. **shell 动作还要过权限**：`Permission denied: shell` —— 定时任务里的 shell 动作首次运行会走权限弹窗，界面该提前说明。
 9. **code 动作的 code 是函数体**：写 `export default ...` 会被内核拒（`Exports aren't available. Return the result instead.`），要直接 `return` 结果。
@@ -1508,7 +1508,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - **桌面通知**：任务从 running 变 completed / error 时弹系统通知（托盘后台的价值兑现点）。Windows 下补了 `app.setAppUserModelId`，否则通知中心显示成 "electron"、点击不聚焦窗口。
 - **图片生成**：聊天工具条 → 对话框（模型下拉按 Provider 分组 + 提示词）→ 结果转成附件**插入输入框**（不自动发送）。
 - **权限规则页**（设置 → 权限）：v2 的 `permissions` 策略数组（action / resource / effect=allow|deny|ask）增删改，保存后重启内核生效；旁边只读展示内核的「已保存授权」。
-- **用量与额度页**（设置 → 用量）：`session.stats`（token / 成本 / 工具调用 / 按模型分布）+ `usage.limits`（Go 额度三个计量 + 预算）。额度百分比两种口径（0–1 比例 / 0–100 百分数）都能正确显示。
+- **用量与额度页**（设置 → 用量）：`session.stats`（token / 成本 / 工具调用 / 按模型分布）+ `usage.limits`（Go 额度三个计量 + 预算）。额度百分比两种口径（0–1 比例 / 0–100 百分数）都能正确显示。**只有全局口径**：内核 `ExperimentalSessionStatsInput` 只接受 `from / to / project / timezone / tools`，**没有 `sessionID`**，原「按会话统计」入口传的是无效参数，已移除（2026-12-06）。
 
 **验收中发现并修掉的问题**
 
@@ -1632,3 +1632,40 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 - 开发态任务栏按钮仍显示 Electron 默认原子标（exe 自带图标），属预期；要连这个一起改，得给 dev 态也注册 AUMID / 快捷方式。
 - `build.executableName` 已改为 `xiake`，新装出来的 exe 名是 `xiake.exe`（开始菜单与产品名仍显示「暇客」）。
+
+## 退出卡死与本轮缺陷修复（2026-12-06，未发布）
+
+**背景**：对 `c63a2b5..HEAD`（4 个提交、123 文件、+13997/−3112）做整轮审查后，用户实测反馈「点退出有弹窗但不生效，需要再关闭一次」。
+
+**退出卡死的三个根因（叠加，缺一不可）**
+
+1. **事件泵自愈重建了正在被停止的宿主**：`opencodeHost.cjs` 的事件泵在事件流结束时无条件按 `if (host === oc || ended)` 重建宿主；而主动停止（重启宿主 / 退出）同样会让流结束 → 退出流程里又多起一个内核，进程退不掉、内核库被重复打开。
+2. **`eventUnsub` 声明后从未赋值**：事件订阅走的是 `for await (const ev of oc.events.subscribe())`，`stopHost()` 手里没有断流句柄，只能靠 dispose 被动等流结束。
+3. **`app.quit()` 被 `await cleanupAll()` 挡住，且 `isQuitting` 置位后 `window-all-closed` 什么都不做**：最坏会留下「窗口没了、托盘已销毁、进程还在」的僵尸态。
+
+**改法**
+
+- `opencodeHost.cjs`：新增 `stoppedHosts`（WeakSet）标记主动停止的实例，事件泵遇到直接 return、不再自愈；新增 `finalShutdown` 终局标志，`ensureHost()` 在终局关闭时返回 `{ ok: false, error: 'host is shutting down' }`，创建落地时直接 dispose；`stopHost()` 先登记再 dispose；新增并导出 `shutdown()`（置终局标志 + 停宿主 + 等在途创建完成）。
+- `main.cjs`：`cleanupAll()` 改调 `opencodeHost.shutdown()`，并加 **3 秒超时兜底**（`HOST_STOP_TIMEOUT_MS`，`finally` 清 timer）；close 处理器改 `await quitApp()`；`window-all-closed` 除「macOS 且非退出流程」外一律 `isQuitting = true` + 清理后 `app.quit()`；`before-quit` 统一 `preventDefault` + 清理 + `app.quit()`，**自动更新不再豁免**（代价：更新最多延迟 3 秒，换来内核库不留 WAL）。
+- `isKeepRunningInBackground()` 读设置加 `trim()`，避免空白字符串让「后台运行」判定失灵。
+
+**同批修掉的其余缺陷**
+
+| 位置 | 问题 | 改法 |
+| --- | --- | --- |
+| `engine:session:list` | 只有第一页带 `limit: 200`，翻页页退化成内核默认 50 条；宿主未起 / 查询出错时 `return []`，界面把真实会话整片清空 | 每页都显式带 `limit` 与过滤条件（游标带 filters 与 order，但**不带 limit**）；出错改为抛错，渲染层保留上一次结果 |
+| `engine:session:stats` | 传了内核不认的 `sessionID` | 去掉该入参 |
+| `chatStore.loadProjects` | 内核不可用时回填空 id 列表，带 `projectID` 的会话整片失配 | 用上一次条目的 `id` 回填 |
+| `pluginsStore.update` | 传 `plugin.id`，内核 `plugin.update` 按包 target 校验库存 → 报 `Plugin packages are not in the current server inventory` | 改传 `plugin.source.target` |
+| `usageStore` / `UsageTab` / `ipc.ts` / `preload.cjs` | 「按会话统计」入口传了内核没有的 `sessionID` | 移除该入口与参数，只留全局口径 |
+| `ChatView` / `MessageList` | `PermissionDialog` 挂在 `MessageList` 内，空态（无消息）时权限弹窗根本出不来 | 移到消息区容器 |
+| `ProjectPicker` | Enter 选中「当前」项目等于没换；高亮下标会越界 | Enter 跳过当前项目；改用渲染期派生 `activeIndex` 夹住越界 |
+| `ImageGenDialog` | 重开时残留上一次的错误提示 | open effect 里 `setError(null)` |
+
+**验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、128 warnings）/ `npm run test`（14 文件，201 passed / 2 skipped）。**退出链路已真机复测**（2026-12-06，dev 态）：对主窗口发 WM_CLOSE → 确认框 → 点「退出应用」→ 全部 electron 进程 **2.76 秒**内退干净、无僵尸；日志确认「事件流因主动停止而结束，不重建宿主」。
+
+**已知问题（未修，根因在内核侧）**：内核 `dispose`（= `host.close`，要释放 router / Location / fiber / 插件 / MCP 连接）**稳定不返回** —— 两次真机退出都在上限处超时（日志 `宿主 dispose 未在 2000ms 内返回`）。应用侧已用 `disposeHost()` 的 `HOST_DISPOSE_TIMEOUT_MS = 2000` 兜住：退出不再卡死，**重启宿主（MCP 保存 / 插件启用 / 模型切换）也不会让 IPC 永久挂住**；代价是极端情况下旧宿主未完全释放，重启时可能与新宿主短暂共存。待上游修。
+
+**核实后未改动**：插件禁用逻辑（`PluginSupervisor.resolve` 的 remove 按 `plugin.id` 匹配）本来就对；翻页游标携带 filters 与 order，归档 / 子代理会话不会漏进主列表（审查子任务此处的告警是误报）。
+
+**涉及文件**：`electron/main.cjs`、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`、`src/lib/ipc.ts`、`src/stores/{chatStore,pluginsStore,usageStore}.ts`、`src/components/ui/ProjectPicker.tsx`、`src/components/ChatView/ImageGenDialog.tsx`、`src/views/ChatView/{index.tsx,MessageList.tsx}`、`src/views/SettingsView/{PluginsTab,UsageTab}.tsx`、`src/components/Sidebar/index.tsx`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`、`FEATURE-GAP-PLAN.md`。

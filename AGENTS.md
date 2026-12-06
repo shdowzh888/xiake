@@ -56,7 +56,7 @@ npm run electron:build:win
   └─ services/                database / files / secret / mcpConfig / opencodeConfig / opencodeEvents
 ```
 
-### 界面结构（v1.7.3 起）
+### 界面结构（v1.7.2 之后，未发布）
 
 ```
 AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
@@ -73,7 +73,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 - 会话行统一单行 32px（标题省略 + 时间靠右），列表独立滚动；`ConversationList` 里的项目子行复用同一个 `SessionItem`，右键菜单 / 悬停删除对项目和置顶区一致。
 - 项目 / 新建 / 移动三处选择统一走 `src/components/ui/ProjectPicker.tsx`（可搜索、↑↓ 选择、Enter 确认、Esc 关闭），项目多了不再平铺成菜单。
 
-### 项目 = 工作目录（v1.7.3 起）
+### 项目 = 工作目录（v1.7.2 之后，未发布）
 
 - 项目不是本地假分组：数据来自内核 `project` 表，每个会话带 `projectID` 与 `location.directory`。
 - 新建会话带 `location.directory`（`engine:session:create` 的 `directory`），从出生就绑定项目目录。
@@ -99,7 +99,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 - 渲染端调原生能力统一走 `getAPI()`（`src/lib/ipc.ts`），**别直接用 `window.electronAPI`**。
 - 新增 IPC：在 `electron/preload.cjs` 暴露 + `electron/main.cjs` 的 `setupIPC()` 注册 + `src/lib/ipc.ts` 的 `ElectronAPI` 接口补类型，三处缺一不可。
-- 项目相关 IPC（v1.7.3）：`engine:session:move`、`engine:project:list`、`engine:project:update`（在 `opencodeHost.cjs` 注册），以及 `native:pathExists`（`main.cjs`，判断项目目录是否还在）。
+- 项目相关 IPC（未发布）：`engine:session:move`、`engine:project:list`、`engine:project:update`（在 `opencodeHost.cjs` 注册），以及 `native:pathExists`（`main.cjs`，判断项目目录是否还在）。
 - 主进程是 **CommonJS**（`.cjs`），渲染端是 **ESM + TS**。eslint 故意忽略 `*.cjs`（见 `eslint.config.js`），主进程不跑 TS lint。
 
 ## 编码约定
@@ -120,9 +120,9 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 2. **API Key 存储迁移** — 老版本明文存 `settings.apiKeys`，现在走 `safeStorage` 加密（`electron/services/secret.cjs`），落在另一个键上。**渲染端别再读 `settings:get('apiKeys')`**，会拿到空。`secret.migrateLegacyIfNeeded()` 在 app ready 后调用，别删。
 
-3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹**三选一**确认框（退出应用 / 最小化到托盘 / 取消）、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；托盘随退一并销毁；终端与旧 fork 内核 serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。`cleanupAll()` 是**异步单例**：`stopHost()` 是 async，必须等宿主停下再关库。
+3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹**三选一**确认框（退出应用 / 最小化到托盘 / 取消）、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；托盘随退一并销毁；终端与旧 fork 内核 serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。`cleanupAll()` 是**异步单例**：必须等宿主停下再关库 —— 现在走 `opencodeHost.shutdown()`（停宿主 + 封死后续重建）并带 **3 秒超时兜底**，超时也照常退出，绝不让内核 dispose 挡住退出。**内核 `dispose`（= `host.close`）实测稳定不返回**（2026-12-06 两次真机退出都超时，卡在释放 fiber / 插件 / MCP 连接），所以 `stopHost()` 与退出收尾统一走 `disposeHost()`，带 `HOST_DISPOSE_TIMEOUT_MS = 2000` 上限：退出不卡死，重启宿主（MCP 保存 / 插件启用 / 模型切换）也不会让 IPC 永久挂住。代价是极端情况下旧宿主未完全释放、重启时可能与新宿主短暂共存 —— 根因在内核侧，别把上限去掉。`window-all-closed` 除「macOS 且不在退出流程」外**一律真退出**，否则会留下「窗口没了、托盘已销毁、进程还在」的僵尸态。
 
-4. **退出行为**是产品决策，别改成静默退出：窗口关闭弹三选一（退出 / 最小化到托盘 / 取消），程序化退出（Cmd+Q、自动更新）静默。设置「后台运行」（`keep-running-in-background`）为 `true` 时关闭按钮直接缩到托盘不弹框；托盘**常驻**，隐藏后靠托盘右键「退出应用」收尾。
+4. **退出行为**是产品决策，别改成静默退出：窗口关闭弹三选一（退出 / 最小化到托盘 / 取消），程序化退出（Cmd+Q、自动更新）静默但**同样先等 `cleanupAll()` 完成再退**（`before-quit` 统一 `preventDefault` + 清理 + `app.quit()`；自动更新装包时安装器会等我们退出，清理最多拖 3 秒）。设置「后台运行」（`keep-running-in-background`）为 `true` 时关闭按钮直接缩到托盘不弹框；托盘**常驻**，隐藏后靠托盘右键「退出应用」收尾。
 
 5. **旧版内置 CLI 已彻底退出** — v1.7 起单内核 opencode-v2。旧 CLI 安装器 / serve 启停模块 / HTTP-SSE 客户端 / `TerminalView` 以及旧内核与 `terminal:*` IPC 已全部删除，启动不再检测/下载任何 CLI。别恢复自动安装，也别把 CLI 二进制 commit 进仓库。旧链路脚本 `scripts/build-opencode.cjs` 与 `npm run opencode:build` 已删除（它会清空 `opencode-dist/`、连带删掉宿主需要的 `sdk.mjs`）；内核 bundle 只由 `scripts/build-sdk-bundle.cjs` 生成。
 
@@ -140,7 +140,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 12. **接入 v2 SDK 方法先看它的 Input / Output 类型** — 部分方法没有返回值（`session.update`、`permission.reply`、`session.remove` 等），对 `undefined` 取 `.data` 会直接抛错（重命名曾因此必败，现在是写完回读）；`permission.reply` 的答复字段叫 `decision` 而不是 `reply`。类型在 `@opencode/client/dist/promise/generated/types.d.ts`，内核事件与权限请求的字段定义在 `@opencode/schema/dist/*.d.ts`。
 
-13. **v2 会话目录在 `location.directory`** — `SessionInfo` 没有顶层 `directory`。`mapSession` 必须读 `s.location?.directory ?? s.directory`，否则所有会话目录为空：项目分组全错、项目也建不出来（v1.7.3 修过一次）。
+13. **v2 会话目录在 `location.directory`** — `SessionInfo` 没有顶层 `directory`。`mapSession` 必须读 `s.location?.directory ?? s.directory`，否则所有会话目录为空：项目分组全错、项目也建不出来（未发布分支修过一次）。
 
 14. **会话列表不要按 `mySessionIds` 过滤** — 这份 id 名单存在 settings 里，多实例并发会互相覆盖，覆盖后真实会话会在界面上「凭空消失」（用户遇到过）。内核库是应用私有的（`~/.xiake/opencode/opencode.db`），直接展示内核真实列表，只排除子代理会话（有 `parentID`）。
 
@@ -148,10 +148,12 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 16. **项目多时不要平铺菜单** — 项目数量无上限且可能同名。选择项目统一用 `ProjectPicker`（搜索 + 键盘），标签用 `projectUniqueLabel`（同名补父目录）；右键菜单只保留一条「移到项目…」。
 
-17. **内核离线/重启时不要清空列表** — `loadSessions` 在 `getEngine().isConnected` 为 false 时直接返回；`loadProjects` 在内核失败且本地无清单时保留上一次结果。否则切视图或宿主自愈的那几秒，侧栏会变成「暂无对话」、项目全没。
+17. **内核离线/重启时不要清空列表** — `loadSessions` 在 `getEngine().isConnected` 为 false 时直接返回；`loadProjects` 在内核失败且本地无清单时保留上一次结果。否则切视图或宿主自愈的那几秒，侧栏会变成「暂无对话」、项目全没。配套两条：① `engine:session:list` 在宿主没起来或查询出错时**必须抛错**，不能 `return []` —— 渲染层把空数组当成「真的没有会话」，会把侧栏清空；② 内核不可用时重建项目条目要**沿用上一次的 `id`**，用空 id 会让所有带 `projectID` 的会话失配、整片掉进「对话」区。
 
-18. **`session.list` 默认只返回最新 50 条** — 主进程必须按 `cursor.next` 翻页（`engine:session:list` 现在 `limit: 200` + 翻页，最多 1 万条），并传 `parentID: 'null'` 只取根会话。否则新会话会把旧会话挤出列表：项目里的会话数忽多忽少，某个项目的会话全被挤出时项目会直接从侧栏消失（v1.7.3 修过）。项目行数字 = 该项目目录下的根会话数（不含归档、不含子代理会话；置顶会话同时计入项目与置顶区）。
+18. **`session.list` 默认只返回最新 50 条** — 主进程必须按 `cursor.next` 翻页（`engine:session:list` **每页都要显式带** `limit: 200` + `parentID: 'null'`，最多 50 页 ≈ 1 万条）。**游标只携带上一页的过滤条件与顺序，不带 `limit`** —— 翻页漏传 limit 会让第 2 页起退回默认 50 条，上限悄悄掉到约 2500 条。否则新会话会把旧会话挤出列表：项目里的会话数忽多忽少，某个项目的会话全被挤出时项目会直接从侧栏消失（未发布分支修过）。项目行数字 = 该项目目录下的根会话数（不含归档、不含子代理会话；置顶会话同时计入项目与置顶区）。
 19. **打包后窗口 / 托盘图标路径** — `build/` 不进 asar（`package.json` 的 `build.files` 只有 `dist/ electron/ opencode-dist/`），所以 `path.join(__dirname, '../build/icon.png')` 在打包后指向 `app.asar/build/icon.png` 这个不存在的文件 → 窗口没图标（实测 `WM_GETICON = 0`）、任务栏退化成空白、托盘也是空图标。图标统一走 `resolveAppIconPath()`：打包态读 `process.resourcesPath/icon.ico`（靠 `extraResources` 拷出来），开发态读仓库 `build/`（多尺寸 .ico 优先）。别再在代码里直接拼 `__dirname/../build/...`。
+
+20. **宿主自愈不能重建「主动停止」的实例** — 事件泵在事件流结束时一律自愈重建，但重启宿主 / 退出应用时流同样会结束：重建出来的第二个内核会让退出流程卡住（`app.quit()` 被 `cleanupAll()` 挡着）、内核库被重复打开，表现为「点退出没反应，要再关一次」。现在 `stopHost()` 先把实例登记进 `stoppedHosts`（WeakSet）再 dispose，事件泵看到就 return；退出走 `opencodeHost.shutdown()`（置 `finalShutdown`，把 `ensureHost` 与自愈一起封死）。改事件泵或宿主生命周期时别把这两道去掉。`eventUnsub` 目前无人赋值（事件订阅走 `for await`），别指望它能主动断流。**已真机验证**（2026-12-06）：点关闭 → 确认框 → 「退出应用」→ 全部 electron 进程 2.76 秒退干净、无僵尸，日志确认「事件流因主动停止而结束，不重建宿主」。
 
 ## 发布（详见记忆 `release-workflow`）
 

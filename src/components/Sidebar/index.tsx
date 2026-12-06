@@ -19,7 +19,8 @@ import { openNewChatPicker } from '@/lib/guides'
 import type { ViewId } from '@/lib/types'
 
 const MAIN_NAV: { id: ViewId; icon: typeof MessageSquare; label: string }[] = [
-  // terminal 视图依赖 fork 内核 PTY，opencode-v2 单内核下不可用，暂从导航移除
+  // 终端视图未上线，暂从导航移除：内核已有 pty / persistentPty，但打包脚本把 @lydell/node-pty
+  // stub 掉了，进程内宿主调 pty.* 必然失败 —— 前置任务见 FEATURE-GAP-PLAN.md 附录 E
   { id: 'memory', icon: Brain, label: '记忆' },
   { id: 'skills', icon: Sparkles, label: '技能' },
   { id: 'mcp', icon: Plug, label: 'MCP' },

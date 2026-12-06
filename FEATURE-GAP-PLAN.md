@@ -342,7 +342,7 @@
 | 后台任务抽屉 + 桌面通知 | 已落地 |
 | 图片生成入口（结果进输入框附件，不自动发送） | 已落地 |
 | 权限规则页（v2 permissions 策略 + 已保存授权只读） | 已落地 |
-| 用量与额度页（session.stats + usage.limits） | 已落地 |
+| 用量与额度页（session.stats + usage.limits） | 已落地（**仅全局口径**：内核 stats 没有 `sessionID` 入参，「按会话统计」入口已移除） |
 | 语音输入 | **未做**：内核 `voice.session` 返回的是 transport，还要自己做麦克风采集 + STT |
 | 内置浏览器 | **未做**：内核只有 tunnel 开关，浏览器视图与导航工具要自建（WebContentsView） |
 
@@ -425,7 +425,7 @@ experimental(session / generate / voice / integration / mcp / file / skill /
 ## 附录 B — 事件面
 
 - **已转发（11 类）**：`server.connected`、`session.renamed`、`session.deleted`、`session.execution.started`、`session.execution.succeeded`、`session.execution.interrupted`、`session.idle`、`session.execution.failed`、`session.error`、`permission.asked`、`permission.replied`。
-- **Phase 0 已实现的白名单（39 类）**：插件（`plugin.updated`）、后台任务（`experimental.job.updated` → `job.updated`）、产物（`artifact.updated`）、表单（`form.created/replied/cancelled`）、worktree（`worktree.updated/resolved`）、终端（`pty.created/updated/exited/deleted`、`persistent-pty.added/updated/removed`）、消息排队（`session.inbox.enqueued/delivered/cancelled/delivery.changed`）、回滚（`session.revert.staged/cleared/committed`）、用量（`session.usage.updated`）、MCP（`mcp.status.changed`、`mcp.resources.changed`、`experimental.mcp.event` → `mcp.event`）、安装（`installation.update-available/updated`）、版本控制（`vcs.branch.updated`）、文件（`filesystem.changed`）、配置面（`skill.updated`、`agent.updated`、`command.updated`、`config.updated`）、工具持久标记（`session.tool.durable`）、协作空间（`experimental.space.*` → `space.*`）。内核自己的 `session.status` 单独归一化成 `{ sessionID, status }`。渲染层 39 个信号入口当前统一安全忽略，等 Phase 1 视图上线再分流。
+- **Phase 0 已实现的白名单（38 类）**：插件（`plugin.updated`）、后台任务（`experimental.job.updated` → `job.updated`）、产物（`artifact.updated`）、表单（`form.created/replied/cancelled`）、worktree（`worktree.updated/resolved`）、终端（`pty.created/updated/exited/deleted`、`persistent-pty.added/updated/removed`）、消息排队（`session.inbox.enqueued/delivered/cancelled/delivery.changed`）、回滚（`session.revert.staged/cleared/committed`）、用量（`session.usage.updated`）、MCP（`mcp.status.changed`、`mcp.resources.changed`、`experimental.mcp.event` → `mcp.event`）、安装（`installation.update-available/updated`）、版本控制（`vcs.branch.updated`）、文件（`filesystem.changed`）、配置面（`skill.updated`、`agent.updated`、`command.updated`、`config.updated`）、工具持久标记（`session.tool.durable`）、协作空间（`experimental.space.*` → `space.*`）。内核自己的 `session.status` 单独归一化成 `{ sessionID, status }`。渲染层 38 个信号入口当前统一安全忽略，等 Phase 1 视图上线再分流。
 - **2.4.5 新增事件**：`experimental.space.updated/deleted/resync`、`session.tool.durable`、`session.instructions.updated`。
 - **注意**：客户端事件联合里**仍然没有 `automation.*`**，自动化状态只能轮询。
 
@@ -435,10 +435,10 @@ experimental(session / generate / voice / integration / mcp / file / skill /
 - OpenCode：[Plugins](https://opencode.ai/docs/plugins/)、[Building plugins](https://opencode.ai/docs/build/plugins)、[GUI plugins](https://opencode.ai/docs/build/plugins/gui/)、[changelog v2.4.0](https://opencode.ai/changelog/v2.4.0)、[v2.4.3](https://opencode.ai/changelog/v2.4.3)、[Desktop](https://opencode.ai/desktop)
 - 冲突项：[codeagentswarm（2026-10-31）](https://www.codeagentswarm.com/en/guides/schedule-opencode)称 opencode 无内置调度器 —— 与官方 changelog 及本机 SDK 类型冲突，以官方为准。
 
-## 附录 D — 顺手发现的文档债务（未改动，仅记录）
+## 附录 D — 顺手发现的文档债务（两条均已处理，仅留记录）
 
-- `PROJECT.md` 11.5 写着"会话不跨重启保留（内存库）"，但 `electron/services/opencodeHost.cjs:230` 已经是 `OpenCode.create({ database: { path: dbPath } })`，库落在 `~/.xiake/opencode/opencode.db`。该条已过时，建议在下次改 PROJECT.md 时修正。
-- `src/components/Sidebar/index.tsx` 注释仍写着"terminal 视图依赖 fork 内核 PTY，opencode-v2 单内核下不可用"——v2 内核已有 `pty` / `persistentPty`，该结论需要随终端决策（已定为"完整交互终端"）更新。
+- ~~`PROJECT.md` 11.5 写着"会话不跨重启保留（内存库）"~~ —— **已处理**：`PROJECT.md` 11.5 该条已改写为「会话持久化已修、兜底未做」，明确库落 `~/.xiake/opencode/opencode.db`，仍缺的只有「打开失败回退内存库」的兜底。
+- ~~`src/components/Sidebar/index.tsx` 注释仍写着"terminal 视图依赖 fork 内核 PTY"~~ —— **已处理**（2026-12-06）：注释改为「终端视图未上线：内核有 `pty` / `persistentPty`，但打包脚本 stub 掉了 `@lydell/node-pty`，见附录 E」。
 
 ## 附录 E — 完整交互终端的硬前提：node-pty
 
