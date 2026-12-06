@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
-  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.7.2-green.svg" /></a>
+  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.8.0-green.svg" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" />
 </p>
 
@@ -39,7 +39,7 @@
 
 ## 版本历史
 
-### V1.7.3（开发中）— 项目 = 工作目录 + 侧栏重构 + 功能入口补齐
+### V1.8.0 — 项目 = 工作目录 + 侧栏重构 + 免费模型兜底 + 外观设置
 
 - **项目改为真绑定**：项目 = 本机工作目录，数据来自内核 `project` 表；新建对话直接落在项目目录，「移到项目」调 `session.move` 真正切换 cwd
 - **侧栏收敛为两栏**：52px 图标轨 + 268px 对话栏（项目 / 置顶 / 对话），去掉重复的「聊天 / 项目」入口
@@ -57,6 +57,11 @@
 - **会话列表更稳**：列表查询出错不再返回空数组（会把侧栏清成「暂无对话」）；翻页每页都显式带 `limit: 200`（内核默认只给 50 条）；内核不可用时项目条目沿用原 id
 - **打包后图标修复**：正式安装版启动后任务栏是空的（打包时 `build/` 不进 asar，图标路径落空）；现在窗口与托盘统一从 `resources/icon.ico` 取图标，开发态任务栏显示 Electron 默认图标属预期
 - **截图更新**：README 四张界面截图按新布局重拍
+
+- **整轮活动行**：一整轮的工具 / 思考 / 中间文本折成一行（可展开看时间线，失败数在折叠态也标红），纯文本回答不折叠；轮询改为首拍立即 + 300/600/1000/1500ms 退避 + 内容指纹去重（内容没变不重绘）
+- **免费模型挑选与失效兜底**：缺省免费模型按「支持工具调用与推理 → DeepSeek V4.1 Flash → MiMo V2.6 Flash → 其它」挑；下架 / 上游不可用 / 额度用完时自动换下一个并弹提示，失败记录落盘（模型 24 小时、额度 1 小时），设置 → Provider 可查看与清除
+- **外观设置**：设置 → 外观新增界面缩放（90%–125%，走 `webContents.setZoomFactor`）、图标轨 / 对话栏开关、对话栏宽度三档、活动行 / 工具调用 / 思考过程显示开关；界面字号改为启动时统一应用（此前重启就丢）
+- **模型目录并发守卫**：启动时兜底目录的旧请求不再覆盖内核目录（此前模型已自动选好，界面却显示「选择模型」）；官方目录 IPC 并发去重（启动只拉一次）
 
 ### V1.7.2 — 内核事件链路修复 + 多轮对话收尾 + 安装包瘦身
 
@@ -142,14 +147,14 @@
 > **码云**（国内快）：单文件 ≤100MB 的制品；**GitHub**（全量）：含 DMG / AppImage / deb 等大文件。
 > **码云只保留最新版** —— 码云附件总配额仅 1GB，发新版时旧 release 会被自动清理腾空间；**历史版本请用 GitHub Releases**（永久保留）。
 
-| 平台 | 制品（v1.7.2） |
+| 平台 | 制品（v1.8.0） |
 |------|------|
-| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.7.2-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-Setup-1.7.2-win-x64.exe) (~104MB) |
-| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-linux-x64.tar.xz) (~87MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-linux-amd64.deb) (~100MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-linux-x86_64.AppImage) (~124MB) |
-| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-arm64.tar.xz) (~79MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-arm64.dmg) (~118MB) |
-| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.7.2/Xiake-1.7.2-mac-x64.dmg) (~122MB) |
+| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.8.0-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-Setup-1.8.0-win-x64.exe) (~104MB) |
+| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x64.tar.xz) (~87MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-amd64.deb) (~100MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x86_64.AppImage) (~124MB) |
+| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.tar.xz) (~79MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.dmg) (~118MB) |
+| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-x64.dmg) (~122MB) |
 
-> ⚠️ **v1.7.2 暂无码云安装包**：发版 CI 向码云上传大文件持续超时，[码云 release](https://gitee.com/shdowzh/xiake/releases) 目前只有源码归档，请从 GitHub 下载。另外 Windows 安装包（约 104MB）本身超过码云单文件 100MB 上限，即使补传也只会在 GitHub 提供。
+> ⚠️ **码云只提供 ≤100MB 的制品**：Windows 安装包（约 104MB）以及 DMG / AppImage 超过码云单文件上限，只在 GitHub 提供；[码云 release](https://gitee.com/shdowzh/xiake/releases) 的实际资产以发版 CI 结果为准。
 
 > **历史版本**：码云只保留最新版，旧版本请到 [GitHub Releases](https://github.com/shdowzh888/xiake/releases) 下载（永久保留）。<br>
 > **macOS 用户**：首次打开提示"无法验证开发者"→ 系统设置 → 隐私与安全性 → 仍要打开。

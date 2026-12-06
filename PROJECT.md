@@ -1442,7 +1442,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 ---
 
-## 未发布 — 功能入口补齐 Phase 0（2026-12-06）
+## 功能入口补齐 Phase 0（2026-12-06，v1.8.0）
 
 **背景**：项目盘点发现内核（opencode v2）能力远大于应用暴露面——SDK 客户端 30+ 个 API 分组，宿主只用了 13 个左右，用户点名的「定时任务」「插件」在内核里都是一等公民，缺的纯粹是入口。方案见 `FEATURE-GAP-PLAN.md`（4 项决策已定稿：托盘后台 / 升 SDK / 完整交互终端 / Phase 1 两线并行）。
 
@@ -1526,7 +1526,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - 完整交互终端：内核 PTY 依赖 `@lydell/node-pty`，而打包脚本把它 stub 掉了 → 需按方案附录 E 改为真实依赖（`OPENCODE_NODE_PTY_PATH` 指向），并解决原生模块打包与体积问题。
 - worktree / 回滚 / 消息排队 / 提问表单 / Artifacts 预览。
 
-## 项目 = 工作目录 + 侧栏重构（2026-12-06，未发布）
+## 项目 = 工作目录 + 侧栏重构（2026-12-06，v1.8.0）
 
 **背景**：侧栏是「220px 导航 + 220px 会话列表」的双栏结构，「聊天 / 项目」在两个栏里各有一套入口；项目本身是本地 settings 里的一条假分组（名字 + 会话 id 列表），删项目只是删记录，会话归属靠人工维护 —— 用户的评价是「假归档」。
 
@@ -1598,7 +1598,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - 删除：`src/lib/sessionFolders.ts`、`src/components/Sidebar/SidebarGroups.tsx`、`src/components/ui/NewFolderInput.tsx`
 - 样式：`tailwind.config.js`（`conv-list` 268px，移除 `sidebar-expanded`）
 
-## 打包后窗口 / 托盘图标修复（2026-12-06，未发布）
+## 打包后窗口 / 托盘图标修复（2026-12-06，v1.8.0）
 
 **背景**：用户报「启动没有图标」。查下来是两个不同现象叠在一起：
 
@@ -1633,7 +1633,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - 开发态任务栏按钮仍显示 Electron 默认原子标（exe 自带图标），属预期；要连这个一起改，得给 dev 态也注册 AUMID / 快捷方式。
 - `build.executableName` 已改为 `xiake`，新装出来的 exe 名是 `xiake.exe`（开始菜单与产品名仍显示「暇客」）。
 
-## 退出卡死与本轮缺陷修复（2026-12-06，未发布）
+## 退出卡死与本轮缺陷修复（2026-12-06，v1.8.0）
 
 **背景**：对 `c63a2b5..HEAD`（4 个提交、123 文件、+13997/−3112）做整轮审查后，用户实测反馈「点退出有弹窗但不生效，需要再关闭一次」。
 
@@ -1670,7 +1670,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **涉及文件**：`electron/main.cjs`、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`、`src/lib/ipc.ts`、`src/stores/{chatStore,pluginsStore,usageStore}.ts`、`src/components/ui/ProjectPicker.tsx`、`src/components/ChatView/ImageGenDialog.tsx`、`src/views/ChatView/{index.tsx,MessageList.tsx}`、`src/views/SettingsView/{PluginsTab,UsageTab}.tsx`、`src/components/Sidebar/index.tsx`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`、`FEATURE-GAP-PLAN.md`。
 
-## 轮询提速与整轮活动行（2026-12-06，未发布）
+## 轮询提速与整轮活动行（2026-12-06，v1.8.0）
 
 **背景**：长会话里助手一轮会堆出几十条工具 / 思考 / 中间文本，原先按 `step-start` / `step-finish` 分组成多个可折叠块，噪音大；同时轮询固定 1.5s 一拍、每拍全量回放整段历史并重复派发 —— 发送后要等 1.5s 才有第一个字，且每拍都重建 store、打掉 `MessageBubble` 的 memo、重解析 markdown。
 
@@ -1695,7 +1695,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **涉及文件**：`src/lib/engine/{opencodev2.ts,opencodev2.test.ts}`、`src/lib/ipc.ts`、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`、`electron/main.cjs`、`src/stores/{sseHandlers.ts,sseHandlers.test.ts}`、`src/views/ChatView/{MessageBubble.tsx,MessageList.tsx,ToolCallCard.tsx,TurnActivity.tsx,messageParts.tsx,toolMeta.ts,toolMeta.test.ts}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。
 
-## 免费模型挑选 / 失效兜底 + 外观设置（2026-12-06，未发布）
+## 免费模型挑选 / 失效兜底 + 外观设置（2026-12-06，v1.8.0）
 
 **背景**：用户反馈两点 —— 默认选中的免费模型泛用性不够（目录里第一个免费的可能是 `jev-1.13-free` 这种不支持工具调用的模型，等于 Agent 没法干活），以及「以后这些模型失效了怎么办」；另外希望设置里能调外观（侧边、界面大小、调用链 / 工具调用 / 思考链的显示隐藏）。
 
@@ -1716,7 +1716,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **涉及文件**：`src/lib/freeModelState.ts`（重写）、`src/lib/freeModelState.test.ts`、`src/views/ChatView/ModelPicker.tsx`、`src/views/ChatView/{ConversationList.tsx,MessageBubble.tsx,TurnActivity.tsx,messageParts.tsx}`、`src/stores/appearanceStore.ts`（新增）、`src/views/SettingsView/{index.tsx,AppearanceTab.tsx（新增）,FreeModelsPanel.tsx（新增）}`、`src/components/Layout/AppLayout.tsx`、`src/App.tsx`、`src/config/providerTemplates.ts`、`src/lib/{ipc.ts,xiakeTypes.ts}`、`electron/{main.cjs,preload.cjs}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。
 
-## 模型目录并发加载守卫 + 真机点击验收（2026-12-06，未发布）
+## 模型目录并发加载守卫 + 真机点击验收（2026-12-06，v1.8.0）
 
 **背景**：上一节的两项功能做完只过了质量门。2026-12-06 夜里按用户要求做真机点击验收（CDP 驱动真实鼠标事件，不占系统光标），验收中发现一个真缺陷。
 
