@@ -7,6 +7,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react'
 import { Brain, ChevronRight, Paperclip, Bot, Cog } from 'lucide-react'
 import type { Part } from '@/lib/xiakeTypes'
 import ToolCallCard from './ToolCallCard'
+import { useAppearanceStore } from '@/stores/appearanceStore'
 import Spinner from '@/components/ui/Spinner'
 import Disclosure from '@/components/ui/Disclosure'
 
@@ -56,13 +57,18 @@ export function ReasoningBlock({ text, isStreaming }: { text: string; isStreamin
 }
 
 export function renderPart(part: Part, isStreaming: boolean): ReactNode {
+  // 显示开关（设置 → 外观 → 聊天显示）。这里只读当前值，订阅在调用方（MessageBubble / TurnActivity），
+  // 开关变化时由它们重渲染
+  const { showToolCalls, showReasoning } = useAppearanceStore.getState()
   switch (part.type) {
     case 'text':
       return <TextPartView key={part.id} part={part} />
     case 'reasoning':
-      return part.text ? <ReasoningBlock key={part.id} text={part.text} isStreaming={isStreaming} /> : null
+      return showReasoning && part.text ? (
+        <ReasoningBlock key={part.id} text={part.text} isStreaming={isStreaming} />
+      ) : null
     case 'tool':
-      return <ToolCallCard key={part.id} part={part} />
+      return showToolCalls ? <ToolCallCard key={part.id} part={part} /> : null
     case 'step-start':
     case 'step-finish':
     case 'snapshot':

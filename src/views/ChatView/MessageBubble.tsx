@@ -11,6 +11,7 @@ import { formatMessageTime } from '@/lib/formatTime'
 import { renderPart } from './messageParts'
 import { splitTurnParts } from './toolMeta'
 import TurnActivity from './TurnActivity'
+import { useAppearanceStore } from '@/stores/appearanceStore'
 import ModelTroubleCard from './ModelTroubleCard'
 import Spinner from '@/components/ui/Spinner'
 
@@ -82,6 +83,8 @@ export default memo(function MessageBubble({ message }: MessageBubbleProps) {
     () => (hasTools ? splitTurnParts(parts) : { work: [] as Part[], final: parts }),
     [parts, hasTools],
   )
+  // 显示开关：关掉活动行就只剩最终回答（中间工作整块不渲染）
+  const showActivity = useAppearanceStore((s) => s.showActivity)
   const timestamp = formatMessageTime(message.info.time.created)
   // 只显示模型名：provider 前缀对用户没有信息量
   const assistantName = message.info.model ? message.info.model.modelID || 'auto' : '暇客'
@@ -124,7 +127,7 @@ export default memo(function MessageBubble({ message }: MessageBubbleProps) {
           {assistantName} · {timestamp}
         </div>
         <div className="text-mc-text">
-          {work.length > 0 && <TurnActivity parts={work} isBusy={streaming} />}
+          {work.length > 0 && showActivity && <TurnActivity parts={work} isBusy={streaming} />}
           {final.map((part) => renderPart(part, streaming))}
 
           {parts.length === 0 && isBusy && (

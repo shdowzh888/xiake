@@ -7,6 +7,18 @@
 
 // 内核自带模型目录条目（model.list）：含 opencode 官方端点的免费模型，
 // 配置流里读不到，只能从内核拿
+/** OpenCode Zen 官方目录条目（主进程抓 https://opencode.ai/zen/v1/models 后精简，缓存 10 分钟） */
+export interface ZenCatalogEntry {
+  id: string
+  name: string
+  /** 零价（输入与输出单价都是 0） */
+  free: boolean
+  tools: boolean
+  reasoning: boolean
+  vision: boolean
+  context: number | null
+}
+
 export interface KernelModelInfo {
   id: string
   providerID: string

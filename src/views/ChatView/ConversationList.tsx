@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useChatStore, findProjectForSession, normalizeDir, type KernelProjectEntry } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
+import { useAppearanceStore, CONV_LIST_WIDTHS } from '@/stores/appearanceStore'
 import { getAPI, isElectron } from '@/lib/ipc'
 import {
   Plus,
@@ -222,10 +223,17 @@ export default function ConversationList() {
     />
   )
 
-  if (!conversationListOpen) return null
+  // 外观设置里的「对话栏」开关与宽度（设置 → 外观 → 侧边栏）
+  const convListVisible = useAppearanceStore((s) => s.convListVisible)
+  const convListWidth = useAppearanceStore((s) => s.convListWidth)
+
+  if (!conversationListOpen || !convListVisible) return null
 
   return (
-    <div className="w-conv-list flex flex-col border-r border-mc-separator shrink-0 min-h-0">
+    <div
+      className="flex flex-col border-r border-mc-separator shrink-0 min-h-0"
+      style={{ width: CONV_LIST_WIDTHS[convListWidth] }}
+    >
       {/* Header — 与图标轨 Logo 行、聊天顶栏同高。动作压到 3 个：新建 / 更多 / 收起 */}
       <div className="h-11 shrink-0 flex items-center justify-between pl-4 pr-2">
         <span className="mc-label text-mc-text-muted">对话</span>

@@ -20,6 +20,7 @@ import type {
   PermissionPolicy,
   PermissionSavedInfo,
   GenerateImageInput,
+  ZenCatalogEntry,
 } from './xiakeTypes'
 
 export interface ElectronAPI {
@@ -164,6 +165,10 @@ export interface ElectronAPI {
     pathExists: (path: string) => Promise<boolean>
     openFile: (filters?: { name: string; extensions: string[] }[]) => Promise<string | null>
     showItemInFolder: (path: string) => Promise<void>
+    /** OpenCode Zen 官方模型目录：免费模型的能力（工具 / 推理 / 视觉）与下架判定都靠它 */
+    zenCatalog: () => Promise<{ ok: boolean; data?: ZenCatalogEntry[]; cached?: boolean; error?: string }>
+    /** 整页缩放（webContents.setZoomFactor）；非 Electron 环境由渲染层退回 CSS zoom */
+    setZoomFactor: (factor: number) => Promise<{ ok: boolean; error?: string }>
     // 从拖入 / 粘贴的 File 对象取磁盘绝对路径。截图等无路径源返回 '' —— 调用方判空走 dataUrl 内联分支
     getPathForFile: (file: File) => string
   }

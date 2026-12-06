@@ -5,9 +5,8 @@ import { useState, useEffect } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { safeJsonParse } from '@/lib/safeJson'
 import { loadAllApiKeys, setApiKey, deleteApiKey } from '@/lib/secret'
-import { Settings as SettingsIcon, Palette, Info, Shield, ShieldCheck, CheckCircle, ChevronDown, ExternalLink, Monitor, Sun, Moon, User, Cpu, Plug, Gauge } from 'lucide-react'
+import { Settings as SettingsIcon, Palette, Info, Shield, ShieldCheck, CheckCircle, ChevronDown, ExternalLink, User, Cpu, Plug, Gauge } from 'lucide-react'
 import Logo from '@/components/ui/Logo'
-import { useThemeStore, type ThemeId } from '@/stores/themeStore'
 import { useUIStore, type SettingsTab as StoreTab } from '@/stores/uiStore'
 import { useChatStore, selectors } from '@/stores/chatStore'
 import { PROVIDER_TEMPLATES } from '@/config/providerTemplates'
@@ -17,8 +16,9 @@ import StatusDot from '@/components/ui/StatusDot'
 import Spinner from '@/components/ui/Spinner'
 import ViewHeader from '@/components/ui/ViewHeader'
 import Disclosure from '@/components/ui/Disclosure'
-import Switch from '@/components/ui/Switch'
 import KernelTab from './KernelTab'
+import AppearanceTab from './AppearanceTab'
+import FreeModelsPanel from './FreeModelsPanel'
 import PluginsTab from './PluginsTab'
 import PermissionsTab from './PermissionsTab'
 import UsageTab from './UsageTab'
@@ -88,159 +88,6 @@ export default function SettingsView() {
           </div>
         </div>
       </div>
-    </div>
-  )
-}
-
-// === Appearance ===
-function AppearanceTab() {
-  const { theme, resolvedTheme, setTheme } = useThemeStore()
-  const [fontSize, setFontSize] = useState(14)
-  const [keepRunning, setKeepRunning] = useState(false)
-
-  useEffect(() => {
-    if (!isElectron()) return
-    getAPI().settings.get('fontSize').then((val) => {
-      if (val) setFontSize(parseInt(val, 10) || 14)
-    })
-  }, [])
-
-  // 读「后台运行」开关；值是字符串，脏值（'true ' 之类）按 trim 后再比
-  useEffect(() => {
-    if (!isElectron()) return
-    getAPI().settings.get(KEEP_RUNNING_KEY).then((val) => {
-      setKeepRunning((val ?? '').trim() === 'true')
-    })
-  }, [])
-
-  const handleFontSizeChange = async (size: number) => {
-    setFontSize(size)
-    if (isElectron()) await getAPI().settings.set('fontSize', String(size))
-    document.documentElement.style.fontSize = `${size}px`
-  }
-
-  const handleKeepRunningChange = async (next: boolean) => {
-    setKeepRunning(next)
-    if (!isElectron()) return
-    try {
-      await getAPI().settings.set(KEEP_RUNNING_KEY, next ? 'true' : 'false')
-      useUIStore.getState().addToast(
-        next ? '关闭窗口时将最小化到托盘' : '关闭窗口时将弹出退出确认框',
-        'success',
-      )
-    } catch (e) {
-      console.warn('[SettingsView] save keep-running setting failed:', e)
-      setKeepRunning(!next)
-      useUIStore.getState().addToast('设置保存失败', 'error')
-    }
-  }
-
-  const themeOptions: { id: ThemeId; label: string; icon: typeof Monitor }[] = [
-    { id: 'system', label: '跟随系统', icon: Monitor },
-    { id: 'light', label: '浅色', icon: Sun },
-    { id: 'dark', label: '深色', icon: Moon },
-  ]
-
-  return (
-    <div className="max-w-xl space-y-7">
-      {/* 主题 */}
-      <section>
-        <h3 className="text-sm font-semibold text-mc-text mb-1">主题</h3>
-        <p className="text-xs text-mc-text-muted mb-3">
-          当前应用：{resolvedTheme === 'dark' ? '深色' : '浅色'}
-          {theme === 'system' && '（跟随系统）'}
-        </p>
-        <div className="mc-segment-track inline-flex items-center p-[2px] rounded-lg">
-          {themeOptions.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => setTheme(id)}
-              className={`mc-press flex items-center gap-1.5 px-3 h-7 rounded-[6px] text-xs cursor-pointer ${
-                theme === id
-                  ? 'mc-segment-thumb text-mc-text font-medium'
-                  : 'text-mc-text-muted hover:text-mc-text'
-              }`}
-              aria-pressed={theme === id}
-              aria-label={label}
-            >
-              <Icon size={13} strokeWidth={1.5} />
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {/* 外观预览：一块按当前主题实时渲染的迷你窗口，切主题时立刻看得到差别 */}
-        <div className="mt-4 mc-card p-3">
-          <div className="flex gap-2 h-28">
-            <div className="w-16 shrink-0 rounded-lg bg-mc-chrome p-1.5 space-y-1.5">
-              <div className="h-2 w-8 rounded-full bg-mc-accent" />
-              <div className="h-1.5 w-full rounded-full bg-mc-fill" />
-              <div className="h-1.5 w-4/5 rounded-full bg-mc-fill" />
-              <div className="h-1.5 w-3/5 rounded-full bg-mc-fill" />
-            </div>
-            <div className="flex-1 min-w-0 rounded-lg bg-mc-surface p-2 flex flex-col justify-between shadow-[inset_0_0_0_1px_var(--separator)]">
-              <div className="space-y-1.5">
-                <div className="h-1.5 w-3/4 rounded-full bg-mc-fill" />
-                <div className="h-1.5 w-1/2 rounded-full bg-mc-fill" />
-              </div>
-              <div className="ml-auto h-4 w-24 rounded-full bg-mc-user-bubble" />
-              <div className="h-6 rounded-[10px] bg-mc-chrome" />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 字体大小 */}
-      <section>
-        <h3 className="text-sm font-semibold text-mc-text mb-3">字体大小</h3>
-        <div className="mc-group">
-          <div className="mc-group-row">
-            <span className="text-sm text-mc-text flex-1">界面字号</span>
-            <span className="text-xs text-mc-text bg-mc-fill px-2 py-0.5 rounded font-medium tabular-nums">{fontSize}px</span>
-          </div>
-          <div className="mc-group-row block">
-            <input
-              type="range"
-              min={12}
-              max={18}
-              step={1}
-              value={fontSize}
-              onChange={(e) => handleFontSizeChange(parseInt(e.target.value, 10))}
-              className="mc-range"
-              aria-label="界面字号"
-            />
-            <div className="mt-1 flex justify-between text-2xs text-mc-text-muted tabular-nums">
-              <span>12px</span><span>14px</span><span>16px</span><span>18px</span>
-            </div>
-          </div>
-          <div className="mc-group-row block">
-            <p className="text-mc-text-secondary leading-relaxed" style={{ fontSize: `${fontSize}px` }}>
-              这是当前字号 {fontSize}px 的预览文字。The quick brown fox jumps over the lazy dog.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* 后台运行 */}
-      <section>
-        <h3 className="text-sm font-semibold text-mc-text mb-1">后台运行</h3>
-        <p className="text-xs text-mc-text-muted mb-3">关掉窗口不等于退出，应用可以在系统托盘里继续跑。</p>
-        <div className="mc-group">
-          <div className="mc-group-row justify-between">
-            <div className="min-w-0 pr-3">
-              <div className="text-sm text-mc-text">关闭窗口时最小化到托盘</div>
-              <div className="text-2xs text-mc-text-muted mt-0.5 leading-relaxed">
-                开启后应用在后台继续运行，内核定时任务与终端不会中断；可在系统托盘图标上右键退出应用
-              </div>
-            </div>
-            <Switch
-              checked={keepRunning}
-              onChange={handleKeepRunningChange}
-              label="关闭窗口时最小化到托盘"
-            />
-          </div>
-        </div>
-      </section>
     </div>
   )
 }
@@ -366,6 +213,9 @@ function ProvidersTab() {
         <p className="text-xs text-mc-text-muted mb-3">登录后免费模型按账号额度计费；未登录只能匿名使用，额度极小。</p>
         <OpencodeAccountCard />
       </div>
+
+      {/* 免费模型：默认挑选规则 + 失效记录 */}
+      <FreeModelsPanel />
 
       {/* 外部 Provider */}
       <div>

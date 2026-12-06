@@ -237,9 +237,11 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
     models: [
       // 免费模型列表会轮换，完整目录见 GET https://opencode.ai/zen/v1/models
       // 部分免费模型可用 public 匿名 Key；OpenCode Go 订阅服务走 /zen/go/v1
-      { id: 'deepseek-v4-flash-free', name: 'DeepSeek-V4 Flash Free', description: '免费模型' },
-      { id: 'qwen3.6-plus-free', name: 'Qwen3.6 Plus Free', description: '免费模型' },
-      { id: 'minimax-m3-free', name: 'MiniMax-M3 Free', description: '免费模型' },
+      // 目录轮换快（2026-12-06 实测 12 个零价模型），这里只是离线兜底展示；
+      // 缺省挑选走 src/lib/freeModelState.ts 的「能力过滤 + 偏好名单」，不依赖这张表
+      { id: 'deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash Free', description: '免费模型，工具 + 推理' },
+      { id: 'mimo-v2.6-flash-free', name: 'MiMo-V2.6-Flash Free', description: '免费模型，多模态 + 工具' },
+      { id: 'big-pickle', name: 'Big Pickle', description: '免费模型，推理' },
     ],
   },
 ]

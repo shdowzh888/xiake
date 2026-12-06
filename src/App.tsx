@@ -4,6 +4,8 @@ import Toast from '@/components/ui/Toast'
 import Onboarding from '@/components/Onboarding'
 import { useUIStore } from '@/stores/uiStore'
 import { useThemeStore } from '@/stores/themeStore'
+import { useAppearanceStore } from '@/stores/appearanceStore'
+import { initFreeModelState } from '@/lib/freeModelState'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { getEngine } from '@/lib/engine'
 import { useChatStore } from '@/stores/chatStore'
@@ -59,6 +61,12 @@ function App() {
   useEffect(() => {
     loadTheme()
   }, [loadTheme])
+
+  // 外观设置（字号 / 缩放 / 侧边栏 / 聊天显示开关）与免费模型失败记录：启动时读回并应用
+  useEffect(() => {
+    void useAppearanceStore.getState().load()
+    void initFreeModelState()
+  }, [])
 
   // 加载保存的侧边栏锁定状态
   useEffect(() => {

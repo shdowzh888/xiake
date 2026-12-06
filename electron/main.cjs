@@ -467,6 +467,56 @@ function setupIPC() {
   ipcMain.handle('native:showItemInFolder', (event, filePath) => {
     shell.showItemInFolder(filePath)
   })
+
+  // 界面缩放：走 webContents.setZoomFactor —— 与浏览器缩放同一套机制，fixed 定位 / 滚动条 / 100vh 都正确
+  // （渲染层直接给 <html> 加 CSS zoom 会在 fixed 元素与视口计算上出问题）
+  ipcMain.handle('native:setZoomFactor', (_e, factor) => {
+    const f = Number(factor)
+    if (!Number.isFinite(f) || f < 0.5 || f > 2) return { ok: false, error: 'invalid factor' }
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(f)
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // OpenCode Zen 官方模型目录：内核 model.list 不带能力字段，渲染层要靠它判断
+  // 「支持工具 / 推理 / 视觉」与「免费模型是否已被下架」。缓存 10 分钟，失败只回错误不抛。
+  let zenCatalogCache = { at: 0, data: null }
+  const ZEN_CATALOG_TTL_MS = 10 * 60 * 1000
+  ipcMain.handle('native:zenCatalog', async () => {
+    const now = Date.now()
+    if (zenCatalogCache.data && now - zenCatalogCache.at < ZEN_CATALOG_TTL_MS) {
+      return { ok: true, data: zenCatalogCache.data, cached: true }
+    }
+    try {
+      const res = await fetch('https://opencode.ai/zen/v1/models', { headers: { accept: 'application/json' } })
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
+      const json = await res.json()
+      const list = Array.isArray(json?.data) ? json.data : []
+      const data = list
+        .map((m) => ({
+          id: String(m?.id || ''),
+          name: String(m?.name || m?.id || ''),
+          // 零价 = 输入与输出单价都是 0（缓存读写价另算，不影响「能不能白嫖」）
+          free: m?.cost?.text?.input?.price === 0 && m?.cost?.text?.output?.price === 0,
+          tools: m?.capabilities?.tools?.supported === true,
+          reasoning: m?.capabilities?.reasoning?.supported === true,
+          vision: Array.isArray(m?.modalities?.input)
+            ? m.modalities.input.some((x) => typeof x === 'string' && x.startsWith('image/'))
+            : false,
+          context: typeof m?.limit?.context === 'number' ? m.limit.context : null,
+        }))
+        .filter((m) => m.id)
+      zenCatalogCache = { at: now, data }
+      debugLog(`[zen] 官方目录 ${data.length} 个模型，其中零价 ${data.filter((m) => m.free).length} 个`)
+      return { ok: true, data }
+    } catch (e) {
+      debugError('[zen] 拉取官方目录失败:', e?.message || e)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
 }
 
 app.whenReady().then(async () => {

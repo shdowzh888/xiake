@@ -11,7 +11,15 @@ import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import { getEngine } from '@/lib/engine'
 import { fetchDynamicModels } from '@/lib/providerModels'
-import { freeModelsAvailable, hasModelFailed, isFreeTierModel } from '@/lib/freeModelState'
+import {
+  freeModelsAvailable,
+  hasModelFailed,
+  initFreeModelState,
+  isFreeTierModel,
+  rankFreeModels,
+} from '@/lib/freeModelState'
+import { isElectron, getAPI } from '@/lib/ipc'
+import type { ZenCatalogEntry } from '@/lib/xiakeTypes'
 import { OPEN_MODEL_PICKER_EVENT, goProviderSettings } from '@/lib/guides'
 import Spinner from '@/components/ui/Spinner'
 
@@ -22,6 +30,10 @@ interface ModelOption {
   providerName: string
   free: boolean
   source: 'kernel' | 'dynamic' | 'template'
+  /** 来自 OpenCode Zen 实时目录的能力；拿不到目录时为空（按未知处理，不冤枉模型） */
+  caps?: { tools?: boolean; reasoning?: boolean; vision?: boolean; context?: number | null }
+  /** 目录拉到了却没有它 —— 已被下架（只对 opencode 官方端点判） */
+  gone?: boolean
 }
 
 interface ModelPickerProps {
@@ -34,6 +46,7 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   const currentProvider = useChatStore((s) => s.currentProvider)
   const currentModel = useChatStore((s) => s.currentModel)
   const setModel = useChatStore((s) => s.setModel)
+  const addToast = useUIStore((s) => s.addToast)
   const applyDefaultModel = useChatStore((s) => s.applyDefaultModel)
   const setAvailableModelCount = useChatStore((s) => s.setAvailableModelCount)
   const modelPickedByUser = useChatStore((s) => s.modelPickedByUser)
@@ -82,6 +95,17 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   }, [pickerOpen])
 
   const loadModels = async () => {
+    // 失败记忆先读回来（重启后不再重试已知坏模型），再挑缺省
+    await initFreeModelState()
+    // OpenCode Zen 实时目录：免费模型的能力（工具 / 推理 / 视觉）与「是否已下架」都靠它。
+    // 拿不到就按未知处理 —— 退回「不按能力过滤」，绝不能因为一次网络失败把模型全判死。
+    const zen = new Map<string, ZenCatalogEntry>()
+    try {
+      if (isElectron()) {
+        const r = await getAPI().native.zenCatalog()
+        if (r.ok && r.data) for (const m of r.data) zen.set(m.id, m)
+      }
+    } catch { }
     const list: ModelOption[] = []
 
     if (serverConnected) {
@@ -99,6 +123,7 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
           for (const m of models) {
             // 内核在无 Key 时会把收费模型标成 enabled: false —— 选了也发不出去，不列
             if (!m?.id || m.enabled === false) continue
+            const z = zen.get(m.id)
             list.push({
               providerId: m.providerID,
               modelId: m.id,
@@ -106,6 +131,10 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
               providerName: names.get(m.providerID) || m.providerID,
               free: isFreeTierModel(m.providerID, m.cost),
               source: 'kernel',
+              caps: z
+                ? { tools: z.tools, reasoning: z.reasoning, vision: z.vision, context: z.context }
+                : undefined,
+              gone: m.providerID === 'opencode' && zen.size > 0 && !z,
             })
           }
           if (list.length > 0) break
@@ -147,14 +176,17 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
     // 免费额度状态与「用户是否手动选过模型」无关：弹层顶部的提示要一直准确
     setFreeNote(freeModelsAvailable() ? '' : '今日额度已用完')
 
-    // 缺省模型：免费优先（开箱即用）。官方免费端点会因每日额度 / 地区限制失败，
-    // 失败过就记住（见 freeModelState），下次自动退到已配置 Key 的 Provider。
-    // 用户显式选过就不碰；离线（拿不到内核目录）时只有当前完全没选过才退回模板里的第一个
-    if (modelPickedByUser) return
-    // 已经有一个站得住的选择就别再动它：目录会随连接抖动反复刷新，每次都重算缺省会让模型来回跳。
-    // 例外：当前这个是免费模型，而免费端点刚被记下不可用（额度 / 地区）—— 那就换一个
+    // ── 缺省模型：能力过滤 + 偏好名单（见 freeModelState.rankFreeModels）──
+    // 免费模型优先（开箱即用）；官方免费端点会因每日额度 / 地区限制 / 下架而失效，
+    // 失败过就记住（落盘，重启不重试），下次自动退到下一个可用免费模型，再退到已配置 Key 的 Provider。
     const curOpt = list.find(o => o.providerId === currentProvider && o.modelId === currentModel)
-    const curDead = !!curOpt?.free && (!freeModelsAvailable() || hasModelFailed(curOpt.providerId, curOpt.modelId))
+    // 当前这个免费模型是不是已经站不住了：额度用完 / 失败过 / 已被下架
+    const curDead =
+      !!curOpt?.free &&
+      (!freeModelsAvailable() || hasModelFailed(curOpt.providerId, curOpt.modelId) || curOpt.gone === true)
+    // 用户显式选过就不碰 —— 例外：选的那个免费模型已经死了，自动换下一个并提示
+    if (modelPickedByUser && !curDead) return
+    // 已经有一个站得住的选择就别再动它：目录会随连接抖动反复刷新，每次都重算缺省会让模型来回跳
     if (curOpt && curOpt.source === 'kernel' && !curDead) return
     let defOpt: ModelOption | undefined
     try {
@@ -185,14 +217,21 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
       }
     } catch { }
     const freeOk = freeModelsAvailable()
-    const freeOpt = freeOk
-      ? (defOpt?.free && !hasModelFailed(defOpt.providerId, defOpt.modelId) ? defOpt : undefined) ??
-        list.find(o => o.free && !hasModelFailed(o.providerId, o.modelId))
-      : undefined
+    // 能力过滤 + 偏好名单：不支持工具调用的免费模型直接淘汰，
+    // 剩下按 DeepSeek V4.1 Flash → MiMo V2.6 Flash → 能力分 → 上下文长度排
+    const freeOpt = freeOk ? rankFreeModels(list.filter(o => o.free))[0] : undefined
     // 免费全军覆没时，先认内核自己的默认（用户在 opencode.jsonc 里配的 model，比如 Go 计划），再退到有 Key 的
     const kernelDefault = defOpt && !hasModelFailed(defOpt.providerId, defOpt.modelId) ? defOpt : undefined
     const picked = freeOpt ?? kernelDefault ?? keyed ?? (currentModel ? undefined : kernelOpts[0])
-    if (picked) applyDefaultModel(picked.providerId, picked.modelId)
+    if (!picked) return
+    if (picked.providerId === currentProvider && picked.modelId === currentModel) return
+    if (curDead && currentModel) {
+      const why = !freeModelsAvailable() ? '免费额度已用完' : curOpt?.gone ? '已从官方目录下架' : '刚才请求失败'
+      addToast(`${currentModel} ${why}，已自动切换到 ${picked.label}`, 'info')
+    }
+    // 用户手动选过的模型被换掉：走 setModel（保持「用户显式选过」），否则走自动缺省
+    if (modelPickedByUser) setModel(picked.providerId, picked.modelId)
+    else applyDefaultModel(picked.providerId, picked.modelId)
   }
 
   const handleSelect = (opt: ModelOption) => {

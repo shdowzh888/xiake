@@ -121,6 +121,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pathExists: (path) => ipcRenderer.invoke('native:pathExists', path),
     openFile: (filters) => ipcRenderer.invoke('native:openFile', filters),
     showItemInFolder: (path) => ipcRenderer.invoke('native:showItemInFolder', path),
+    zenCatalog: () => ipcRenderer.invoke('native:zenCatalog'),
+    setZoomFactor: (factor) => ipcRenderer.invoke('native:setZoomFactor', factor),
     // 从 DataTransfer.files / clipboard File 拿到磁盘绝对路径
     // Electron 32+ 推荐 API，取代废弃的 file.path 属性
     // 截图等"无路径源"会返回空字符串，调用方需判空

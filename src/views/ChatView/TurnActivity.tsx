@@ -11,6 +11,7 @@ import Spinner from '@/components/ui/Spinner'
 import Disclosure from '@/components/ui/Disclosure'
 import { renderPart } from './messageParts'
 import { formatDuration, summarizeTurn } from './toolMeta'
+import { useAppearanceStore } from '@/stores/appearanceStore'
 
 interface TurnActivityProps {
   parts: Part[]
@@ -32,6 +33,14 @@ export default function TurnActivity({ parts, isBusy }: TurnActivityProps) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const summary = useMemo(() => summarizeTurn(parts), [parts])
+  // 显示开关：关掉的类别不进时间线（折叠态的统计数字仍按整轮算，方便知道这轮做过什么）
+  const showToolCalls = useAppearanceStore((s) => s.showToolCalls)
+  const showReasoning = useAppearanceStore((s) => s.showReasoning)
+  const visibleParts = useMemo(
+    () =>
+      parts.filter((p) => (p.type === 'tool' ? showToolCalls : p.type === 'reasoning' ? showReasoning : true)),
+    [parts, showToolCalls, showReasoning],
+  )
 
   // 运行中每秒跳一次，让「已用时」动起来
   const [now, setNow] = useState(() => Date.now())
@@ -98,7 +107,7 @@ export default function TurnActivity({ parts, isBusy }: TurnActivityProps) {
       </button>
 
       <Disclosure open={open}>
-        <div className="mt-1 ml-1 pl-3 border-l border-mc-separator space-y-1">{parts.map((p) => renderPart(p, false))}</div>
+        <div className="mt-1 ml-1 pl-3 border-l border-mc-separator space-y-1">{visibleParts.map((p) => renderPart(p, false))}</div>
       </Disclosure>
     </div>
   )
