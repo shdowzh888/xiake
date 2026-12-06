@@ -1715,3 +1715,24 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 **验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、134 warnings）/ `npm run test`（15 文件，227 passed / 2 skipped，含 `freeModelState` 挑选与失败记忆的新用例）。
 
 **涉及文件**：`src/lib/freeModelState.ts`（重写）、`src/lib/freeModelState.test.ts`、`src/views/ChatView/ModelPicker.tsx`、`src/views/ChatView/{ConversationList.tsx,MessageBubble.tsx,TurnActivity.tsx,messageParts.tsx}`、`src/stores/appearanceStore.ts`（新增）、`src/views/SettingsView/{index.tsx,AppearanceTab.tsx（新增）,FreeModelsPanel.tsx（新增）}`、`src/components/Layout/AppLayout.tsx`、`src/App.tsx`、`src/config/providerTemplates.ts`、`src/lib/{ipc.ts,xiakeTypes.ts}`、`electron/{main.cjs,preload.cjs}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。
+
+## 模型目录并发加载守卫 + 真机点击验收（2026-12-06，未发布）
+
+**背景**：上一节的两项功能做完只过了质量门。2026-12-06 夜里按用户要求做真机点击验收（CDP 驱动真实鼠标事件，不占系统光标），验收中发现一个真缺陷。
+
+**缺陷**：`ModelPicker` 的 `loadModels` 会随 `serverStatus` / `lastError` 变化重跑，两次加载并发时**晚完成的旧请求会覆盖新结果**。启动时第一轮赶上宿主未就绪 → 走兜底目录（模板 / 动态拉取，要发网络请求、慢）；宿主就绪后第二轮拿到内核目录并自动选好了免费模型；但第一轮的兜底结果后到，把 `options` 覆盖成 2 个 DeepSeek 模板模型 —— 结果是**模型其实已选好，界面却显示「选择模型」、弹层里只剩模板模型**，而且重试次数用尽后不会自愈（要切一次视图才恢复）。
+
+**修法**（`src/views/ChatView/ModelPicker.tsx` + 新增 `src/views/ChatView/modelOptions.ts`）：
+
+- 并发守卫：每次加载领一个序号（`loadSeqRef`），只有仍是最后一次加载时才写 `options` / 上报模型数 / 挑缺省；旧请求在每个 await 之后直接返回。
+- 内核目录优先：兜底目录（`dynamic` / `template`）不许盖掉已经拿到的内核目录（`kernelOptionsRef` + 纯函数 `pickAppliedOptions`，带单测）。
+- 兜底目录的重试从「最多 5 次、约 15 秒」放宽到「前 5 次每 3 秒、之后每 15 秒，合计约 9 分钟」—— 宿主挂着一堆 MCP 启动时目录可能来得慢，不能试几次就永久停在兜底目录。
+- 按钮文案兜底：目录里找不到当前模型时显示原始模型 id，不再显示「选择模型」（模型其实已经选好了）。
+
+**真机点击验收结果**（新构建 + CDP 真实鼠标事件，逐项记录 DOM 与设置落盘值）：
+
+- 外观：主题（深 / 浅 / 跟随系统，`data-theme` 与 settings 均正确）；界面字号 14→16→14（`<html>` 与 settings 同步）；界面缩放 100%→110%→100%（`devicePixelRatio` 2→2.2，证明走的是 `webContents.setZoomFactor`）；图标轨开关（导航按钮 6→0→6）；对话栏开关（列表消失 / 恢复）；对话栏宽度三档（220 / 268 / 320px，实测渲染宽度一致）；活动行 / 工具调用 / 思考过程三个开关（活动行整块消失且最终回答保留；工具调用关→输入输出块消失；思考过程关→思考块消失）。
+- 免费模型：设置 → Provider 面板显示当前模型与失效记录；写入一条落盘失效记录并重启后，缺省模型避开坏模型选了 MiMo V2.6 Flash；手动选回坏模型后重载 → Toast「deepseek-v4.1-flash-free 刚才请求失败，已自动切换到 MiMo-V2.6-Flash Free」并自动换回；「清除记录」把记录清零并落盘。
+
+**验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error）/ `npm run test`（16 文件，232 passed / 2 skipped，含 `modelOptions` 新用例）。
+
