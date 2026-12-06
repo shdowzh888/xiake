@@ -151,6 +151,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 17. **内核离线/重启时不要清空列表** — `loadSessions` 在 `getEngine().isConnected` 为 false 时直接返回；`loadProjects` 在内核失败且本地无清单时保留上一次结果。否则切视图或宿主自愈的那几秒，侧栏会变成「暂无对话」、项目全没。
 
 18. **`session.list` 默认只返回最新 50 条** — 主进程必须按 `cursor.next` 翻页（`engine:session:list` 现在 `limit: 200` + 翻页，最多 1 万条），并传 `parentID: 'null'` 只取根会话。否则新会话会把旧会话挤出列表：项目里的会话数忽多忽少，某个项目的会话全被挤出时项目会直接从侧栏消失（v1.7.3 修过）。项目行数字 = 该项目目录下的根会话数（不含归档、不含子代理会话；置顶会话同时计入项目与置顶区）。
+19. **打包后窗口 / 托盘图标路径** — `build/` 不进 asar（`package.json` 的 `build.files` 只有 `dist/ electron/ opencode-dist/`），所以 `path.join(__dirname, '../build/icon.png')` 在打包后指向 `app.asar/build/icon.png` 这个不存在的文件 → 窗口没图标（实测 `WM_GETICON = 0`）、任务栏退化成空白、托盘也是空图标。图标统一走 `resolveAppIconPath()`：打包态读 `process.resourcesPath/icon.ico`（靠 `extraResources` 拷出来），开发态读仓库 `build/`（多尺寸 .ico 优先）。别再在代码里直接拼 `__dirname/../build/...`。
 
 ## 发布（详见记忆 `release-workflow`）
 

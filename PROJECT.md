@@ -1597,3 +1597,38 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - 界面：`src/components/Sidebar/index.tsx`（52px 轨道）、`src/views/ChatView/{ConversationList.tsx,MessageInput.tsx}`、`src/components/ui/ProjectPicker.tsx`（新增）、`src/components/ui/ContextMenu.tsx`、`src/lib/guides.ts`
 - 删除：`src/lib/sessionFolders.ts`、`src/components/Sidebar/SidebarGroups.tsx`、`src/components/ui/NewFolderInput.tsx`
 - 样式：`tailwind.config.js`（`conv-list` 268px，移除 `sidebar-expanded`）
+
+## 打包后窗口 / 托盘图标修复（2026-12-06，未发布）
+
+**背景**：用户报「启动没有图标」。查下来是两个不同现象叠在一起：
+
+- 任务栏上那个是 **Electron 默认原子标**（与 `node_modules/electron/dist/electron.exe` 内嵌图标逐像素一致）—— 开发态跑的就是这个 exe，Windows 找不到 `com.shdwzh.xiake` 对应的已注册快捷方式，任务栏只能回退到 exe 自带图标。窗口自身的 `WM_GETICON` 却是对的（1024×1024 项目图标），只是任务栏按钮没采用。
+- **正式安装版是真的没图标**：`WM_GETICON(ICON_BIG) = 0`，托盘也是空图标。
+
+**根因**：`createWindow()` 里写的是 `icon: path.join(__dirname, '../build/icon.png')`。打包后 `__dirname` = `resources/app.asar/electron`，指向 `app.asar/build/icon.png`；而 `package.json` 的 `build.files` 只有 `dist/ electron/ opencode-dist/` —— **`build/` 不进 asar**，路径必然落空，窗口设不上图标。托盘侧 `resolveTrayImage()` 的候选虽含 `process.resourcesPath/icon.ico`，但当时装的是加 `extraResources` 之前的旧包，`resources/` 下根本没有 `icon.ico`，三个候选全落空。
+
+**改法**：抽 `resolveAppIconPath()`，窗口与托盘共用同一份解析：
+
+- `process.resourcesPath/icon.ico` —— 打包态，由 `package.json` 的 `extraResources` 拷到 `resources/` 根目录
+- `__dirname/../build/icon.ico` —— 开发态，多尺寸 16→256（小尺寸是加粗版，任务栏更清晰）
+- `__dirname/../build/icon.png` —— 开发态兜底（1024 位图）
+
+拿不到就返回 `null`（窗口退化为系统默认、托盘退化为空图标），全程不抛错。
+
+**验证**（真机，非推断）
+
+- `npm run typecheck` / `npm run lint`（0 error）/ `npm run test`（201 passed）。
+- `electron-builder --win dir` 产物：`resources/icon.ico` 就位（19.2 KB / 7 个尺寸）；asar 顶层只有 `node_modules / dist / electron / opencode-dist / package.json`，确认**没有 build/**，旧路径确实落空。
+- 启动打包版量窗口：`WM_GETICON(ICON_BIG)` 从 `0` 变成 `64×64`，抠出来就是「瓷与墨」那枚 chevron + 绿光标块。
+- 应用日志 `托盘图标: ...\resources\icon.ico`，`createTray` 无异常、无 ERROR 行。
+- 静默安装（`/S`）：旧 `暇客.exe` 随卸载移除，新 `xiake.exe` + `resources/icon.ico` 就位。
+
+**涉及文件**
+
+- 主进程：`electron/main.cjs`（`resolveAppIconPath()` / `resolveTrayImage()` / `createWindow()` 的 `icon`）
+- 打包配置：`package.json`（`build.extraResources`：`build/icon.ico` → `icon.ico`）
+
+**遗留**
+
+- 开发态任务栏按钮仍显示 Electron 默认原子标（exe 自带图标），属预期；要连这个一起改，得给 dev 态也注册 AUMID / 快捷方式。
+- `build.executableName` 已改为 `xiake`，新装出来的 exe 名是 `xiake.exe`（开始菜单与产品名仍显示「暇客」）。
