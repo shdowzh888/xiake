@@ -7,7 +7,7 @@
 //   「内核没返回数据」—— stats / limits 为 null（内核没给或读取失败）
 //   「真的是 0」—— 数据回来了但计数全是 0（确实还没用过）
 
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { Activity, AlertTriangle, Gauge, RefreshCw, Wallet } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import Spinner from '@/components/ui/Spinner'
@@ -144,8 +144,7 @@ function EmptyBlock({ error, loading, children }: { error?: string | null; loadi
 }
 
 export default function UsageTab() {
-  const { stats, limits, loading, error, statsError, limitsError, sessionID, load } = useUsageStore()
-  const [sessionInput, setSessionInput] = useState('')
+  const { stats, limits, loading, error, statsError, limitsError, load } = useUsageStore()
 
   useEffect(() => {
     void load()
@@ -172,8 +171,7 @@ export default function UsageTab() {
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-mc-text">用量与额度</h3>
           <p className="text-2xs text-mc-text-muted mt-0.5">
-            数据来自内核 session.stats 与 usage.limits
-            {sessionID ? ` · 当前范围：单会话 ${sessionID}` : ' · 当前范围：全局'}
+            数据来自内核 session.stats 与 usage.limits · 范围：全局
           </p>
         </div>
         <Button variant="ghost" size="sm" icon={<RefreshCw size={12} />} onClick={() => void load()} disabled={loading}>
@@ -221,38 +219,8 @@ export default function UsageTab() {
           </div>
         )}
 
-        {/* 会话范围切换：留空 = 全局 */}
-        <div className="mt-2 flex items-center gap-2">
-          <input
-            value={sessionInput}
-            onChange={(e) => setSessionInput(e.target.value)}
-            placeholder="会话 ID（留空看全局）"
-            spellCheck={false}
-            disabled={loading}
-            className="mc-field font-mono flex-1 min-w-0"
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={loading}
-            onClick={() => void load(false, sessionInput.trim() || null)}
-          >
-            按会话统计
-          </Button>
-          {sessionID && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={loading}
-              onClick={() => {
-                setSessionInput('')
-                void load(false, null)
-              }}
-            >
-              回到全局
-            </Button>
-          )}
-        </div>
+        {/* 内核 stats 的入参只有 from / to / project / timezone / tools，没有 sessionID：
+            「按会话统计」入口已移除 —— 之前它显示的是全局数字却标成单会话范围 */}
       </section>
 
       {/* 2. 工具调用 */}

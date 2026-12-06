@@ -120,7 +120,7 @@ export interface ElectronAPI {
     job: {
       list: () => Promise<{ ok: boolean; data?: JobInfo[]; error?: string }>
     }
-    sessionStats: (sessionID?: string) => Promise<{ ok: boolean; data?: SessionStatsInfo | null; error?: string }>
+    sessionStats: () => Promise<{ ok: boolean; data?: SessionStatsInfo | null; error?: string }>
     usageLimits: () => Promise<{ ok: boolean; data?: UsageLimitsInfo | null; error?: string }>
     // 权限规则：v2 的 permissions 策略数组 + 已保存授权
     permissionRules: () => Promise<{ ok: boolean; rules?: PermissionPolicy[]; saved?: PermissionSavedInfo[]; error?: string }>

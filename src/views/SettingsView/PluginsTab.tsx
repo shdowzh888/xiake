@@ -79,7 +79,7 @@ interface PluginRowProps {
   plugin: PluginInfo
   entries: PluginConfigEntry[]
   busy: string | null
-  onUpdate: (id: string) => void
+  onUpdate: (id: string, target?: string) => void
   onToggle: (id: string, enabled: boolean) => void
   onRemove: (id: string, target?: string) => void
 }
@@ -144,7 +144,7 @@ function PluginRow({ plugin, entries, busy, onUpdate, onToggle, onRemove }: Plug
         {/* 内核的 check 是全局的：检查按钮放在区块头部，不在每行重复 */}
         {outdated && (
           <button
-            onClick={() => onUpdate(key)}
+            onClick={() => onUpdate(key, plugin.source?.type === 'package' ? plugin.source.target : undefined)}
             disabled={busyHere || !key}
             title="更新到新版本"
             className="mc-press h-7 px-2 rounded-lg text-2xs text-mc-text-accent hover:bg-mc-hover cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
@@ -306,7 +306,7 @@ export default function PluginsTab() {
                 plugin={p}
                 entries={entries}
                 busy={busy}
-                onUpdate={(id) => void update(id)}
+                onUpdate={(id, target) => void update(id, target)}
                 onToggle={(id, enabled) => void setEnabled(id, enabled)}
                 onRemove={(id, target) => setRemoveTarget({ id, target })}
               />

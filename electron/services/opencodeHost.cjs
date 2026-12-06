@@ -19,7 +19,13 @@ const { getDataDir } = require('./database.cjs')
 // === 状态 ===
 let host = null              // OpenCode SDK 实例
 let hostStarting = null      // 防并发创建的 promise
-let eventUnsub = null      // 事件订阅退订句柄
+let eventUnsub = null      // 事件订阅退订句柄（当前无人赋值，保留占位）
+// 被主动停掉的宿主实例：事件流因此结束时**不能**自愈重建。
+// 否则「重启宿主」和「退出应用」都会额外再起一个内核 —— 退出时进程退不掉，
+// 内核库还会被第二个实例重复打开（2026-12-06 真机：点退出不生效，要再关一次）
+const stoppedHosts = new WeakSet()
+// 应用正在退出：之后不再创建新宿主（自愈与 IPC 触发的 ensureHost 一起封死）
+let finalShutdown = false
 
 function logPath() {
   try { return path.join(path.dirname(app.getPath('exe')), 'xiake-debug.log') } catch { return null }
@@ -253,9 +259,15 @@ async function createHost() {
     } catch (e) {
       debugError('[engine] event stream error:', e.message)
     }
-    // 流断掉说明本实例已死（重启/崩溃）：自愈重建，避免 UI 从此收不到任何事件
+    // 流结束有两种：主动停止（重启宿主 / 退出应用）与崩溃。
+    // 只有崩溃才自愈重建 —— 主动停止后再建一个内核会让退出流程卡住、库被重复打开
+    if (stoppedHosts.has(oc)) {
+      debugLog('[engine] 事件流因主动停止而结束，不重建宿主')
+      return
+    }
     if (host === oc || ended) {
       await stopHost()
+      if (finalShutdown) return
       ensureHost().catch((e) => debugError('[engine] 自愈重建失败:', e.message))
     }
   })()
@@ -264,13 +276,60 @@ async function createHost() {
 }
 
 async function ensureHost() {
+  if (finalShutdown) return { ok: false, error: 'host is shutting down' }
   if (host) return { ok: true, reused: true }
   if (!hostStarting) {
     hostStarting = createHost()
-      .then((h) => { host = h; hostStarting = null; return { ok: true, reused: false } })
-      .catch((e) => { hostStarting = null; debugError('[engine] host create failed:', e.message, '\n', e.stack); throw e })
+      .then(async (h) => {
+        if (finalShutdown) {
+          // 退出流程里才建完：直接收掉，别让这个内核把进程拖住。
+          // 必须 await dispose —— shutdown() 靠 await hostStarting 等这里，
+          // 不等的话进程可能在内核还在关库（留 WAL）时就退
+          stoppedHosts.add(h)
+          // 走 disposeHost：有上限地等它收掉（dispose 偶发不返回，不能让退出流程被拖死）
+          await disposeHost(h)
+          return { ok: false, error: 'host is shutting down' }
+        }
+        host = h
+        return { ok: true, reused: false }
+      })
+      .catch((e) => { debugError('[engine] host create failed:', e.message, '\n', e.stack); throw e })
+      // 置空放在最后：dispose 期间 hostStarting 仍可被 shutdown() 等到
+      .finally(() => { hostStarting = null })
   }
   return hostStarting
+}
+
+// 内核 dispose（= host.close）要释放 router / Location / fiber / 插件 / MCP 连接，
+// 真机 2026-12-06 复现：dispose **偶发不返回**（事件流已结束、宿主仍占着库）。
+// 不设上限的话：退出被 cleanupAll 拖住（靠外层 3 秒兜底才退），
+// 重启宿主（MCP 保存 / 插件启用 / 模型切换）更是让 IPC 永久挂住。
+const HOST_DISPOSE_TIMEOUT_MS = 2000
+
+async function disposeHost(h) {
+  const fn = typeof h[Symbol.asyncDispose] === 'function'
+    ? h[Symbol.asyncDispose]
+    : (typeof h.dispose === 'function' ? h.dispose : null)
+  if (!fn) return
+  const started = Date.now()
+  let timer = null
+  try {
+    const timedOut = await Promise.race([
+      // 无论超时与否都要挂上 rejection 处理，否则超时后 dispose 的报错会变成 unhandledRejection
+      Promise.resolve().then(() => fn.call(h)).then(() => false, (e) => {
+        debugError('[engine] 宿主 dispose 出错:', e?.message || e)
+        return false
+      }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(true), HOST_DISPOSE_TIMEOUT_MS) }),
+    ])
+    if (timedOut) {
+      debugError(`[engine] 宿主 dispose 未在 ${HOST_DISPOSE_TIMEOUT_MS}ms 内返回（内核释放 fiber / 插件 / MCP 连接时卡住），继续`)
+    } else {
+      debugLog(`[engine] OpenCode host stopped in ${Date.now() - started}ms`)
+    }
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 async function stopHost() {
@@ -279,12 +338,19 @@ async function stopHost() {
   if (!host) return
   const h = host
   host = null
-  try {
-    if (typeof h[Symbol.asyncDispose] === 'function') await h[Symbol.asyncDispose]()
-    else if (typeof h.dispose === 'function') await h.dispose()
-    debugLog('[engine] OpenCode host stopped')
-  } catch (e) {
-    debugError('[engine] host stop error:', e.message)
+  // 先登记再 dispose：dispose 会让事件流结束，事件泵据此判断「这是主动停止」
+  stoppedHosts.add(h)
+  await disposeHost(h)
+}
+
+// 应用退出专用：停宿主 + 封死后续重建。
+// 退出流程里再起一个内核只会让进程退不掉（cleanupAll 之后的 app.quit 会被拖住）
+async function shutdown() {
+  finalShutdown = true
+  await stopHost()
+  // 创建中的实例：等它落地（落地后由 ensureHost 的 finalShutdown 分支直接收掉）
+  if (hostStarting) {
+    try { await hostStarting } catch {}
   }
 }
 
@@ -303,16 +369,19 @@ function register() {
   ipcMain.handle('engine:stopHost', async () => { await stopHost(); return { ok: true } })
 
   ipcMain.handle('engine:session:list', async (_e, opts) => {
-    if (!host) return []
+    // 宿主没起来 / 查询出错都必须**抛错**，不能返回空数组：
+    // 渲染层把 [] 当成「真的没有会话」，会把侧栏清成「暂无对话」（2026-12-06 回归）
+    if (!host) throw new Error('host not running')
     // archived 过滤交给内核；parentID: 'null' 只要根会话（子代理会话不进主列表）。
     // 内核默认只返回最新 50 条，必须按 cursor 翻页，否则项目计数会随新会话漂移。
+    // 游标自带上一页的过滤条件，但**不带 limit** —— 每页都要显式传，否则第 2 页起退回 50 条
     try {
       const first = await host.session.list({ ...(opts || {}), parentID: 'null', limit: 200 })
       const all = [...(first.data ?? first ?? [])]
       let cursor = first.cursor?.next
       let guard = 0
       while (cursor && guard < 50) {
-        const page = await host.session.list({ cursor })
+        const page = await host.session.list({ ...(opts || {}), parentID: 'null', limit: 200, cursor })
         const items = page.data ?? page ?? []
         if (!items.length) break
         all.push(...items)
@@ -328,7 +397,7 @@ function register() {
       })
     } catch (e) {
       debugError('[engine] session.list failed:', e.message)
-      return []
+      throw e
     }
   })
 
@@ -1012,8 +1081,8 @@ function register() {
       const built = opencodeConfig.buildPluginsRemove(items, id, target)
       if (built.error) return { ok: false, error: built.error }
       if (!built.changed) return { ok: true, changed: false, entries: built.entries }
-      // v1 配置的 plugin 数组里也登记着插件 —— 只改 v2 的 plugins 的话，
-      // 内核会把 v1 那条重新加载回来（两个键是并集关系），所以一起清掉
+      // 内核配置 schema 只有 plugins（v2 键），v1 的 plugin 键内核并不读；
+      // 这里顺手清掉用户配置里遗留的 v1 数组，纯属清理历史残留，不影响内核行为
       const snap = opencodeConfig.readSnapshot()
       const v1Raw = snap.data?.plugin
       if (Array.isArray(v1Raw)) {
@@ -1054,10 +1123,12 @@ function register() {
   })
 
   // === 用量与上下文 ===
-  ipcMain.handle('engine:session:stats', async (_e, sessionID) => {
+  // 内核 stats 的入参只有 from / to / project / timezone / tools，**没有 sessionID**：
+  // 之前这里透传 sessionID 会被内核忽略，界面却显示「单会话范围」—— 数字其实是全局的
+  ipcMain.handle('engine:session:stats', async () => {
     if (!host) return { ok: false, error: 'host not running' }
     try {
-      const r = await host.experimental.session.stats(sessionID ? { sessionID } : {})
+      const r = await host.experimental.session.stats({})
       return { ok: true, data: r?.data ?? r ?? null }
     } catch (e) {
       debugError('[engine] session.stats failed:', e.message)
@@ -1148,4 +1219,4 @@ function register() {
   })
 }
 
-module.exports = { register, ensureHost, stopHost, syncOpenCodeConfig }
+module.exports = { register, ensureHost, stopHost, shutdown, syncOpenCodeConfig }

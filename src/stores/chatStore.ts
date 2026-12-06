@@ -723,6 +723,16 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         addEntry(dir, project)
       }
 
+      // 内核不可用时别把条目的 id 抹成空串：会话带 projectID，条目没 id 就全部失配，
+      // 会话会整片掉进「对话」区、项目计数归零（宿主重启那几秒特别明显）
+      if (!kernel.ok) {
+        const prevByDir = new Map(get().projects.map((p) => [normalizeDir(p.directory), p]))
+        for (const entry of byDir.values()) {
+          const prev = prevByDir.get(normalizeDir(entry.directory))
+          if (prev?.id && !entry.id) entry.id = prev.id
+        }
+      }
+
       // 有会话但目录没登记的（例如旧版本建的会话）：按目录兜底成项目，避免会话在侧栏里"消失"
       for (const s of sessions) {
         const dir = s.directory

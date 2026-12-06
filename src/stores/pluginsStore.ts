@@ -28,7 +28,8 @@ export interface PluginsState {
   load: (silent?: boolean) => Promise<boolean>
   /** 检查更新（内核只有全局检查，没有按插件查的接口） */
   check: () => Promise<boolean>
-  update: (id: string) => Promise<boolean>
+  /** 更新：内核按**包 target** 校验库存，传 id 会被拒（id 与包名常常不同） */
+  update: (id: string, target?: string) => Promise<boolean>
   install: (input: string) => Promise<boolean>
   remove: (id: string, target?: string) => Promise<boolean>
   setEnabled: (id: string, enabled: boolean) => Promise<boolean>
@@ -121,11 +122,13 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
       }
     },
 
-    update: async (id) => {
+    update: async (id, target) => {
       if (!isElectron()) return false
       set({ busy: id })
       try {
-        const r = await getAPI().engine.plugin.update([id])
+        // 内核 plugin.update 校验的是包 target（source.target），不是插件 id：
+        // 传 id 会报「Plugin packages are not in the current server inventory」
+        const r = await getAPI().engine.plugin.update([target || id])
         if (!r.ok) return fail(r.error ?? `更新插件 ${id} 失败`)
         ok(`插件 ${id} 已更新`)
         await get().load(true)

@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import MessageBubble from './MessageBubble'
-import PermissionDialog from './PermissionDialog'
 
 export default function MessageList() {
   const currentSessionID = useChatStore((s) => s.currentSessionID)
@@ -57,8 +56,6 @@ export default function MessageList() {
 
       {/* 滚动边缘：内容滑向输入框时渐隐，代替生硬的分隔线 */}
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-b from-transparent to-mc-surface" />
-
-      <PermissionDialog />
     </div>
   )
 }

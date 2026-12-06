@@ -74,7 +74,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     job: {
       list: () => ipcRenderer.invoke('engine:job:list'),
     },
-    sessionStats: (sessionID) => ipcRenderer.invoke('engine:session:stats', sessionID),
+    sessionStats: () => ipcRenderer.invoke('engine:session:stats'),
     usageLimits: () => ipcRenderer.invoke('engine:usage:limits'),
     permissionRules: () => ipcRenderer.invoke('engine:permission:rules'),
     permissionRuleSave: (rules) => ipcRenderer.invoke('engine:permission:rule:save', rules),

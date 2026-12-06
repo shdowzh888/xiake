@@ -108,7 +108,8 @@ function isKeepRunningInBackground() {
     const db = getDb()
     if (!db) return false
     const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(KEEP_RUNNING_KEY)
-    return row?.value === 'true'
+    // 与设置页读取口径一致（渲染层会 trim），脏值不该让两边判断分叉
+    return String(row?.value ?? '').trim() === 'true'
   } catch (e) {
     debugError('读取后台运行设置失败:', e)
     return false
@@ -310,7 +311,7 @@ function createWindow() {
       debugLog('close: 用户选择 ' + response)
       if (response === 0) {
         debugLog('close: 选择退出应用')
-        quitApp()
+        await quitApp()
       } else if (response === 1) {
         debugLog('close: 选择最小化到托盘')
         hideToTray()
@@ -616,14 +617,32 @@ app.whenReady().then(async () => {
 // stopHost 是异步的：必须等内核宿主真正停下来再关数据库，否则内核还可能在写库，
 // 退出时抛错或留下未落盘的数据。用 Promise 单例保证只跑一次。
 let cleanupPromise = null
+// 停宿主的最长等待：内核 dispose 偶发卡住（等事件流 / 库锁），绝不能让它挡住退出
+const HOST_STOP_TIMEOUT_MS = 3000
 function cleanupAll() {
   if (cleanupPromise) return cleanupPromise
   cleanupPromise = (async () => {
     // 1. 收掉托盘（退出后不留残影）
     try { if (tray) { tray.destroy(); tray = null } } catch {}
 
-    // 2. 停止 OpenCode SDK 宿主（进程内无子进程，但要等它真的停下）
-    try { await opencodeHost.stopHost() } catch (e) { debugError('停止内核宿主失败:', e) }
+    // 2. 停止 OpenCode SDK 宿主（进程内无子进程，但要等它真的停下；超时照常继续）
+    //    用 shutdown 而不是 stopHost：退出流程里不能再有内核被自愈逻辑重建出来
+    let timer = null
+    try {
+      await Promise.race([
+        opencodeHost.shutdown(),
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            debugError(`停止内核宿主超时（${HOST_STOP_TIMEOUT_MS}ms），继续退出`)
+            resolve()
+          }, HOST_STOP_TIMEOUT_MS)
+        }),
+      ])
+    } catch (e) {
+      debugError('停止内核宿主失败:', e)
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
 
     // 3. 关闭数据库（必须排在宿主停止之后）
     try { closeDatabase() } catch {}
@@ -632,26 +651,22 @@ function cleanupAll() {
 }
 
 app.on('window-all-closed', () => {
-  if (!isQuitting && process.platform !== 'darwin') {
-    // 先置 isQuitting：紧接着的 app.quit() 会触发 before-quit，
-    // 不置位的话 cleanupAll 会跑两遍
-    isQuitting = true
-    cleanupAll().then(() => app.quit())
-  }
+  // macOS 惯例：窗口全关但应用留着（点 Dock 图标再唤回）—— 只在**不是**退出流程时保留
+  if (process.platform === 'darwin' && !isQuitting) return
+  // 其余情况一律真退出：退出流程已经置了 isQuitting 时也必须走到 app.quit()，
+  // 否则会留下「窗口没了、托盘已销毁、进程还在」的僵尸态（2026-12-06 真机踩过）
+  isQuitting = true
+  cleanupAll().then(() => app.quit())
 })
 
 app.on('before-quit', (e) => {
   if (isQuitting) return
-  // 自动更新重装：quitAndInstall 要自己走完「退出 → 安装 → 重启」，
-  // 这里不能拦截退出，只把清理挂上去
-  if (isUpdating) {
-    isQuitting = true
-    void cleanupAll()
-    return
-  }
-  // Cmd+Q 等程序化退出：静默、不弹框，但要等内核宿主停下来才能真正退
+  // Cmd+Q / 自动更新 quitAndInstall 都是程序化退出：静默、不弹框，
+  // 但必须等内核宿主停下来再退 —— 否则内核库可能留 WAL / 未落盘就消失
+  // （自动更新同样适用：安装器已经在等我们退出，清理最多拖 3 秒）
   e.preventDefault()
   isQuitting = true
+  debugLog(`before-quit: 程序化退出（自动更新=${isUpdating}），先清理再退`)
   cleanupAll().then(() => app.quit())
 })
 
@@ -715,7 +730,7 @@ ipcMain.handle('updater:check', async () => {
 // IPC: 安装已下载的更新
 ipcMain.handle('updater:install', () => {
   if (!autoUpdater) return
-  // 标记「这次退出是为了装更新」：before-quit 不能拦截 quitAndInstall 的退出流程
+  // 标记「这次退出是为了装更新」：日志与排查用；退出本身走统一的 before-quit 清理流程
   isUpdating = true
   autoUpdater.quitAndInstall()
 })

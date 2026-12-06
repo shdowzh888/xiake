@@ -4,7 +4,7 @@
 //   stats  —— 内核 session.stats：token / 成本 / 工具调用 / 模型分布
 //   limits —— 内核 usage.limits：Go 额度 meter + 预算
 //
-// stats 支持按 sessionID 取单个会话（会话级用量），不传就是全局统计。
+// stats 只有全局口径：内核入参是 from / to / project / timezone / tools，没有 sessionID。
 
 import { create } from 'zustand'
 import { getAPI, isElectron } from '@/lib/ipc'
@@ -21,10 +21,8 @@ export interface UsageState {
   statsError: string | null
   /** limits 的单独失败原因 */
   limitsError: string | null
-  /** 当前统计的范围：null = 全局 */
-  sessionID: string | null
   /** 拉数据；silent 用于写盘/刷新后的回读，不闪「加载中」 */
-  load: (silent?: boolean, sessionID?: string | null) => Promise<boolean>
+  load: (silent?: boolean) => Promise<boolean>
 }
 
 export const useUsageStore = create<UsageState>()((set, get) => ({
@@ -34,18 +32,16 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
   error: null,
   statsError: null,
   limitsError: null,
-  sessionID: null,
 
-  load: async (silent = false, sessionID = undefined) => {
+  load: async (silent = false) => {
     if (!isElectron()) {
       if (!silent) set({ loading: false })
       return false
     }
-    const scope = sessionID === undefined ? get().sessionID : sessionID
     if (!silent) set({ loading: true })
     try {
       const api = getAPI().engine
-      const [statsRes, limitsRes] = await Promise.all([api.sessionStats(scope ?? undefined), api.usageLimits()])
+      const [statsRes, limitsRes] = await Promise.all([api.sessionStats(), api.usageLimits()])
 
       const statsError = statsRes.ok ? null : (statsRes.error ?? '读取用量统计失败')
       const limitsError = limitsRes.ok ? null : (limitsRes.error ?? '读取额度失败')
@@ -57,7 +53,6 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
         statsError,
         limitsError,
         error: statsError && limitsError ? `${statsError}；${limitsError}` : (statsError ?? limitsError),
-        sessionID: scope,
       })
 
       if (statsError || limitsError) {

@@ -97,6 +97,8 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
   // 打开时拉一次模型目录
   useEffect(() => {
     if (!open) return
+    // 上次失败留下的错误不该跟着弹层一起活到下一次
+    setError(null)
     let alive = true
     const run = async () => {
       if (!isElectron()) {

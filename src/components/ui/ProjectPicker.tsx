@@ -43,6 +43,10 @@ export default function ProjectPicker({
     inputRef.current?.focus()
   }, [])
 
+  // 弹层开着时 projects 可能被 loadProjects 刷新变短：高亮下标越界会让 Enter / 高亮都失效，
+  // 所以下标按当前列表长度夹一次（渲染期派生，不额外加 effect）
+  const activeIndex = Math.min(index, Math.max(items.length - 1, 0))
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -55,8 +59,10 @@ export default function ProjectPicker({
         e.preventDefault()
         setIndex((i) => Math.max(i - 1, 0))
       } else if (e.key === 'Enter') {
-        const target = items[index]
-        if (target) {
+        const target = items[activeIndex]
+        // 「当前」项目不可选（鼠标分支同样跳过）：选它只会触发一次冗余的 session.move
+        const isCurrent = !!target && !!currentDirectory && target.directory === currentDirectory
+        if (target && !isCurrent) {
           e.preventDefault()
           onPick(target.directory)
           onClose()
@@ -65,7 +71,7 @@ export default function ProjectPicker({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [items, index, onPick, onClose])
+  }, [items, activeIndex, onPick, onClose, currentDirectory])
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] px-4" role="dialog" aria-label={title}>
@@ -113,7 +119,7 @@ export default function ProjectPicker({
                   }}
                   disabled={isCurrent}
                   className={`w-full flex items-center gap-2.5 px-2.5 h-9 rounded-lg text-left cursor-pointer ${
-                    i === index && !isCurrent ? 'bg-mc-hover' : ''
+                    i === activeIndex && !isCurrent ? 'bg-mc-hover' : ''
                   } ${isCurrent ? 'opacity-50 cursor-default' : ''}`}
                   title={project.directory}
                 >

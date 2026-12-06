@@ -11,6 +11,7 @@ import { OPEN_ARCHIVED_EVENT, OPEN_PERMISSIONS_EVENT, OPEN_SESSION_DIFF_EVENT } 
 import ChatHeader from './ChatHeader'
 import ChatStatusBar from './ChatStatusBar'
 import MessageList from './MessageList'
+import PermissionDialog from './PermissionDialog'
 import MessageInput from './MessageInput'
 import EmptyState from './EmptyState'
 
@@ -69,7 +70,13 @@ export default function ChatView() {
             </div>
           </div>
 
-          {showEmpty ? <EmptyState /> : <MessageList />}
+          {/* 权限弹窗挂在消息区容器上，而不是 MessageList 内部：
+              空态（当前会话还没有消息）时 MessageList 不渲染，挂在里面就弹不出来 ——
+              定时任务的 shell 动作、后台任务都可能在这种时候请求授权 */}
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            {showEmpty ? <EmptyState /> : <MessageList />}
+            <PermissionDialog />
+          </div>
           <MessageInput />
         </div>
       </div>
