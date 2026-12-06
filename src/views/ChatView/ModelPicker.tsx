@@ -22,6 +22,7 @@ import { isElectron, getAPI } from '@/lib/ipc'
 import type { ZenCatalogEntry } from '@/lib/xiakeTypes'
 import { OPEN_MODEL_PICKER_EVENT, goProviderSettings } from '@/lib/guides'
 import Spinner from '@/components/ui/Spinner'
+import { pickAppliedOptions } from './modelOptions'
 
 interface ModelOption {
   providerId: string
@@ -59,6 +60,12 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   // 宿主起得比页面慢时，6 次重试都拿不到目录就先认兜底模板；挂一个延迟重试，别让「未选择」粘住
   const [reloadTick, setReloadTick] = useState(0)
   const retryRef = useRef(0)
+  // 并发加载守卫：serverStatus / lastError 变化会重跑 loadModels，旧请求可能比新请求晚完成
+  //（兜底目录要发网络请求），晚到的旧结果不许覆盖新结果 —— 真机实测：启动后模型已自动选好，
+  // 界面却显示「选择模型」、弹层里只剩模板模型
+  const loadSeqRef = useRef(0)
+  // 上一次拿到的内核目录：兜底目录（模板 / 动态拉取）不许把它盖掉
+  const kernelOptionsRef = useRef<ModelOption[]>([])
   const aliveRef = useRef(true)
   useEffect(() => () => { aliveRef.current = false }, [])
   const [freeNote, setFreeNote] = useState('')
@@ -95,8 +102,12 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   }, [pickerOpen])
 
   const loadModels = async () => {
+    // 每次加载领一个序号：只有最后一次加载有资格写状态 / 挑缺省
+    const seq = ++loadSeqRef.current
+    const stale = () => seq !== loadSeqRef.current
     // 失败记忆先读回来（重启后不再重试已知坏模型），再挑缺省
     await initFreeModelState()
+    if (stale()) return
     // OpenCode Zen 实时目录：免费模型的能力（工具 / 推理 / 视觉）与「是否已下架」都靠它。
     // 拿不到就按未知处理 —— 退回「不按能力过滤」，绝不能因为一次网络失败把模型全判死。
     const zen = new Map<string, ZenCatalogEntry>()
@@ -106,11 +117,13 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
         if (r.ok && r.data) for (const m of r.data) zen.set(m.id, m)
       }
     } catch { }
-    const list: ModelOption[] = []
+    if (stale()) return
+    let list: ModelOption[] = []
 
     if (serverConnected) {
       // 宿主可能还没起好，或正处在 setAuth 的重启窗口（目录短暂返回空），重试几次拿全
       for (let attempt = 0; attempt < 6; attempt++) {
+        if (stale()) return
         try {
           const [models, providers] = await Promise.all([
             getEngine().listModels(),
@@ -143,15 +156,18 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
       }
       if (list.length > 0) {
         retryRef.current = 0
-      } else if (retryRef.current < 5) {
-        // 兜底目录只是临时的：过 3 秒再要一次内核目录，最多 5 次（约 15 秒）
+      } else if (retryRef.current < 40) {
+        // 兜底目录只是临时的：前 5 次每 3 秒再要一次内核目录，之后放慢到 15 秒，合计约 9 分钟 ——
+        // 宿主挂着一堆 MCP 启动时目录可能来得慢，不能试几次就永久停在兜底目录
         retryRef.current += 1
-        setTimeout(() => { if (aliveRef.current) setReloadTick((t) => t + 1) }, 3000)
+        const delay = retryRef.current <= 5 ? 3000 : 15000
+        setTimeout(() => { if (aliveRef.current) setReloadTick((t) => t + 1) }, delay)
       }
     }
 
     // 内核目录拿不到（离线 / 宿主未起）时退回模板与动态拉取，仅文本可用
     if (list.length === 0) {
+      if (stale()) return
       try {
         const dynamicProviders = await fetchDynamicModels()
         for (const dp of dynamicProviders) {
@@ -170,12 +186,19 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
       } catch { }
     }
 
+    if (stale()) return
+
+    // 内核目录优先：兜底目录不许盖掉已经拿到的内核目录（见 modelOptions.pickAppliedOptions）
+    list = pickAppliedOptions(list, kernelOptionsRef.current)
+    if (list.some((o) => o.source === 'kernel')) kernelOptionsRef.current = list
+
     setOptions(list)
     // 上报内核目录里的可用模型数：0 表示用户还没配置任何能用的模型，状态条据此出引导
     setAvailableModelCount(serverConnected ? list.filter((o) => o.source === 'kernel').length : null)
     // 免费额度状态与「用户是否手动选过模型」无关：弹层顶部的提示要一直准确
     setFreeNote(freeModelsAvailable() ? '' : '今日额度已用完')
 
+    if (stale()) return
     // ── 缺省模型：能力过滤 + 偏好名单（见 freeModelState.rankFreeModels）──
     // 免费模型优先（开箱即用）；官方免费端点会因每日额度 / 地区限制 / 下架而失效，
     // 失败过就记住（落盘，重启不重试），下次自动退到下一个可用免费模型，再退到已配置 Key 的 Provider。
@@ -224,6 +247,7 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
     const kernelDefault = defOpt && !hasModelFailed(defOpt.providerId, defOpt.modelId) ? defOpt : undefined
     const picked = freeOpt ?? kernelDefault ?? keyed ?? (currentModel ? undefined : kernelOpts[0])
     if (!picked) return
+    if (stale()) return
     if (picked.providerId === currentProvider && picked.modelId === currentModel) return
     if (curDead && currentModel) {
       const why = !freeModelsAvailable() ? '免费额度已用完' : curOpt?.gone ? '已从官方目录下架' : '刚才请求失败'
@@ -258,7 +282,9 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   const isActive = (opt: ModelOption) => currentProvider === opt.providerId && currentModel === opt.modelId
 
   const activeOption = options.find(isActive)
-  const displayName = activeOption?.label || '选择模型'
+  // 目录里没找到当前模型（目录还在路上 / 目录抖动）时别显示「选择模型」：
+  // 模型其实已经选好了，退回显示原始 id 才不会让人以为没选
+  const displayName = activeOption?.label || (currentModel || '选择模型')
 
   const isCompact = variant === 'compact'
 
@@ -272,7 +298,7 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
             ? 'h-7 px-2 text-xs hover:bg-mc-hover'
             : 'px-2.5 py-1.5 text-xs border border-mc-border-subtle hover:border-mc-border')
         }
-        title={`当前: ${activeOption ? `${activeOption.providerId}/${activeOption.modelId}` : '未选择'}`}
+        title={`当前: ${activeOption ? `${activeOption.providerId}/${activeOption.modelId}` : currentModel ? `${currentProvider}/${currentModel}` : '未选择'}`}
       >
         <Circle
           size={isCompact ? 7 : 9}
