@@ -28,6 +28,8 @@ export const OPEN_SESSION_DIFF_EVENT = 'xiake:open-session-diff'
 export const OPEN_PERMISSIONS_EVENT = 'xiake:open-permissions'
 /** 已归档会话 */
 export const OPEN_ARCHIVED_EVENT = 'xiake:open-archived'
+/** 新建对话：图标轨的 + 与对话栏共用同一个「选项目」入口 */
+export const NEW_CHAT_PICKER_EVENT = 'xiake:new-chat-picker'
 
 export function openSessionDiff() {
   window.dispatchEvent(new CustomEvent(OPEN_SESSION_DIFF_EVENT))
@@ -35,6 +37,11 @@ export function openSessionDiff() {
 
 export function openPermissions() {
   window.dispatchEvent(new CustomEvent(OPEN_PERMISSIONS_EVENT))
+}
+
+/** 从别处触发「新建对话」：弹项目选择（没有项目时直接建） */
+export function openNewChatPicker() {
+  window.dispatchEvent(new CustomEvent(NEW_CHAT_PICKER_EVENT))
 }
 
 export function openArchivedSessions() {

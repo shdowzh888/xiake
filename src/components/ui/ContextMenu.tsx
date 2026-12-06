@@ -24,10 +24,15 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
-    document.addEventListener('mousedown', handlePointer)
-    document.addEventListener('contextmenu', handlePointer)
-    window.addEventListener('keydown', handleKey)
+    // 延迟一拍再挂全局监听：右键触发菜单的那次 contextmenu 事件可能还在派发，
+    // 同步挂上会被同一次事件命中，菜单刚出现就被关掉（右键盘点了没反应的根因）
+    const timer = setTimeout(() => {
+      document.addEventListener('mousedown', handlePointer)
+      document.addEventListener('contextmenu', handlePointer)
+      window.addEventListener('keydown', handleKey)
+    }, 0)
     return () => {
+      clearTimeout(timer)
       document.removeEventListener('mousedown', handlePointer)
       document.removeEventListener('contextmenu', handlePointer)
       window.removeEventListener('keydown', handleKey)

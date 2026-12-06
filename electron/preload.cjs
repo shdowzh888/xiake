@@ -8,6 +8,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sessionList: (opts) => ipcRenderer.invoke('engine:session:list', opts),
     sessionDiff: (args) => ipcRenderer.invoke('engine:session:diff', args),
     sessionCreate: (opts) => ipcRenderer.invoke('engine:session:create', opts),
+    sessionMove: (args) => ipcRenderer.invoke('engine:session:move', args),
+    projectList: () => ipcRenderer.invoke('engine:project:list'),
+    projectUpdate: (args) => ipcRenderer.invoke('engine:project:update', args),
     sessionGet: (sessionID) => ipcRenderer.invoke('engine:session:get', sessionID),
     sessionUpdate: (sessionID, data) => ipcRenderer.invoke('engine:session:update', sessionID, data),
     sessionDelete: (sessionID) => ipcRenderer.invoke('engine:session:delete', sessionID),
@@ -46,6 +49,38 @@ contextBridge.exposeInMainWorld('electronAPI', {
     mcpList: () => ipcRenderer.invoke('engine:mcp:list'),
     mcpSave: (server) => ipcRenderer.invoke('engine:mcp:save', server),
     mcpRemove: (name) => ipcRenderer.invoke('engine:mcp:remove', name),
+    // 定时任务（内核自动化）：一次性 / 间隔 / cron / MCP 事件触发
+    automation: {
+      list: () => ipcRenderer.invoke('engine:automation:list'),
+      create: (input) => ipcRenderer.invoke('engine:automation:create', input),
+      get: (automationID) => ipcRenderer.invoke('engine:automation:get', automationID),
+      pause: (automationID) => ipcRenderer.invoke('engine:automation:pause', automationID),
+      resume: (automationID) => ipcRenderer.invoke('engine:automation:resume', automationID),
+      run: (automationID) => ipcRenderer.invoke('engine:automation:run', automationID),
+      delete: (automationID) => ipcRenderer.invoke('engine:automation:delete', automationID),
+    },
+    // 插件：安装 / 移除 / 启用靠改 opencode.jsonc 的 plugins 数组，内核负责装包与加载
+    plugin: {
+      list: () => ipcRenderer.invoke('engine:plugin:list'),
+      check: () => ipcRenderer.invoke('engine:plugin:check'),
+      update: (targets) => ipcRenderer.invoke('engine:plugin:update', targets),
+      gui: (id) => ipcRenderer.invoke('engine:plugin:gui', id),
+      config: () => ipcRenderer.invoke('engine:plugin:config'),
+      install: (entry) => ipcRenderer.invoke('engine:plugin:install', entry),
+      remove: (id) => ipcRenderer.invoke('engine:plugin:remove', id),
+      setEnabled: (payload) => ipcRenderer.invoke('engine:plugin:setEnabled', payload),
+    },
+    // 后台任务 / 用量 / 权限规则 / 图片生成
+    job: {
+      list: () => ipcRenderer.invoke('engine:job:list'),
+    },
+    sessionStats: (sessionID) => ipcRenderer.invoke('engine:session:stats', sessionID),
+    usageLimits: () => ipcRenderer.invoke('engine:usage:limits'),
+    permissionRules: () => ipcRenderer.invoke('engine:permission:rules'),
+    permissionRuleSave: (rules) => ipcRenderer.invoke('engine:permission:rule:save', rules),
+    generateImage: (input) => ipcRenderer.invoke('engine:generate:image', input),
+    // 桌面通知（托盘后台运行时提醒用户）
+    notify: (title, body) => ipcRenderer.invoke('notify', { title, body }),
     onEvent: (callback) => {
       const handler = (_event, payload) => callback(payload)
       ipcRenderer.on('engine:event', handler)
@@ -83,6 +118,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // === 原生功能 ===
   native: {
     openDirectory: () => ipcRenderer.invoke('native:openDirectory'),
+    pathExists: (path) => ipcRenderer.invoke('native:pathExists', path),
     openFile: (filters) => ipcRenderer.invoke('native:openFile', filters),
     showItemInFolder: (path) => ipcRenderer.invoke('native:showItemInFolder', path),
     // 从 DataTransfer.files / clipboard File 拿到磁盘绝对路径

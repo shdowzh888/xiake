@@ -19,6 +19,7 @@ import type {
   KernelModelInfo,
   KernelCommandInfo,
   KernelAgentInfo,
+  KernelProject,
   HealthResponse,
   PermissionReply,
   KernelPermissionRule,
@@ -54,7 +55,12 @@ export interface EngineClient {
 
   // === Session API ===
   listSessions(opts?: { archived?: boolean }): Promise<SessionInfo[]>
-  createSession(opts?: { title?: string; parentID?: string; contextFrom?: string }): Promise<SessionInfo>
+  createSession(opts?: { title?: string; parentID?: string; contextFrom?: string; directory?: string }): Promise<SessionInfo>
+  /** 把会话挪到另一个项目目录（内核 session.move，真正切换 cwd） */
+  moveSession(sessionID: string, directory: string): Promise<{ ok: boolean; error?: string }>
+  /** 内核项目目录清单（project.list） */
+  listProjects(): Promise<{ ok: boolean; data: KernelProject[]; error?: string }>
+  updateProject(projectID: string, data: { name?: string }): Promise<{ ok: boolean; data?: KernelProject | null; error?: string }>
   getSession(sessionID: string): Promise<SessionInfo>
   updateSession(sessionID: string, data: { title?: string; permissions?: KernelPermissionRule[]; archived?: boolean }): Promise<SessionInfo>
   deleteSession(sessionID: string): Promise<void>

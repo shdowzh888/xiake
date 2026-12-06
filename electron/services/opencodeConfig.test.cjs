@@ -439,4 +439,59 @@ describe('agents / commands 条目构造', () => {
     expect(fresh.entry).toEqual({ template: '看 $ARGUMENTS' })
     expect(cfg.buildCommandEntry({}, { name: 'review', template: 'x', subtask: 'yes' }).error).toContain('subtask')
   })
+
+  it('plugins：安装不重复、移除按归一化标识、禁用用 - 前缀', () => {
+    // 安装：字符串条目
+    const install = cfg.buildPluginsInstall([], 'opencode-acme-plugin')
+    expect(install.changed).toBe(true)
+    expect(install.entries).toEqual(['opencode-acme-plugin'])
+
+    // 同一标识不重复加（带版本也算同一个）
+    const again = cfg.buildPluginsInstall(['opencode-acme-plugin@1.2.0'], 'opencode-acme-plugin')
+    expect(again.changed).toBe(false)
+    expect(again.entries).toEqual(['opencode-acme-plugin@1.2.0'])
+
+    // 对象条目保留 options
+    const withOpts = cfg.buildPluginsInstall([], { package: '@acme/plugin', options: { strict: true } })
+    expect(withOpts.entries).toEqual([{ package: '@acme/plugin', options: { strict: true } }])
+
+    // 移除：按归一化标识（去掉版本后缀）
+    const removed = cfg.buildPluginsRemove(['name@1.0.0', 'other'], 'name')
+    expect(removed.changed).toBe(true)
+    expect(removed.entries).toEqual(['other'])
+    expect(cfg.buildPluginsRemove(['other'], 'name').changed).toBe(false)
+
+    // 移除时顺带清掉 '-name' 禁用条目
+    expect(cfg.buildPluginsRemove(['-name', 'name'], 'name').entries).toEqual([])
+    // v1 配置的 plugin 数组登记的是包名（@openviking/opencode-plugin），内核给的是 id（openviking）：
+    // 只按 id 匹配会漏掉，包名也要认
+    expect(cfg.buildPluginsRemove(['@openviking/opencode-plugin'], 'openviking', '@openviking/opencode-plugin').entries).toEqual([])
+    expect(cfg.buildPluginsRemove(['other'], 'openviking', '@openviking/opencode-plugin').changed).toBe(false)
+
+    // 禁用：加 '-id'；启用：去掉 '-id' 并保证有正向条目
+    expect(cfg.buildPluginsEnabled(['name'], 'name', false).entries).toEqual(['name', '-name'])
+    expect(cfg.buildPluginsEnabled(['name', '-name'], 'name', true).entries).toEqual(['name'])
+    // 数组里本来就没有正向条目（插件来自目录自动发现）：启用只去掉 '-id'，
+    // 不能补一条正向条目 —— 那会让内核去装一个同名 npm 包
+    expect(cfg.buildPluginsEnabled(['-name'], 'name', true).entries).toEqual([])
+    // 禁用→启用：内容变了但长度没变，必须判定为「有变化」（用长度比较会漏掉）
+    const on = cfg.buildPluginsEnabled(['name'], 'name', false)
+    const back = cfg.buildPluginsEnabled(on.entries, 'name', true)
+    expect(back.changed).toBe(true)
+    expect(back.entries).toEqual(['name'])
+
+    // 空标识报错
+    expect(cfg.buildPluginsInstall([], '').error).toBeTruthy()
+    expect(cfg.buildPluginsRemove([], '').error).toBeTruthy()
+    expect(cfg.buildPluginsEnabled([], '', true).error).toBeTruthy()
+  })
+
+  it('plugins：归一化插件标识（去版本后缀 / scope 前缀 / git 前缀）', () => {
+    expect(cfg.normalizePluginTarget('opencode-acme-plugin')).toBe('opencode-acme-plugin')
+    expect(cfg.normalizePluginTarget('opencode-acme-plugin@1.2.0')).toBe('opencode-acme-plugin')
+    expect(cfg.normalizePluginTarget('@acme/plugin')).toBe('acme/plugin')
+    expect(cfg.normalizePluginTarget('@acme/plugin@1.2.0')).toBe('acme/plugin')
+    expect(cfg.normalizePluginTarget('github:owner/repo')).toBe('owner/repo')
+    expect(cfg.normalizePluginTarget('')).toBe('')
+  })
 })

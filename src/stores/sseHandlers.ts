@@ -329,11 +329,68 @@ export function handlePermissionReplied(
   }
 }
 
+// ── 内核白名单信号 ──
+
+/**
+ * 内核信号事件的统一入口。
+ *
+ * 这些事件只表示「有变化」，不带消息内容 —— 内容一律由渲染层轮询 message.list 取得。
+ * 目前界面还没有对应消费方（定时任务 / 插件 / 终端等视图在 Phase 1 落地），
+ * 这里安全忽略，等对应视图上线时再按事件类型分流到各自的 store。
+ */
+export function handleKernelSignal(
+  state: ChatState,
+  payload: SSEEventPayload,
+): Partial<ChatState> | null {
+  void state
+  void payload
+  return null
+}
+
 // ── 事件类型 → handler 映射表 ──
 
 type SseHandler = (state: ChatState, payload: SSEEventPayload) => Partial<ChatState> | null
 
 export const SSE_HANDLER_MAP: Record<string, SseHandler> = {
+  // 内核白名单信号：先占位，Phase 1 的各视图上线后按事件类型分流
+  'plugin.updated': handleKernelSignal,
+  'job.updated': handleKernelSignal,
+  'artifact.updated': handleKernelSignal,
+  'form.created': handleKernelSignal,
+  'form.replied': handleKernelSignal,
+  'form.cancelled': handleKernelSignal,
+  'worktree.updated': handleKernelSignal,
+  'worktree.resolved': handleKernelSignal,
+  'pty.created': handleKernelSignal,
+  'pty.updated': handleKernelSignal,
+  'pty.exited': handleKernelSignal,
+  'pty.deleted': handleKernelSignal,
+  'persistent-pty.added': handleKernelSignal,
+  'persistent-pty.updated': handleKernelSignal,
+  'persistent-pty.removed': handleKernelSignal,
+  'session.inbox.enqueued': handleKernelSignal,
+  'session.inbox.delivered': handleKernelSignal,
+  'session.inbox.cancelled': handleKernelSignal,
+  'session.inbox.delivery.changed': handleKernelSignal,
+  'session.revert.staged': handleKernelSignal,
+  'session.revert.cleared': handleKernelSignal,
+  'session.revert.committed': handleKernelSignal,
+  'session.usage.updated': handleKernelSignal,
+  'mcp.status.changed': handleKernelSignal,
+  'mcp.resources.changed': handleKernelSignal,
+  'mcp.event': handleKernelSignal,
+  'installation.update-available': handleKernelSignal,
+  'installation.updated': handleKernelSignal,
+  'vcs.branch.updated': handleKernelSignal,
+  'filesystem.changed': handleKernelSignal,
+  'skill.updated': handleKernelSignal,
+  'agent.updated': handleKernelSignal,
+  'command.updated': handleKernelSignal,
+  'config.updated': handleKernelSignal,
+  'session.tool.durable': handleKernelSignal,
+  'space.updated': handleKernelSignal,
+  'space.deleted': handleKernelSignal,
+  'space.resync': handleKernelSignal,
   'message.part.delta': handlePartDelta,
   'message.part.updated': handlePartUpdated,
   'message.part.removed': handlePartRemoved,

@@ -12,6 +12,7 @@ import ChatView from '@/views/ChatView'
 import type { ViewId } from '@/lib/types'
 
 // 非默认视图懒加载，减少首屏 JS 解析量
+const AutomationsView = lazy(() => import('@/views/AutomationsView'))
 const MemoryView = lazy(() => import('@/views/MemoryView'))
 const SkillsView = lazy(() => import('@/views/SkillsView'))
 const McpView = lazy(() => import('@/views/McpView'))
@@ -19,6 +20,7 @@ const SettingsView = lazy(() => import('@/views/SettingsView'))
 
 const viewMap: Record<ViewId, React.ComponentType> = {
   chat: ChatView,
+  automations: AutomationsView,
   memory: MemoryView,
   skills: SkillsView,
   mcp: McpView,

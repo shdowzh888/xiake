@@ -8,13 +8,6 @@ import { sendMessageFlow } from './chatFlow'
 import { pushRecentPrompt } from '@/lib/recentPrompts'
 import { safeJsonParse } from '@/lib/safeJson'
 import type { ChatErrorInfo } from '@/lib/errorTranslate'
-import {
-  createFolderId,
-  getSessionFolders,
-  removeSessionFromFolders,
-  setSessionFolders,
-  type SessionFolder,
-} from '@/lib/sessionFolders'
 import { SSE_HANDLER_MAP, applyMergedDelta } from './sseHandlers'
 import type {
   SessionInfo,
@@ -23,11 +16,68 @@ import type {
   PermissionRequest,
   FileDiff,
   DraftAttachment,
+  KernelProject,
 } from '@/lib/xiakeTypes'
 
 // === 本地 Session 追踪 ===
 const MY_SESSIONS_KEY = 'mySessionIds'
 const PINNED_SESSIONS_KEY = 'pinned-sessions'
+// 项目 = 工作目录。内核 project 表是权威来源；这里只记「用户显式添加过的目录」和本地显示名，
+// 不做任何会话归属记录 —— 归属完全由会话自己的 directory / projectID 决定。
+const PROJECT_PATHS_KEY = 'project-paths'
+const PROJECT_NAMES_KEY = 'project-names'
+const LAST_PROJECT_DIR_KEY = 'last-project-directory'
+// 被「从侧栏移除」的项目目录。内核没有 project.delete，而且项目里可能还有会话；
+// 隐藏后不再显示为项目，其中的会话回到「对话」区
+const HIDDEN_PROJECTS_KEY = 'hidden-projects'
+
+/** 侧栏项目条目：内核项目优先，本地新增的目录在内核登记前也能显示 */
+export interface KernelProjectEntry {
+  /** 内核 project id；本地新增、还没有会话的目录为空串 */
+  id: string
+  directory: string
+  name: string
+  vcs?: string
+  /** 目录是否仍然存在：被移动 / 删除后会话绑定的 location 失效 */
+  exists?: boolean
+}
+
+/** 路径归一化：统一分隔符、去尾斜杠、Windows 盘符与大小写不敏感 */
+export function normalizeDir(dir: string): string {
+  const unified = (dir || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[a-zA-Z]:/.test(unified) ? unified.toLowerCase() : unified
+}
+
+function baseName(dir: string): string {
+  const parts = normalizeDir(dir).split('/')
+  return parts[parts.length - 1] || dir
+}
+
+/**
+ * 项目显示名去重：多个项目可能同名（比如两个仓库都叫 app）。
+ * 同名时补上父目录，菜单里才不会出现两条一模一样的「移到 app」。
+ */
+export function projectUniqueLabel(project: KernelProjectEntry, all: KernelProjectEntry[]): string {
+  const sameName = all.filter((p) => p.name === project.name)
+  if (sameName.length <= 1) return project.name
+  const parts = normalizeDir(project.directory).split('/')
+  const parent = parts.length >= 2 ? parts[parts.length - 2] : ''
+  return parent ? `${project.name} · ${parent}` : project.name
+}
+
+/**
+ * 新会话默认目录：优先「上次用的项目」，但它必须仍是可见项目；
+ * 否则退回第一个可用项目，避免把新会话建到已移除/已不存在的目录。
+ */
+export function pickDefaultDirectory(state: {
+  projects: KernelProjectEntry[]
+  lastProjectDirectory: string | null
+}): string | undefined {
+  const visible = state.projects.filter((p) => p.exists !== false)
+  const last = state.lastProjectDirectory
+  if (last && visible.some((p) => normalizeDir(p.directory) === normalizeDir(last))) return last
+  return visible[0]?.directory
+}
 
 let currentAbortController: AbortController | null = null
 
@@ -60,6 +110,83 @@ async function getPinnedSessionIds(): Promise<string[]> {
 async function setPinnedSessionIds(ids: string[]) {
   if (!isElectron()) return
   await getAPI().settings.set(PINNED_SESSIONS_KEY, JSON.stringify(ids))
+}
+
+// === 项目：本地只存「添加过的目录」与显示名；会话归属由内核 directory / projectID 决定 ===
+
+async function getProjectPaths(): Promise<string[]> {
+  if (!isElectron()) return []
+  const raw = await getAPI().settings.get(PROJECT_PATHS_KEY)
+  return safeJsonParse<string[]>(raw, []).filter((p): p is string => typeof p === 'string' && !!p)
+}
+
+async function setProjectPaths(paths: string[]) {
+  if (!isElectron()) return
+  await getAPI().settings.set(PROJECT_PATHS_KEY, JSON.stringify(paths))
+}
+
+async function getProjectNames(): Promise<Record<string, string>> {
+  if (!isElectron()) return {}
+  const raw = await getAPI().settings.get(PROJECT_NAMES_KEY)
+  return safeJsonParse<Record<string, string>>(raw, {})
+}
+
+async function setProjectNames(names: Record<string, string>) {
+  if (!isElectron()) return
+  await getAPI().settings.set(PROJECT_NAMES_KEY, JSON.stringify(names))
+}
+
+async function getLastProjectDir(): Promise<string | null> {
+  if (!isElectron()) return null
+  const v = await getAPI().settings.get(LAST_PROJECT_DIR_KEY)
+  return v && v.trim() ? v : null
+}
+
+async function setLastProjectDir(dir: string) {
+  if (!isElectron()) return
+  await getAPI().settings.set(LAST_PROJECT_DIR_KEY, dir)
+}
+
+async function getHiddenProjects(): Promise<string[]> {
+  if (!isElectron()) return []
+  const raw = await getAPI().settings.get(HIDDEN_PROJECTS_KEY)
+  return safeJsonParse<string[]>(raw, []).filter((p): p is string => typeof p === 'string' && !!p)
+}
+
+async function setHiddenProjects(dirs: string[]) {
+  if (!isElectron()) return
+  await getAPI().settings.set(HIDDEN_PROJECTS_KEY, JSON.stringify(dirs))
+}
+
+/**
+ * 给会话找项目：
+ * 1. projectID 精确命中（内核按项目登记，最可靠）；
+ * 2. 内核已经给出 projectID 但不在可见项目里 → 不猜，交给「未归入项目」
+ *    （否则被移除的子项目会被父目录项目吸收）；
+ * 3. 没有 projectID 的旧会话才按目录路径兜底，取最深的根。
+ */
+export function findProjectForSession(
+  session: SessionInfo,
+  projects: KernelProjectEntry[],
+): KernelProjectEntry | undefined {
+  if (session.projectID) {
+    return projects.find((p) => p.id && p.id === session.projectID)
+  }
+  const dir = normalizeDir(session.directory)
+  if (!dir) return undefined
+  let best: KernelProjectEntry | undefined
+  let bestLen = -1
+  for (const p of projects) {
+    const root = normalizeDir(p.directory)
+    if (!root) continue
+    if (dir === root || dir.startsWith(root + '/')) {
+      if (root.length > bestLen) {
+        best = p
+        bestLen = root.length
+      }
+    }
+  }
+  return best
 }
 
 function sortSessions(sessions: SessionInfo[], pinnedIds: string[]) {
@@ -113,8 +240,12 @@ export interface ChatState {
   /** 已归档会话：内核 list({ archived: true })，只出现在归档视图，不进主列表 */
   archivedSessions: SessionInfo[]
 
-  // === 会话文件夹（手动分组，一个会话最多属于一个文件夹）===
-  sessionFolders: SessionFolder[]
+  // === 项目（= 工作目录，数据来自内核 project 表）===
+  projects: KernelProjectEntry[]
+  /** 被「从侧栏移除」的项目目录：会话不删，界面据此标「未归入项目」 */
+  hiddenProjects: string[]
+  /** 最近一次「新建对话 / 移入」用的目录，新会话默认落在它里面 */
+  lastProjectDirectory: string | null
 
   // === 消息（按 sessionID 索引）===
   messages: Record<string, MessageWithParts[]>
@@ -170,15 +301,20 @@ export interface ChatState {
   abortSession: () => Promise<void>
   replyPermission: (sessionID: string, permissionID: string, reply: 'once' | 'always' | 'reject') => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
-  createSession: (title?: string) => Promise<SessionInfo | null>
+  createSession: (title?: string, directory?: string) => Promise<SessionInfo | null>
   renameSession: (sessionID: string, title: string) => Promise<void>
   loadPinnedSessions: () => Promise<void>
   togglePinSession: (sessionID: string) => Promise<void>
-  loadSessionFolders: () => Promise<void>
-  createSessionFolder: (name: string) => Promise<void>
-  renameSessionFolder: (folderID: string, name: string) => Promise<void>
-  deleteSessionFolder: (folderID: string) => Promise<void>
-  moveSessionToFolder: (sessionID: string, folderID: string | null) => Promise<void>
+
+  // === 项目（目录型）：新建/加载/重命名/移除/移动会话 ===
+  loadProjects: () => Promise<void>
+  addProject: (directory: string) => Promise<void>
+  renameProject: (directory: string, name: string) => Promise<void>
+  removeProject: (directory: string) => Promise<void>
+  createSessionInProject: (directory: string, title?: string) => Promise<SessionInfo | null>
+  /** 只改「新会话默认目录」：输入框顶部选中项目时用，不立刻建会话 */
+  setDefaultDirectory: (directory: string) => Promise<void>
+  moveSessionToProject: (sessionID: string, directory: string) => Promise<{ ok: boolean; error?: string }>
 
   // === SSE ===
   initSSE: () => () => void
@@ -243,7 +379,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   archivedSessions: [],
 
   // === 会话文件夹 ===
-  sessionFolders: [],
+  projects: [],
+  hiddenProjects: [],
+  lastProjectDirectory: null,
 
   // === 消息 ===
   messages: {},
@@ -338,12 +476,17 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   loadSessions: async () => {
     try {
-      const myIds = await getMySessionIds()
+      // 内核离线 / 宿主重启中：保留现有列表，别把界面清成「暂无对话」
+      if (!getEngine().isConnected) return
       const pinnedIds = await getPinnedSessionIds()
-      // 内核 list() 默认返回全部会话（含归档），主列表必须显式排除，否则归档会话会回到列表里
+      // 内核 list() 默认返回全部会话（含归档），主列表必须显式排除，否则归档会话会回到列表里。
+      // 内核库是应用私有的（~/.xiake/opencode），不再按 mySessionIds 过滤：
+      // 那份 id 名单会被多实例并发写坏，导致真实会话「凭空消失」；子代理会话（有 parentID）不进主列表。
       const allSessions = await getEngine().listSessions({ archived: false })
-      const sessions = allSessions.filter((s) => myIds.has(s.id))
+      const sessions = allSessions.filter((s) => !s.parentID)
       set({ sessions: sortSessions(sessions, pinnedIds), pinnedSessionIds: pinnedIds })
+      // 会话带目录信息，项目清单跟着会话一起刷新（首次加载时内核项目表才完整）
+      void get().loadProjects()
     } catch (err) {
       console.error('loadSessions error:', err)
     }
@@ -351,9 +494,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   loadArchivedSessions: async () => {
     try {
-      const myIds = await getMySessionIds()
       const all = await getEngine().listSessions({ archived: true })
-      set({ archivedSessions: sortSessions(all.filter((s) => myIds.has(s.id)), []) })
+      set({ archivedSessions: sortSessions(all.filter((s) => !s.parentID), []) })
     } catch (err) {
       console.error('loadArchivedSessions error:', err)
     }
@@ -468,16 +610,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       await untrackSession(sessionID)
       const nextPinned = get().pinnedSessionIds.filter((id) => id !== sessionID)
       await setPinnedSessionIds(nextPinned)
-      // 会话被删掉后同步从所属文件夹摘掉；落盘失败不阻断删除本身
-      const prevFolders = get().sessionFolders
-      const nextFolders = removeSessionFromFolders(prevFolders, sessionID)
-      if (nextFolders !== prevFolders) {
-        try {
-          await setSessionFolders(nextFolders)
-        } catch (err) {
-          console.error('deleteSession (folder) error:', err)
-        }
-      }
       await getEngine().deleteSession(sessionID)
       set((state) => {
         const newSessions = state.sessions.filter((s) => s.id !== sessionID)
@@ -494,7 +626,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           sessionStatus: newStatus,
           permissionRequests: newPerms,
           pinnedSessionIds: nextPinned,
-          sessionFolders: nextFolders,
           currentSessionID: state.currentSessionID === sessionID ? null : state.currentSessionID,
         }
       })
@@ -503,13 +634,17 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
   },
 
-  createSession: async (title?: string) => {
+  createSession: async (title?: string, directory?: string) => {
     try {
-      const session = await getEngine().createSession({ title })
+      // 目录优先级：显式传入 > 上次用的项目（仍可见）> 第一个可用项目
+      const dir = directory || pickDefaultDirectory(get()) || undefined
+      const session = await getEngine().createSession({ title, directory: dir })
       await trackSession(session.id)
+      if (dir) await setLastProjectDir(dir)
       set((state) => ({
         sessions: sortSessions([session, ...state.sessions], state.pinnedSessionIds),
         currentSessionID: session.id,
+        lastProjectDirectory: dir ?? state.lastProjectDirectory,
       }))
       return session
     } catch (err) {
@@ -550,56 +685,161 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }))
   },
 
-  // === 会话文件夹 ===
+  // === 项目（目录型） ===
 
-  loadSessionFolders: async () => {
+  loadProjects: async () => {
     try {
-      const folders = await getSessionFolders()
-      set({ sessionFolders: folders })
+      const [paths, names, lastDir, hidden, kernel] = await Promise.all([
+        getProjectPaths(),
+        getProjectNames(),
+        getLastProjectDir(),
+        getHiddenProjects(),
+        getEngine().listProjects(),
+      ])
+      const kernelProjects: KernelProject[] = kernel.ok ? kernel.data : []
+      const sessions = get().sessions
+      // 内核没就绪且本地也没有项目清单时，保留上一次的项目，避免视图切换闪没
+      if (!kernel.ok && paths.length === 0 && get().projects.length > 0) return
+      const hiddenSet = new Set(hidden.map(normalizeDir))
+
+      // 候选目录 = 用户显式添加的 + 内核里「确实有我会话」的目录（过滤掉 home / 安装目录一类噪声）
+      const byDir = new Map<string, KernelProjectEntry>()
+      const addEntry = (dir: string, project?: KernelProject) => {
+        const key = normalizeDir(dir)
+        if (!key || byDir.has(key) || hiddenSet.has(key)) return
+        const display = names[key] || project?.name || baseName(dir)
+        byDir.set(key, { id: project?.id ?? '', directory: dir, name: display, vcs: project?.vcs })
+      }
+
+      for (const p of kernelProjects) {
+        const hasMine = sessions.some(
+          (s) => s.projectID === p.id || normalizeDir(s.directory) === normalizeDir(p.canonical),
+        )
+        if (!hasMine) continue
+        addEntry(p.canonical, p)
+      }
+      for (const dir of paths) {
+        const project = kernelProjects.find((p) => normalizeDir(p.canonical) === normalizeDir(dir))
+        addEntry(dir, project)
+      }
+
+      // 有会话但目录没登记的（例如旧版本建的会话）：按目录兜底成项目，避免会话在侧栏里"消失"
+      for (const s of sessions) {
+        const dir = s.directory
+        if (!dir) continue
+        const known = findProjectForSession(s, [...byDir.values()])
+        if (known) continue
+        const project = kernelProjects.find((p) => p.id === s.projectID)
+        addEntry(project?.canonical || dir, project)
+      }
+
+      const projects = [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+
+      // 有会话的目录自动并入「添加过的项目」：会话删光后项目也不会从侧栏消失，
+      // 仍可作为「移到项目」的目标
+      const mergedPaths = [...paths]
+      for (const p of projects) {
+        if (!mergedPaths.some((x) => normalizeDir(x) === normalizeDir(p.directory))) mergedPaths.push(p.directory)
+      }
+      if (mergedPaths.length !== paths.length) {
+        try {
+          await setProjectPaths(mergedPaths)
+        } catch (err) {
+          console.error('loadProjects (persist paths) error:', err)
+        }
+      }
+
+      // 目录可能被移动 / 删除：标出来，新建对话与项目操作据此提示
+      const checked = await Promise.all(
+        projects.map(async (p) => {
+          if (!isElectron()) return { ...p, exists: true }
+          const exists = await getAPI().native.pathExists(p.directory).catch(() => true)
+          return { ...p, exists }
+        }),
+      )
+      set({ projects: checked, hiddenProjects: hidden, lastProjectDirectory: lastDir })
     } catch (err) {
-      console.error('loadSessionFolders error:', err)
+      console.error('loadProjects error:', err)
     }
   },
 
-  createSessionFolder: async (name: string) => {
+  addProject: async (directory: string) => {
+    const dir = directory.trim()
+    if (!dir) return
+    const key = normalizeDir(dir)
+    const paths = await getProjectPaths()
+    if (!paths.some((p) => normalizeDir(p) === key)) {
+      await setProjectPaths([...paths, dir])
+    }
+    // 重新添加 = 取消之前的隐藏
+    const hidden = await getHiddenProjects()
+    if (hidden.some((p) => normalizeDir(p) === key)) {
+      await setHiddenProjects(hidden.filter((p) => normalizeDir(p) !== key))
+    }
+    // 添加即视为「上次用的项目」：下一次新建对话直接落在这个目录
+    await setLastProjectDir(dir)
+    set({ lastProjectDirectory: dir })
+    await get().loadProjects()
+  },
+
+  renameProject: async (directory: string, name: string) => {
     const trimmed = name.trim()
     if (!trimmed) return
-    const folder: SessionFolder = { id: createFolderId(), name: trimmed, sessionIds: [] }
-    const next = [...get().sessionFolders, folder]
-    await setSessionFolders(next)
-    set({ sessionFolders: next })
+    const key = normalizeDir(directory)
+    const names = await getProjectNames()
+    names[key] = trimmed
+    await setProjectNames(names)
+    // 内核里有这个项目就同步改名，跨设备/CLI 看到的也是新名字；失败不阻断本地显示
+    const entry = get().projects.find((p) => normalizeDir(p.directory) === key)
+    if (entry?.id) {
+      const r = await getEngine().updateProject(entry.id, { name: trimmed })
+      if (!r.ok) console.error('renameProject (kernel) error:', r.error)
+    }
+    await get().loadProjects()
   },
 
-  renameSessionFolder: async (folderID: string, name: string) => {
-    const trimmed = name.trim()
-    if (!trimmed) return
-    const current = get().sessionFolders
-    if (!current.some((f) => f.id === folderID)) return
-    const next = current.map((f) => (f.id === folderID ? { ...f, name: trimmed } : f))
-    await setSessionFolders(next)
-    set({ sessionFolders: next })
+  // 从侧栏移除项目：内核没有 project.delete（且项目里可能还有会话），
+  // 所以只隐藏该目录；其中的会话回到「对话」区，会话本身不删
+  removeProject: async (directory: string) => {
+    const key = normalizeDir(directory)
+    const paths = await getProjectPaths()
+    await setProjectPaths(paths.filter((p) => normalizeDir(p) !== key))
+    const names = await getProjectNames()
+    if (names[key]) {
+      delete names[key]
+      await setProjectNames(names)
+    }
+    const hidden = await getHiddenProjects()
+    if (!hidden.some((p) => normalizeDir(p) === key)) {
+      await setHiddenProjects([...hidden, directory])
+    }
+    await get().loadProjects()
   },
 
-  // 只删文件夹，其中的会话回到时间分组
-  deleteSessionFolder: async (folderID: string) => {
-    const current = get().sessionFolders
-    if (!current.some((f) => f.id === folderID)) return
-    const next = current.filter((f) => f.id !== folderID)
-    await setSessionFolders(next)
-    set({ sessionFolders: next })
+  createSessionInProject: async (directory: string, title?: string) => {
+    const session = await get().createSession(title, directory)
+    if (session) {
+      await setLastProjectDir(directory)
+      set({ lastProjectDirectory: directory })
+    }
+    return session
   },
 
-  // 一个会话最多属于一个文件夹：先从所有文件夹摘掉，再挂到目标
-  moveSessionToFolder: async (sessionID: string, folderID: string | null) => {
-    const stripped = get().sessionFolders.map((f) => ({
-      ...f,
-      sessionIds: f.sessionIds.filter((id) => id !== sessionID),
-    }))
-    const next = folderID
-      ? stripped.map((f) => (f.id === folderID ? { ...f, sessionIds: [...f.sessionIds, sessionID] } : f))
-      : stripped
-    await setSessionFolders(next)
-    set({ sessionFolders: next })
+  setDefaultDirectory: async (directory: string) => {
+    if (!directory.trim()) return
+    await setLastProjectDir(directory)
+    set({ lastProjectDirectory: directory })
+  },
+
+  // 移到项目 = 内核 session.move：真正把会话的 cwd 换到目标目录，不是本地记一笔归属
+  moveSessionToProject: async (sessionID: string, directory: string) => {
+    const r = await getEngine().moveSession(sessionID, directory)
+    if (!r.ok) return r
+    await setLastProjectDir(directory)
+    set({ lastProjectDirectory: directory })
+    await get().loadSessions()
+    await get().loadProjects()
+    return { ok: true }
   },
 
   // ============================================================

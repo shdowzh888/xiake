@@ -304,9 +304,32 @@ function register() {
 
   ipcMain.handle('engine:session:list', async (_e, opts) => {
     if (!host) return []
-    // archived 过滤交给内核：归档会话不该混在主列表里
-    const r = opts ? await host.session.list(opts) : await host.session.list()
-    return r.data ?? r ?? []
+    // archived 过滤交给内核；parentID: 'null' 只要根会话（子代理会话不进主列表）。
+    // 内核默认只返回最新 50 条，必须按 cursor 翻页，否则项目计数会随新会话漂移。
+    try {
+      const first = await host.session.list({ ...(opts || {}), parentID: 'null', limit: 200 })
+      const all = [...(first.data ?? first ?? [])]
+      let cursor = first.cursor?.next
+      let guard = 0
+      while (cursor && guard < 50) {
+        const page = await host.session.list({ cursor })
+        const items = page.data ?? page ?? []
+        if (!items.length) break
+        all.push(...items)
+        cursor = page.cursor?.next
+        guard++
+      }
+      // 翻页边界理论上不重复，防一手
+      const seen = new Set()
+      return all.filter((s) => {
+        if (!s?.id || seen.has(s.id)) return false
+        seen.add(s.id)
+        return true
+      })
+    } catch (e) {
+      debugError('[engine] session.list failed:', e.message)
+      return []
+    }
   })
 
   // 会话改动（session.diff）：返回 [{ file, patch, additions, deletions, status, more? }]
@@ -349,9 +372,53 @@ function register() {
 
   ipcMain.handle('engine:session:create', async (_e, opts) => {
     if (!host) throw new Error('host not running')
-    const r = await host.session.create({ title: opts?.title, parentID: opts?.parentID })
+    // location.directory：项目 = 工作目录。带上它，会话从出生就绑在项目目录上（cwd 决定工具作用域）
+    const input = { title: opts?.title, parentID: opts?.parentID }
+    if (opts?.directory) input.location = { directory: opts.directory }
+    const r = await host.session.create(input)
     const s = r.data ?? r
     return s
+  })
+
+  // 把已有会话挪到另一个项目目录：内核记录 location-switched，后续工具调用用新 cwd
+  ipcMain.handle('engine:session:move', async (_e, args) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    const { sessionID, directory } = args ?? {}
+    if (!sessionID || !directory) return { ok: false, error: 'missing sessionID or directory' }
+    try {
+      await host.session.move({ sessionID, directory })
+      return { ok: true }
+    } catch (e) {
+      debugError('[engine] session.move failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // 内核项目目录（真实工作区，来源是内核 project 表，不是渲染层自己记的名单）
+  ipcMain.handle('engine:project:list', async () => {
+    if (!host) return { ok: false, data: [], error: 'host not running' }
+    try {
+      const r = await host.project.list({})
+      return { ok: true, data: r?.data ?? r ?? [] }
+    } catch (e) {
+      debugError('[engine] project.list failed:', e.message)
+      return { ok: false, data: [], error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:project:update', async (_e, args) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    const { projectID, name } = args ?? {}
+    if (!projectID) return { ok: false, error: 'missing projectID' }
+    try {
+      const payload = { projectID }
+      if (name !== undefined) payload.name = name
+      const r = await host.project.update(payload)
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] project.update failed:', e.message)
+      return { ok: false, error: e.message }
+    }
   })
 
   ipcMain.handle('engine:session:get', async (_e, sessionID) => {
@@ -798,6 +865,267 @@ function register() {
       return { ok: true, changed: !!r.changed, restarted }
     } catch (e) {
       debugError('[engine] command remove failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // === 定时任务（automations）===
+  // 内核的自动化：一段 prompt / Code Mode 脚本 / shell 命令，按「一次性 / 间隔 / cron / MCP 事件」触发。
+  // 改状态都是单条操作，入参字段名是 automationID（不是 id）。
+  ipcMain.handle('engine:automation:list', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.experimental.automation.list()
+      return { ok: true, data: r?.data ?? r ?? [] }
+    } catch (e) {
+      debugError('[engine] automation.list failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:automation:create', async (_e, input) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.experimental.automation.create(input)
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] automation.create failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // 暂停 / 恢复 / 立即运行 / 删除 / 读取：都是按 automationID 操作的同款调用
+  function registerAutomationAction(channel, method) {
+    ipcMain.handle(channel, async (_e, automationID) => {
+      if (!host) return { ok: false, error: 'host not running' }
+      const id = typeof automationID === 'string' ? automationID.trim() : ''
+      if (!id) return { ok: false, error: '缺少自动化 ID' }
+      try {
+        const r = await host.experimental.automation[method]({ automationID: id })
+        return { ok: true, data: r?.data ?? r ?? null }
+      } catch (e) {
+        debugError('[engine] automation.' + method + ' failed:', e.message)
+        return { ok: false, error: e.message }
+      }
+    })
+  }
+  registerAutomationAction('engine:automation:get', 'get')
+  registerAutomationAction('engine:automation:pause', 'pause')
+  registerAutomationAction('engine:automation:resume', 'resume')
+  registerAutomationAction('engine:automation:run', 'run')
+  registerAutomationAction('engine:automation:delete', 'delete')
+
+  // === 插件（plugins）===
+  // 内核侧只有 list / gui / check / update —— 安装与移除不在 API 里，
+  // 得改 opencode.jsonc 的 plugins 数组（内核启动时安装缺失的包并加载）。
+  ipcMain.handle('engine:plugin:list', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.plugin.list()
+      return { ok: true, data: r?.data ?? r ?? [] }
+    } catch (e) {
+      debugError('[engine] plugin.list failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:plugin:check', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.plugin.check()
+      return { ok: true, data: r?.data ?? r ?? [] }
+    } catch (e) {
+      debugError('[engine] plugin.check failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:plugin:update', async (_e, targets) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    const list = Array.isArray(targets) ? targets.filter((t) => typeof t === 'string' && t.trim()) : []
+    try {
+      await host.plugin.update({ targets: list })
+      return { ok: true }
+    } catch (e) {
+      debugError('[engine] plugin.update failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:plugin:gui', async (_e, id) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    const pluginID = typeof id === 'string' ? id.trim() : ''
+    if (!pluginID) return { ok: false, error: '缺少插件 ID' }
+    try {
+      const r = await host.plugin.gui({ id: pluginID })
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] plugin.gui failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // plugins 数组的读与写：opencode.jsonc 的 plugins 根键
+  // 条目形态：字符串（npm 名 / 版本 / git / 本地目录）或 { package, options }
+  // 禁用用「-前缀」（上游约定：条目按顺序处理，-id 禁用，后续同 id 可再启用）
+  function readPluginsEntries() {
+    const snap = opencodeConfig.readSnapshot()
+    const raw = snap.data?.plugins
+    return Array.isArray(raw) ? raw : []
+  }
+
+  ipcMain.handle('engine:plugin:config', async () => {
+    try {
+      return { ok: true, entries: readPluginsEntries() }
+    } catch (e) {
+      debugError('[engine] plugin config read failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  async function writePluginsEntries(entries) {
+    const r = opencodeConfig.setNode(['plugins'], entries)
+    if (!r.ok) return { ok: false, error: r.error }
+    const restarted = await restartHostIfChanged(r.changed)
+    return { ok: true, changed: !!r.changed, restarted, entries }
+  }
+
+  ipcMain.handle('engine:plugin:install', async (_e, entry) => {
+    try {
+      const items = readPluginsEntries()
+      const built = opencodeConfig.buildPluginsInstall(items, entry)
+      if (built.error) return { ok: false, error: built.error }
+      if (!built.changed) return { ok: true, changed: false, entries: built.entries }
+      return await writePluginsEntries(built.entries)
+    } catch (e) {
+      debugError('[engine] plugin install failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:plugin:remove', async (_e, payload) => {
+    try {
+      // 兼容两种入参：字符串 id，或 { id, target }（target = 包的完整标识）
+      const id = typeof payload === 'string' ? payload : typeof payload?.id === 'string' ? payload.id : ''
+      const target = typeof payload === 'string' ? '' : typeof payload?.target === 'string' ? payload.target : ''
+      const items = readPluginsEntries()
+      const built = opencodeConfig.buildPluginsRemove(items, id, target)
+      if (built.error) return { ok: false, error: built.error }
+      if (!built.changed) return { ok: true, changed: false, entries: built.entries }
+      // v1 配置的 plugin 数组里也登记着插件 —— 只改 v2 的 plugins 的话，
+      // 内核会把 v1 那条重新加载回来（两个键是并集关系），所以一起清掉
+      const snap = opencodeConfig.readSnapshot()
+      const v1Raw = snap.data?.plugin
+      if (Array.isArray(v1Raw)) {
+        const v1Built = opencodeConfig.buildPluginsRemove(v1Raw, id, target)
+        if (v1Built.changed) opencodeConfig.setNode(['plugin'], v1Built.entries)
+      }
+      return await writePluginsEntries(built.entries)
+    } catch (e) {
+      debugError('[engine] plugin remove failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:plugin:setEnabled', async (_e, payload) => {
+    try {
+      const items = readPluginsEntries()
+      const built = opencodeConfig.buildPluginsEnabled(items, payload?.id, payload?.enabled !== false)
+      if (built.error) return { ok: false, error: built.error }
+      if (!built.changed) return { ok: true, changed: false, entries: built.entries }
+      return await writePluginsEntries(built.entries)
+    } catch (e) {
+      debugError('[engine] plugin setEnabled failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // === 后台任务（jobs）===
+  // 内核的后台任务：shell / subagent / image / video / codemode 五类，带状态与耗时。
+  ipcMain.handle('engine:job:list', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.experimental.job.list()
+      return { ok: true, data: r?.data ?? r ?? [] }
+    } catch (e) {
+      debugError('[engine] job.list failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // === 用量与上下文 ===
+  ipcMain.handle('engine:session:stats', async (_e, sessionID) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.experimental.session.stats(sessionID ? { sessionID } : {})
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] session.stats failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:usage:limits', async () => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.usage.limits()
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] usage.limits failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // === 权限规则（v2 的 permissions 策略数组 + 已保存授权）===
+  ipcMain.handle('engine:permission:rules', async () => {
+    try {
+      const snap = opencodeConfig.readSnapshot()
+      const rules = Array.isArray(snap.data?.permissions) ? snap.data.permissions : []
+      let saved = []
+      if (host) {
+        try {
+          const r = await host.permission.saved.list()
+          saved = r?.data ?? r ?? []
+        } catch (e) {
+          debugError('[engine] permission.saved.list failed:', e.message)
+        }
+      }
+      return { ok: true, rules, saved }
+    } catch (e) {
+      debugError('[engine] permission rules read failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  ipcMain.handle('engine:permission:rule:save', async (_e, rules) => {
+    try {
+      const list = Array.isArray(rules)
+        ? rules
+            .filter((r) => r && typeof r.action === 'string' && typeof r.resource === 'string')
+            .map((r) => ({
+              action: r.action,
+              resource: r.resource,
+              effect: r.effect === 'allow' || r.effect === 'deny' || r.effect === 'ask' ? r.effect : 'ask',
+            }))
+        : []
+      const r = opencodeConfig.setNode(['permissions'], list)
+      if (!r.ok) return { ok: false, error: r.error }
+      const restarted = await restartHostIfChanged(r.changed)
+      return { ok: true, changed: !!r.changed, restarted, rules: list }
+    } catch (e) {
+      debugError('[engine] permission rule save failed:', e.message)
+      return { ok: false, error: e.message }
+    }
+  })
+
+  // === 图片生成 ===
+  ipcMain.handle('engine:generate:image', async (_e, input) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      const r = await host.experimental.generate.image(input)
+      return { ok: true, data: r?.data ?? r ?? null }
+    } catch (e) {
+      debugError('[engine] generate.image failed:', e.message)
       return { ok: false, error: e.message }
     }
   })

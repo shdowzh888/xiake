@@ -13,7 +13,10 @@
 //   - 权限问答：permission.asked / replied
 //   - 会话重命名 / 删除
 //
-// 下方事件形状都来自 @opencode/schema 2.4.x 的定义 + 真机抓包，单测用真实样本覆盖。
+// 白名单信号（插件 / 后台任务 / 产物 / 表单 / worktree / 终端 / 消息排队 / 回滚 / 用量 /
+// MCP / 安装 / 版本控制 / 文件 / 配置面）只转发「有变化」这件事，载荷原样带出。
+//
+// 下方事件形状都来自 @opencode/schema 2.4.5 的定义 + 真机抓包，单测用真实样本覆盖。
 
 function normalizeError(e) {
   if (!e || typeof e !== 'object') return { name: 'Error', message: String(e ?? 'Unknown error'), data: { message: String(e ?? 'Unknown error') } }
@@ -38,6 +41,58 @@ function toPermissionRequest(data) {
   }
   if (source) req.tool = { messageID: source.messageID, callID: source.id }
   return req
+}
+
+// ============================================================
+// 白名单信号事件
+// ============================================================
+// 内核事件面有上百种，界面真正要消费的只是一批「信号」——
+// 它们不带内容，只需要让界面知道「有变化」。
+//
+// 命名规则：内核事件名去掉 experimental.* 前缀后即应用事件名
+// （experimental.job.updated → job.updated）。
+//
+// 内容类事件（文本 / 推理 / 工具条目 / 单步）永远不在白名单里 ——
+// 那条路是渲染层轮询 message.list，两条路同时走会重复出文出卡。
+const SIGNAL_EVENTS = {
+  'plugin.updated': 'plugin.updated',
+  'experimental.job.updated': 'job.updated',
+  'artifact.updated': 'artifact.updated',
+  'form.created': 'form.created',
+  'form.replied': 'form.replied',
+  'form.cancelled': 'form.cancelled',
+  'worktree.updated': 'worktree.updated',
+  'worktree.resolved': 'worktree.resolved',
+  'pty.created': 'pty.created',
+  'pty.updated': 'pty.updated',
+  'pty.exited': 'pty.exited',
+  'pty.deleted': 'pty.deleted',
+  'persistent-pty.added': 'persistent-pty.added',
+  'persistent-pty.updated': 'persistent-pty.updated',
+  'persistent-pty.removed': 'persistent-pty.removed',
+  'session.inbox.enqueued': 'session.inbox.enqueued',
+  'session.inbox.delivered': 'session.inbox.delivered',
+  'session.inbox.cancelled': 'session.inbox.cancelled',
+  'session.inbox.delivery.changed': 'session.inbox.delivery.changed',
+  'session.revert.staged': 'session.revert.staged',
+  'session.revert.cleared': 'session.revert.cleared',
+  'session.revert.committed': 'session.revert.committed',
+  'session.usage.updated': 'session.usage.updated',
+  'mcp.status.changed': 'mcp.status.changed',
+  'mcp.resources.changed': 'mcp.resources.changed',
+  'experimental.mcp.event': 'mcp.event',
+  'installation.update-available': 'installation.update-available',
+  'installation.updated': 'installation.updated',
+  'vcs.branch.updated': 'vcs.branch.updated',
+  'filesystem.changed': 'filesystem.changed',
+  'skill.updated': 'skill.updated',
+  'agent.updated': 'agent.updated',
+  'command.updated': 'command.updated',
+  'config.updated': 'config.updated',
+  'session.tool.durable': 'session.tool.durable',
+  'experimental.space.updated': 'space.updated',
+  'experimental.space.deleted': 'space.deleted',
+  'experimental.space.resync': 'space.resync',
 }
 
 /**
@@ -101,9 +156,22 @@ function translateEvent(ev) {
       if (sessionID && typeof requestID === 'string') out.push({ type: t, properties: { sessionID, requestID } })
       break
     }
-    default:
-      // 其余（文本 / 推理 / 工具 / 用量等）走轮询，静默丢弃
+    case 'session.status': {
+      // 内核自己的会话状态事件：{ sessionID, status: { type: 'idle' | 'busy' | 'retry' } }
+      const status = data && typeof data === 'object' ? data.status : null
+      if (sessionID && status && typeof status === 'object') {
+        out.push({ type: 'session.status', properties: { sessionID, status } })
+      }
       break
+    }
+    default: {
+      // 白名单信号：内核给了什么就带什么，不编造字段
+      const normalized = SIGNAL_EVENTS[t]
+      if (normalized && data && typeof data === 'object') {
+        out.push({ type: normalized, properties: { ...data } })
+      }
+      break
+    }
   }
   return out
 }

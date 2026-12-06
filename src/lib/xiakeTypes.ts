@@ -36,6 +36,18 @@ export interface KernelCommandInfo {
   source?: string
 }
 
+/** 内核项目：项目 = 工作目录（与 Claude Code / Codex / Cursor 的本地项目一致） */
+export interface KernelProject {
+  id: string
+  /** 项目根目录（绝对路径，会话的 directory 与它对齐） */
+  canonical: string
+  vcs?: string
+  /** 用户自定义名称；为空时界面用目录名 */
+  name?: string
+  icon?: { url?: string; override?: string; color?: string }
+  time?: { created: number; updated: number; active: number; archived?: number }
+}
+
 export interface SessionInfo {
   id: string
   slug: string
@@ -265,6 +277,7 @@ export interface MessageError {
 // ============================================================
 
 export type SSEEventPayload =
+  | KernelSignalPayload
   | MessagePartDeltaPayload
   | MessagePartUpdatedPayload
   | MessagePartRemovedPayload
@@ -287,6 +300,274 @@ export interface GlobalSSEEvent {
   workspace?: string
   payload: SSEEventPayload
 }
+
+// ============================================================
+// 内核白名单信号事件
+// ============================================================
+// 内核事件面有上百种，界面只消费其中一批「信号」事件：插件、后台任务、产物、表单、
+// worktree、终端、消息排队、回滚、用量、MCP、安装、版本控制、文件、配置面。
+//
+// 这些事件不带消息内容，只表示「有变化」—— 内容一律由渲染层轮询 message.list 取得。
+// 载荷不承诺字段：内核给了什么就带什么（properties 是宽松记录）。
+export type KernelSignalType =
+  | 'plugin.updated'
+  | 'job.updated'
+  | 'artifact.updated'
+  | 'form.created'
+  | 'form.replied'
+  | 'form.cancelled'
+  | 'worktree.updated'
+  | 'worktree.resolved'
+  | 'pty.created'
+  | 'pty.updated'
+  | 'pty.exited'
+  | 'pty.deleted'
+  | 'persistent-pty.added'
+  | 'persistent-pty.updated'
+  | 'persistent-pty.removed'
+  | 'session.inbox.enqueued'
+  | 'session.inbox.delivered'
+  | 'session.inbox.cancelled'
+  | 'session.inbox.delivery.changed'
+  | 'session.revert.staged'
+  | 'session.revert.cleared'
+  | 'session.revert.committed'
+  | 'session.usage.updated'
+  | 'mcp.status.changed'
+  | 'mcp.resources.changed'
+  | 'mcp.event'
+  | 'installation.update-available'
+  | 'installation.updated'
+  | 'vcs.branch.updated'
+  | 'filesystem.changed'
+  | 'skill.updated'
+  | 'agent.updated'
+  | 'command.updated'
+  | 'config.updated'
+  | 'session.tool.durable'
+  | 'space.updated'
+  | 'space.deleted'
+  | 'space.resync'
+
+export interface KernelSignalPayload {
+  type: KernelSignalType
+  properties: Record<string, unknown>
+}
+
+// ============================================================
+// 定时任务（内核自动化）
+// ============================================================
+
+export type AutomationTriggerType = 'at' | 'every' | 'cron' | 'event'
+export type AutomationActionType = 'prompt' | 'code' | 'shell'
+
+export interface AutomationTrigger {
+  type: AutomationTriggerType
+  // at：一次性时刻（可带时区）
+  at?: string
+  // every：间隔时长串（如 "5 minutes"）
+  every?: string
+  // cron：cron 表达式
+  cron?: string
+  // event：MCP 服务器推事件
+  server?: string
+  event?: string
+  args?: Record<string, unknown>
+  tz?: string
+}
+
+export interface AutomationAction {
+  type: AutomationActionType
+  // prompt：发给 Agent 的一段提示
+  prompt?: string
+  // code：Code Mode 脚本
+  code?: string
+  // shell：固定 shell 命令
+  command?: string
+  // prompt 的目标：现有会话或某个 subagent
+  to?: { session?: string; subagent?: string }
+  args?: unknown
+}
+
+export interface AutomationInfo {
+  id: string
+  name: string
+  projectID?: string
+  sessionID?: string
+  directory?: string
+  trigger: AutomationTrigger
+  tz?: string
+  action: AutomationAction
+  expires?: string
+  // 内核给的状态字面量随版本变，这里不写死
+  status: string
+  nextDueAt?: number
+  runCount: number
+  lastRunAt?: number
+  lastOutcome?: string
+  lastOutput?: string
+  time: { created: number; updated: number }
+}
+
+export interface AutomationCreateInput {
+  name: string
+  trigger: AutomationTrigger
+  action: AutomationAction
+  sessionID?: string
+  directory?: string
+  expires?: string
+}
+
+// ============================================================
+// 后台任务（内核 job）
+// ============================================================
+
+export type JobKind = 'shell' | 'subagent' | 'image' | 'video' | 'codemode'
+export type JobStatus = 'running' | 'completed' | 'error' | 'cancelled'
+
+export interface JobInfo {
+  kind: JobKind
+  id: string
+  sessionID: string
+  status: JobStatus
+  title?: string
+  time: { started: number; completed?: number }
+  // shell
+  shellID?: string
+  command?: string
+  // subagent
+  childSessionID?: string
+  agent?: string
+  description?: string
+  // image / video
+  path?: string
+  model?: string
+}
+
+// ============================================================
+// 用量与上下文（内核 session.stats / usage.limits）
+// ============================================================
+
+export interface TokenUsageInfo {
+  input: number
+  output: number
+  reasoning: number
+  cache: { read: number; write: number }
+}
+
+export interface SessionStatsInfo {
+  range?: { from?: number; to?: number }
+  sessions?: number
+  subagents?: number
+  prompts?: number
+  steps?: number
+  tokens?: TokenUsageInfo
+  cost?: number
+  tools?: {
+    mode?: string
+    totals?: { calls: number; succeeded: number; failed: number; unfinished: number }
+    usage?: Array<{ name: string; calls: number; succeeded: number; failed: number; unfinished: number; durationP50?: number }>
+  }
+  activity?: Array<{ date: string; steps: number }>
+  models?: Array<{ model: { id: string; providerID: string }; steps: number; tokens?: TokenUsageInfo; cost?: number }>
+}
+
+export interface UsageMeter {
+  percent: number
+  limited: boolean
+  resetsAt: number
+}
+
+export interface UsageBudgetInfo {
+  id: string
+  limit: number
+  spent: number
+  scope?: string
+  per?: string
+  coverage?: string
+  resetsAt?: number
+}
+
+export interface UsageLimitsInfo {
+  go?: {
+    rolling?: UsageMeter
+    weekly?: UsageMeter
+    monthly?: UsageMeter
+  }
+  budgets?: UsageBudgetInfo[]
+}
+
+// ============================================================
+// 权限规则（v2 的 permissions 策略数组）
+// ============================================================
+
+/** v2 的 permissions 策略条目（与上面的 v1 形状 PermissionRule 不是一回事） */
+export interface PermissionPolicy {
+  action: string
+  resource: string
+  effect: 'allow' | 'deny' | 'ask'
+}
+
+export interface PermissionSavedInfo {
+  id?: string
+  action?: string
+  resource?: string
+  effect?: string
+  [key: string]: unknown
+}
+
+// ============================================================
+// 图片生成（内核 generate.image）
+// ============================================================
+
+export interface GenerateImageInput {
+  model: { id: string; providerID: string; variant?: string }
+  prompt: string
+  images?: Array<{ data: string; mime: string; name?: string }>
+  n?: number
+  aspect?: string
+  resolution?: string
+}
+
+// ============================================================
+// 插件
+// ============================================================
+
+export type PluginSourceType = 'builtin' | 'package' | 'local' | 'sdk'
+
+export interface PluginSource {
+  type: PluginSourceType
+  // package：npm 名 / git 规格
+  target?: string
+  version?: string
+  outdated?: boolean
+  updating?: boolean
+  // local：本地目录
+  path?: string
+}
+
+export interface PluginFeatures {
+  server?: boolean
+  tui?: boolean
+  rpc?: boolean
+  gui?: boolean
+}
+
+export interface PluginState {
+  status: 'active' | 'failed'
+  error?: string
+  ref?: string
+}
+
+export interface PluginInfo {
+  id?: string
+  source: PluginSource
+  features: PluginFeatures
+  state: PluginState
+}
+
+/** opencode.jsonc 的 plugins 数组条目：字符串或 { package, options } */
+export type PluginConfigEntry = string | { package: string; options?: Record<string, unknown> }
 
 // --- Message Events ---
 
@@ -615,7 +896,7 @@ export interface HealthResponse {
 // View & Local Types (保留)
 // ============================================================
 
-export type ViewId = 'chat' | 'memory' | 'skills' | 'mcp' | 'settings'
+export type ViewId = 'chat' | 'memory' | 'skills' | 'mcp' | 'automations' | 'settings'
 
 // ============================================================
 // Draft Attachment（草稿附件，渲染端持有，未发送）

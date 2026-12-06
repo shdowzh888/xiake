@@ -424,8 +424,102 @@ function buildCommandEntry(existing, input) {
   return { name, entry: next }
 }
 
+// === plugins 数组（opencode.jsonc 的 plugins 根键）===
+// 条目形态：字符串（npm 名 / name@version / git 规格 / 本地目录）或 { package, options }
+// 禁用：条目加 '-' 前缀 —— 上游约定是「条目按顺序处理，-id 禁用，后面的同 id 可再启用」。
+// 这一段是纯逻辑（不碰文件），改动必须带单测。
+
+// 归一化插件标识：去掉 git: 前缀、版本后缀、scope 的 @，再转小写
+function normalizePluginTarget(text) {
+  let s = String(text ?? '').trim()
+  if (!s) return ''
+  s = s.replace(/^github:/, '').replace(/^git\+/, '')
+  s = s.replace(/@[^/@]+$/, '')
+  s = s.replace(/^@([^/]+)\//, '$1/')
+  return s.toLowerCase()
+}
+
+// 数组内容是否相同：长度相同但内容变了也算「变了」
+// （踩过的坑：用长度比较时，禁用→启用是 ['-id'] → [id]，长度一样被误判成「无变化」）
+function samePlugins(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+// 取条目代表的插件标识
+function pluginEntryTarget(entry) {
+  if (typeof entry === 'string') return entry
+  if (entry && typeof entry === 'object' && typeof entry.package === 'string') return entry.package
+  return ''
+}
+
+// 安装：同标识已存在就不重复加
+function buildPluginsInstall(entries, entry) {
+  const list = Array.isArray(entries) ? entries.slice() : []
+  const text = pluginEntryTarget(entry).trim()
+  if (!text) return { entries: list, changed: false, error: '插件标识不能为空' }
+  const wanted = normalizePluginTarget(text)
+  const exists = list.some((it) => {
+    if (typeof it === 'string' && it.startsWith('-')) return false
+    return normalizePluginTarget(pluginEntryTarget(it)) === wanted
+  })
+  if (exists) return { entries: list, changed: false }
+  const next =
+    entry && typeof entry === 'object'
+      ? [...list, { package: text, ...(entry.options ? { options: entry.options } : {}) }]
+      : [...list, text]
+  return { entries: next, changed: !samePlugins(list, next) }
+}
+
+// 移除：按归一化标识删；顺带清掉对应的 '-id' 禁用条目
+//
+// target 是包的完整标识（如 @openviking/opencode-plugin），id 是内核给的插件 id（如 openviking）。
+// v1 配置的 plugin 数组里登记的是包名，只按 id 匹配会漏掉 —— 两个都要认。
+function buildPluginsRemove(entries, id, target) {
+  const list = Array.isArray(entries) ? entries.slice() : []
+  const key = String(id ?? '').trim()
+  if (!key) return { entries: list, changed: false, error: '缺少插件 ID' }
+  const wanted = [normalizePluginTarget(key)]
+  const pkg = String(target ?? '').trim()
+  if (pkg) wanted.push(normalizePluginTarget(pkg))
+  const hit = (text) => {
+    const norm = normalizePluginTarget(text)
+    return wanted.some((w) => norm === w || norm.endsWith('/' + w))
+  }
+  const next = list.filter((it) => {
+    const text = pluginEntryTarget(it)
+    if (!text) return true
+    if (text.startsWith('-')) return !hit(text.slice(1))
+    return !hit(text)
+  })
+  return { entries: next, changed: !samePlugins(list, next) }
+}
+
+// 启用 / 禁用：禁用加 '-id'；启用只去掉 '-id' 标记
+//
+// 启用时**不补正向条目**：插件可能来自 .opencode/plugins/ 目录自动发现（本来就不在数组里），
+// 补一条正向条目会让内核去装一个同名 npm 包。数组里本来就有正向条目的，原样保留。
+function buildPluginsEnabled(entries, id, enabled) {
+  const list = Array.isArray(entries) ? entries.slice() : []
+  const key = String(id ?? '').trim()
+  if (!key) return { entries: list, changed: false, error: '缺少插件 ID' }
+  const disabledKey = '-' + key
+  const hasDisable = list.some((it) => typeof it === 'string' && it === disabledKey)
+  if (enabled === false) {
+    if (hasDisable) return { entries: list, changed: false }
+    const next = [...list, disabledKey]
+    return { entries: next, changed: !samePlugins(list, next) }
+  }
+  const next = list.filter((it) => !(typeof it === 'string' && it === disabledKey))
+  return { entries: next, changed: !samePlugins(list, next) }
+}
+
 module.exports = {
   OPENCODE_BASE_URLS,
+  normalizePluginTarget,
+  pluginEntryTarget,
+  buildPluginsInstall,
+  buildPluginsRemove,
+  buildPluginsEnabled,
   memoryStore,
   planConfig,
   collectChanges,

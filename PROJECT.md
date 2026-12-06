@@ -1165,7 +1165,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 - **安装包仍超码云单文件上限 3.9MB**：v1.7.2 瘦身后 Windows 包 108.7MB（上限 104.9MB）。余下几乎全是 Electron 自身载荷 —— NSIS 压缩级别调到 maximum 体积不变；内核 bundle 压缩后只占约 3MB（minify 也只再省 0.75MB，不值得冒反射 / 可读性的风险）。还能动的只有裁剪 Electron 可选 DLL（`dxcompiler.dll` / `vk_swiftshader.dll` / `d3dcompiler_47.dll` / `ffmpeg.dll`，压缩后合计约 10MB，需 `afterPack` 钩子，有渲染降级风险）或分卷 / 直链分发，待定
 - **lint warning 95 条**（多为 `any` + react-hooks 规则）：按「宽松模式、逐步收紧」策略处理（eslint.config.js 注释），warning 清零另开议题
 - **无入库的 e2e/集成测试**：打包后行为（协议加载、事件流、更新器）依赖手动验证。v1.7.2 的单测（`opencodev2.test.ts` / `opencodeConfig.test.cjs` / `opencodeEvents.test.cjs`）都 mock 了内核；真机回归靠一次性 CDP 脚本驱动打包版（多轮对话 / 工具 / 权限 / 停止），脚本未入库
-- **会话不跨重启保留**：内嵌宿主不带参数调用 `OpenCode.create()`，内核库是内存库（实测换进程后 `session.list` 为空），`mySessionIds` 追踪名单因此全是悬空 id。修法是给 `create()` 传 `database: { path }`（落 `~/.xiake/`），要带上「打开失败回退内存库」的兜底与重启回归，属于产品决策，未在 v1.7.2 处理
+- **会话持久化已修、兜底未做**：`opencodeHost.cjs` 现在带 `database: { path }` 调用 `OpenCode.create()`，内核库落 `~/.xiake/opencode/opencode.db`（本条原描述「内存库 / 会话不跨重启保留」已过时）。仍缺「打开失败回退内存库」的兜底与重启回归，待补
 - **权限弹窗遮挡输入区**：`PermissionDialog` 固定在右下角，会盖住模型选择与停止按钮（v1.7.2 之前弹窗从未出现过，布局没被看到过）
 - **文本非逐字流式**：回复由 `message.list` 轮询回放（1.5s 一拍整段刷新）。接上流式需要让轮询跳过已有流式 part 的消息，见 v1.7.2 小节
 - **正文同步滞后**：第 1–9 章仍是旧 fork 时代架构存档（文首已标注），改动信息以 changelog 为准
@@ -1224,9 +1224,12 @@ window.__ZUSTAND__ = useChatStore.getState()
 
 **退出确认框行为约定**
 
-- 窗口关闭按钮（X）→ **弹确认框**（保留产品决策，不改成静默退出）。
-- 程序化退出（Cmd+Q / 自动更新 `quitAndInstall`）→ **静默退出不弹框**：自动更新重装必须能直接退出，macOS 惯例亦如此。
+- 窗口关闭按钮（X）→ **弹三选一确认框**（退出应用 / 最小化到托盘 / 取消；保留产品决策，不改成静默退出）。
+- 设置「后台运行」（`keep-running-in-background` = `'true'`）→ 关闭按钮**直接缩到托盘、不弹框**。托盘常驻，右键菜单「显示窗口 / 退出应用」；托盘不可用时回落成弹框（否则用户点了缩托盘就找不回窗口）。
+- 程序化退出（Cmd+Q / 自动更新 `quitAndInstall`）→ **静默退出不弹框**：自动更新重装必须能直接退出，macOS 惯例亦如此。自动更新那次退出由 `isUpdating` 标记豁免，`before-quit` 不拦截 `quitAndInstall` 的退出流程。
 - `before-quit` 先置 `isQuitting` 再 `cleanupAll()`：目的是避免 close 事件重复弹框、`cleanupAll()` 双跑（双跑才是真 bug），不是为了让所有退出路径都静默。
+- `cleanupAll()` 改成**异步单例**：`stopHost()` 是 async，必须等内核宿主真正停下再关数据库；退出路径统一 `cleanupAll().then(() => app.quit())`。
+- 托盘图标：打包后 `build/` 不进 asar，靠 `package.json` 的 `extraResources` 把 `build/icon.ico` 拷到 resources 根目录（单一来源，仓库里不再放二进制副本）。
 
 > **已过时**：旧 HTTP/SSE 客户端（`src/lib/` 下的客户端模块）已删除。当前事件流由主进程 `electron/services/opencodeHost.cjs` 订阅 SDK 事件、翻译后经 `engine:event` 桥接到渲染层，连接生命周期由宿主负责；下面这段保留作历史参考。
 
@@ -1408,7 +1411,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - v2 事件信封是 `{ id, created, type, location?, data, durable? }`，载荷在 `data`；权限请求是 `{ id, sessionID, action, resources, save?, metadata?, source? }`
 - `session.update` / `permission.reply` / `session.remove` 在 SDK 里没有返回值；`permission.reply` 的答复字段叫 `decision`
 - 工具条目在 `message.list` 里的 `id`（`call_xxx`）从 running 到 completed 不变
-- 内嵌宿主不带参数调用 `OpenCode.create()`，内核库是**内存库**（`:memory:`）：实测换一个进程后 `session.list` 为空。会话不跨重启保留，见 11.5
+- 内嵌宿主不带参数调用 `OpenCode.create()`，内核库是**内存库**（`:memory:`）：实测换一个进程后 `session.list` 为空。会话不跨重启保留，见 11.5（**该结论已过时**：现在带 `database: { path }` 落盘到 `~/.xiake/opencode/opencode.db`）
 
 **核心变更：**
 
@@ -1436,3 +1439,161 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 **已知问题（未在本次处理）：** 会话不跨重启保留（内存库，见 11.5）；权限弹窗固定在右下角，会盖住输入框右侧的模型选择与停止按钮（弹窗此前从未出现过，布局没被看到过）；文本是 1.5s 一拍的整段刷新而非逐字流式。
 
 **同批清理：** 删除 `scripts/build-opencode.cjs` 与 `npm run opencode:build`（会清空 `opencode-dist/`）、一次性补丁脚本 `patch-builtin-shim.cjs`、`build-sdk-bundle.cjs` 里从未注册的 `builtinShimPlugin` 与 `globalThis` 上的旧 require 垫片变量（bundle 内零引用）；过时文案（「旧 fork 内核服务」「终端会话」）；`release.cjs` 补 `--publish never`；文档更正（改名自 v1.7.0 起、README 技术栈与功能描述、v1.7.1 归档范围）。
+
+---
+
+## 未发布 — 功能入口补齐 Phase 0（2026-12-06）
+
+**背景**：项目盘点发现内核（opencode v2）能力远大于应用暴露面——SDK 客户端 30+ 个 API 分组，宿主只用了 13 个左右，用户点名的「定时任务」「插件」在内核里都是一等公民，缺的纯粹是入口。方案见 `FEATURE-GAP-PLAN.md`（4 项决策已定稿：托盘后台 / 升 SDK / 完整交互终端 / Phase 1 两线并行）。
+
+**内核升级**
+
+- `@opencode/sdk` 2.4.2 → 2.4.5（package.json + lockfile），`scripts/build-sdk-bundle.cjs` 重建 `opencode-dist/sdk.mjs`。
+- 客户端 API 逐组比对：**无破坏性变更**。2.4.5 把 `session` / `event` 标为 deprecated 但未移除，宿主现用调用（`host.session.*`、`host.events.subscribe()`、`host.message.list`、`host.permission.saved.*` 等）全部有效。
+- 新增能力：`automation.run`、`job.cancel`、`session.form.{create,get,reply,cancel}`、`persistentPty.shutdown`、`experimental.mcp.*`、`experimental.file.*`、`experimental.browser.tunnel`、`experimental.space.*`、流式 `session.log`。
+- 未变：`plugin` 仍只有 list/gui/check/update → 插件安装与移除依然只能改 `opencode.jsonc` 的 `plugins` 数组。
+
+**托盘与后台运行**
+
+- 窗口关闭弹三选一（退出应用 / 最小化到托盘 / 取消）；新增设置「后台运行」（`keep-running-in-background`），开启后关闭按钮直接缩托盘不弹框。
+- 托盘常驻，右键「显示窗口 / 退出应用」；托盘图标经 `extraResources` 从 `build/icon.ico` 单源供给（不再在仓库里放二进制副本）。
+- `cleanupAll()` 改异步单例，等 `stopHost()` 真停下再关库；`before-quit` 对自动更新（`isUpdating`）豁免；`window-all-closed` 置 `isQuitting`，修掉 `cleanupAll()` 双跑。
+- 端到端验证：主进程语法检查通过、托盘创建与三选一弹框走通（dev 态真机运行实证，全程 0 ERROR）。
+
+**事件层扩容（Phase 0）**
+
+- 主进程 `opencodeEvents.cjs` 加白名单信号，共 39 类：插件 / 后台任务 / 产物 / 表单 / worktree / 终端 / 消息排队 / 回滚 / 用量 / MCP / 安装 / 版本控制 / 文件 / 配置面 / 工具持久标记 / 协作空间。载荷原样带出，不编造字段；`experimental.*` 去掉前缀做归一化（`experimental.job.updated` → `job.updated`、`experimental.mcp.event` → `mcp.event`、`experimental.space.*` → `space.*`）。
+- 内核自己的 `session.status` 事件单独归一化成界面认识的 `{ sessionID, status }` 形状。
+- 渲染层 `SSEEventPayload` 新增 `KernelSignalPayload`（宽松载荷），`SSE_HANDLER_MAP` 注册 39 个信号入口（当前统一安全忽略，等 Phase 1 各视图上线再按事件类型分流）。
+- **内容类事件仍然不转发** —— 那条路是渲染层轮询 `message.list`，两条路同时走会重复出文出卡；单测里加了防回归断言。
+- 单测从 195 条增到 199 条（含白名单归一化、内容类不转发、未知事件丢弃）。
+
+**Phase 1：定时任务 + 插件（两线并行，已落地）**
+
+- **定时任务**：侧边栏「自动化」分组新增「定时任务」一级入口（命令面板也能搜到）。后端 `engine:automation:*`（list / create / get / pause / resume / run / delete），前端 `automationsStore` 5s 轮询 + 窗口聚焦补拉（内核没有 `automation.*` 事件）。触发器支持 at / every / cron / event，动作支持 prompt / code / shell。
+- **插件**：设置里新增「插件」tab。已装列表（来源 / 特性 / 状态 / outdated 标记）、启用禁用开关、检查更新、更新、移除、批量安装入口；**安装前强制「来源可信」确认**（插件 server 部分在宿主进程内执行任意代码）。内核只有 list / gui / check / update，安装与移除走 `opencode.jsonc` 的 `plugins` 数组（禁用 = 加 `-id` 前缀），写入后重启宿主。
+- **纯逻辑抽离**：插件数组的安装 / 移除 / 启用归一化落在 `opencodeConfig.cjs`（`buildPluginsInstall / buildPluginsRemove / buildPluginsEnabled / normalizePluginTarget`）并带单测。
+- **真机测出来的内核约束**（SDK 2.4.5 实测，文档没写）：prompt 动作必须有落点、subagent 目标必须有父会话、subagent 必须是可作子代理的 agent（primary-only 会被拒）、单条操作入参是 `automationID`、内核**没有** update 方法（编辑 = 新建 + 删除）、event 触发不能立即运行。界面与 store 都按这些约束做了兜底。
+- **验证**：typecheck / lint / test 全绿（201 通过）；并用真实内核直接跑通 automation 的 list / create / pause / resume / run / get / delete 与 plugin 的 list / check。
+
+**真机点击验收（CDP 驱动，2026-12-06）**
+
+沿用项目既有的 CDP 回归做法（11.5 提到的一次性 CDP 脚本）：`--remote-debugging-port` 起 Electron 实例，CDP 真点真填。
+
+- **定时任务全链路**：新建（间隔 + 提示 + 当前会话）→ 列表出现 → 立即运行（运行次数 +1、结果「已触发」）→ 暂停（状态「已暂停」）→ 恢复（状态「运行中」）→ 编辑（表单正确回填）→ 删除（二次确认 → 列表清空）。全部通过。
+- **插件页**：105 个内置插件正确列出；安装入口弹「来源可信」确认（自动识别来源类型「npm 包」）；取消后不写任何配置。
+
+**验收中发现并修掉的问题**
+
+1. 内置 / SDK 插件挂着「检查更新」「移除」——内置插件不在 plugins 数组里，移除无意义，检查又是全局动作 → 内置行改只读，「检查更新」提到区块头部做成一个全局入口。
+2. 定时任务在「没有打开会话」时默认落进 subagent 模式 → 改成默认「当前会话」（store 会自动建运行容器）。
+3. **插件禁用后启用不回来**：`changed` 判定用了数组长度比较，而 `['-id'] → [id]` 长度相同被误判成「无变化」不写盘 → 改成内容比较。
+4. **插件被禁用后从列表里彻底消失**：内核不加载被禁用的插件，`plugin.list` 里没有它，界面就没那一行，用户再也点不回来 → store 用配置里的 `-id` 补一条占位行（已禁用 + 开关）。
+5. **启用时不该补正向条目**：插件可能来自目录自动发现（本来就不在数组里），补一条正向条目会让内核去装同名 npm 包 → 启用只去掉 `-id` 标记。
+6. **v1 配置的 `plugin` 键**：用户配置里插件登记在 v1 的 `plugin` 数组（v2 是 `plugins`），两者是并集关系 → 移除时同时清 v1 键；并按「包名」匹配（v1 里是 `@openviking/opencode-plugin`，内核给的是 id `openviking`）。
+7. **shell 动作也要会话**：`A shell action needs a session` —— 动作是 shell / code 时同样要带 `sessionID`，不只是 prompt。
+8. **shell 动作还要过权限**：`Permission denied: shell` —— 定时任务里的 shell 动作首次运行会走权限弹窗，界面该提前说明。
+9. **code 动作的 code 是函数体**：写 `export default ...` 会被内核拒（`Exports aren't available. Return the result instead.`），要直接 `return` 结果。
+
+**验证过的内核语义**
+
+- 暂停确实拦得住调度：建一条每分钟的任务、创建后立刻暂停、等 75 秒（超过一个调度周期），`runCount` 仍是 0 → 暂停有效，不会继续触发。
+
+**Batch A：todo 面板 / 后台任务 / 桌面通知 / 图片生成 / 权限规则 / 用量额度（2026-12-06）**
+
+按调研过的主流 harness 摆放方式落的入口：
+
+- **todo 清单**：停靠在**输入框正上方**（Kilo / DeepAgents / Claude Code 1.0.98 起的共识）。数据不是 API —— 内核的 todo 是 Agent 调的工具（工具名 `todowrite`），所以从当前会话消息里取**最后一条** `todowrite` 工具 part 的 `state.input.todos`。无 todo 时整块不渲染。
+- **后台任务抽屉**：聊天工具条入口，五类（shell / subagent / image / video / codemode）+ 状态 + 耗时；订阅 `job.updated` 事件实时刷新。
+- **桌面通知**：任务从 running 变 completed / error 时弹系统通知（托盘后台的价值兑现点）。Windows 下补了 `app.setAppUserModelId`，否则通知中心显示成 "electron"、点击不聚焦窗口。
+- **图片生成**：聊天工具条 → 对话框（模型下拉按 Provider 分组 + 提示词）→ 结果转成附件**插入输入框**（不自动发送）。
+- **权限规则页**（设置 → 权限）：v2 的 `permissions` 策略数组（action / resource / effect=allow|deny|ask）增删改，保存后重启内核生效；旁边只读展示内核的「已保存授权」。
+- **用量与额度页**（设置 → 用量）：`session.stats`（token / 成本 / 工具调用 / 按模型分布）+ `usage.limits`（Go 额度三个计量 + 预算）。额度百分比两种口径（0–1 比例 / 0–100 百分数）都能正确显示。
+
+**验收中发现并修掉的问题**
+
+1. **删除最后一条权限规则后存不下去**：保存按钮跟规则列表绑在一起，列表空了就一起消失 → 把保存区移出条件块，删除后仍能保存。
+2. **规则加载完成前保存按钮就亮着**：加载期间 draft 还是空、rules 已到，dirty 误判为真 —— 用户手快点保存会把自己的规则清空 → dirty 加上 `!loading` 前置条件。
+3. **Windows 通知显示成 "electron"**：缺 `app.setAppUserModelId`。
+
+**未完成 / 待排期**
+
+- **todo 面板的端到端验证被模型额度挡住**：free 模型（subq-savant）与编码套餐（Token Plan）都撞了限额，Agent 没能调出 `todowrite`；组件逻辑与内核契约（工具名 `todowrite`、载荷在 `state.input.todos`）已逐条核对，用户会话里也没有现成的 `todowrite` 样本可比对。额度恢复后重跑一次即可。
+- **语音输入**与**内置浏览器**不在本批：内核的 `voice.session` 返回的是 transport（还要自己做麦克风采集 + STT），`experimental.browser.tunnel` 只是布尔开关（没有现成浏览器视图与导航工具）。这两项要单独排期。
+
+**待办（Phase 2）**
+
+- 完整交互终端：内核 PTY 依赖 `@lydell/node-pty`，而打包脚本把它 stub 掉了 → 需按方案附录 E 改为真实依赖（`OPENCODE_NODE_PTY_PATH` 指向），并解决原生模块打包与体积问题。
+- worktree / 回滚 / 消息排队 / 提问表单 / Artifacts 预览。
+
+## 项目 = 工作目录 + 侧栏重构（2026-12-06，未发布）
+
+**背景**：侧栏是「220px 导航 + 220px 会话列表」的双栏结构，「聊天 / 项目」在两个栏里各有一套入口；项目本身是本地 settings 里的一条假分组（名字 + 会话 id 列表），删项目只是删记录，会话归属靠人工维护 —— 用户的评价是「假归档」。
+
+**选型**：对照主流实现，编码 Agent 一致用「目录即项目」——Claude Code 的会话按目录存储、`/cd` 迁移；Codex CLI 的 cwd 即项目、resume 按目录过滤；Cursor CLI 的 chats 按目录分组；OpenCode 自身也是 `projectID + location.directory`。Claude.ai / ChatGPT 的「项目」是知识容器（文件 + 指令），适合网页版，不适合本地编码 Agent。结论：**目录型**，并且内核已经原生支持，不需要自建一套。
+
+**界面结构（定稿）**
+
+- 左侧 52px 图标轨：聊天 / 定时任务 / 记忆 / 技能 / MCP / 设置；新建对话是唯一高亮动作。
+- 268px 对话栏：项目（可整体折叠）→ 置顶 → 对话。会话行单行 32px（标题省略、时间靠右），列表独立滚动，新建与搜索固定。
+- 项目行悬停动作：`+` 在该目录新建、`…`（重命名 / 从侧栏移除）；右键同样可用。
+- 输入框卡片顶部常驻项目 chip（`📁 xiake ⌄`）：显示本条消息落哪个目录；没有会话时选中即定新会话目录，已有会话时切换走 `session.move`。
+- 项目选择统一用 `ProjectPicker`（搜索 + ↑↓ + Enter + Esc）：新建对话、右键「移到项目…」、输入框切换三处共用；项目多了不再平铺成右键菜单。
+- 文案从这版起固定为「项目 / 置顶 / 对话」，不再有「未归入项目」等试验性标签。
+
+**内核契约（已实测）**
+
+- `session.create({ location: { directory } })`：会话从创建起绑定项目目录。
+- `session.move({ sessionID, directory })`：真正切换 cwd 并落一条 location-switched 记录；返回 void。
+- `project.list()` / `project.update({ projectID, name })`：项目表按目录登记，支持改名；**没有 project.delete**。
+- `SessionInfo.location.directory` 才是目录，顶层没有 `directory`；`projectID` 在顶层。
+
+**本地持久化（settings 表）**
+
+- `project-paths`：用户显式添加过的目录（有会话的目录会自动并入）。
+- `project-names`：本地显示名（内核项目名同步写回）。
+- `last-project-directory`：新会话默认目录；目录失效时回退到第一个可用项目。
+- `hidden-projects`：被「从侧栏移除」的目录。内核删不掉项目、项目里还可能挂着会话，所以移除 = 隐藏；会话落到「对话」区并标注来源。
+
+**新增 / 调整的 IPC**
+
+- `engine:session:create` 接受 `directory` → `location.directory`。
+- `engine:session:move`（`opencodeHost.cjs`）。
+- `engine:project:list` / `engine:project:update`（`opencodeHost.cjs`）。
+- `native:pathExists`（`main.cjs`）：项目目录是否还在，界面据此标「目录缺失」并禁用新建。
+
+**本轮修掉的缺陷**
+
+1. **会话目录读错字段**：`mapSession` 读顶层 `directory`，v2 实际在 `location.directory` → 所有会话目录为空，项目分组全错、项目也建不出来。
+2. **会话「凭空消失」**：主列表按 `mySessionIds` 过滤，多实例并发会互相覆盖名单；改为展示内核真实会话（排除有 `parentID` 的子代理会话）。用户的三条「验收」会话就是因此长期不显示。
+3. **右键菜单刚开就被关**：`ContextMenu` 在 effect 里同步给 document 挂 `contextmenu` 关闭监听，触发菜单的同一次事件命中它 → 菜单出现即消失。改为 `setTimeout(0)` 延迟挂载，并在触发点 `stopPropagation`。
+4. **项目删不掉**：移除只清本地清单，加载时又因「内核里还有会话」被自动加回。改为 `hidden-projects` 隐藏。
+5. **父项目吞子项目会话**：`D:/Projects` 与 `D:/Projects/xiake` 并存时，路径匹配会把子项目会话算到父目录。改为 projectID 精确匹配优先；内核已知 projectID 但不在可见项目里时不再按路径猜。
+6. **同名项目分不清**：菜单里两条「移到 app」；走 `projectUniqueLabel`（同名补父目录名）。
+7. **新会话默认目录失效**：上次用的项目被移除 / 目录不存在时仍往里建；改为回退到第一个可用项目，Agent 模式下没有目录时先弹选择器。
+8. **离线时列表被清空**：内核未连接时仍拉列表并写回空结果，视图切换那几秒侧栏变成「暂无对话」、项目消失。`loadSessions` 在未连接时直接返回，`loadProjects` 失败时保留上一次结果。
+9. **「对话」区被空态顶掉**：空会话时整栏替换成空态，连项目一起隐藏；改为只有项目与会话都为空才显示空态。
+10. **项目计数忽多忽少 / 项目消失**：内核 `session.list` 默认只返回最新 50 条，宿主只请求了一页。新会话一多，旧会话被挤出列表，项目计数随之变小；某个项目的会话全被挤出时，该项目直接从侧栏消失。改为宿主按 `cursor.next` 翻页（每页 200、上限 50 页）并传 `parentID: 'null'` 只取根会话。项目行数字 = 该目录下的根会话数（不含归档与子代理会话；置顶会话同时计入项目与置顶区）。
+
+**验证**
+
+- `npm run typecheck` / `npm run lint`（0 error）/ `npm run test`（201 passed / 2 skipped）。
+- 内核探针：`session.create(location)` 后 projectID 正确；`session.move` 后 `location.directory` 与 projectID 同步更新；`project.list` 出现新目录。
+- 真机：双项目（`D:/Projects` + `D:/Projects/xiake`）下父子不互抢；ProjectPicker 可搜索并正确列出两个项目；项目内新建对话、右键「移到项目…」、输入框切换均走同一弹层。
+- 数据修复：把仍绑在 `D:/Projects/mimo-studio` 的三条旧会话迁到 `D:/Projects/xiake`（会话内容与 id 不变）。
+
+**已知限制**
+
+- 内核没有 `project.delete`：项目只能从侧栏隐藏，重新添加同目录即可恢复。
+- 内核以绝对路径识别项目：整个目录被改名 / 搬走后会话会失效（与 Claude Code 一致），需要 `session.move` 迁移。
+- 项目行暂不支持拖拽归组；移动统一走「移到项目…」。
+- 子代理会话（`parentID` 非空）不显示在主列表；fork 出来的会话是否带 `parentID` 取决于内核实现，若被隐藏需要再确认过滤规则。
+
+**涉及文件**
+
+- 主进程：`electron/main.cjs`（pathExists）、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`
+- 内核适配：`src/lib/engine/{types.ts,opencodev2.ts}`、`src/lib/ipc.ts`、`src/lib/xiakeTypes.ts`
+- 状态与业务：`src/stores/{chatStore.ts,chatFlow.ts,uiStore.ts}`
+- 界面：`src/components/Sidebar/index.tsx`（52px 轨道）、`src/views/ChatView/{ConversationList.tsx,MessageInput.tsx}`、`src/components/ui/ProjectPicker.tsx`（新增）、`src/components/ui/ContextMenu.tsx`、`src/lib/guides.ts`
+- 删除：`src/lib/sessionFolders.ts`、`src/components/Sidebar/SidebarGroups.tsx`、`src/components/ui/NewFolderInput.tsx`
+- 样式：`tailwind.config.js`（`conv-list` 268px，移除 `sidebar-expanded`）

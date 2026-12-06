@@ -7,13 +7,16 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   MoreHorizontal, Bot, Terminal, Minimize2, GitBranch, Cpu, Settings, Wrench, Sparkles, Brain, Search,
-  FileDiff, ShieldCheck, Archive,
+  FileDiff, ShieldCheck, Archive, Inbox, ImagePlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import { getEngine } from '@/lib/engine'
 import { openCommandPalette } from '@/components/Layout/CommandPalette'
+import JobsDrawer from '@/components/ChatView/JobsDrawer'
+import ImageGenDialog from '@/components/ChatView/ImageGenDialog'
+import { useJobsStore } from '@/stores/jobsStore'
 import { goProviderSettings, openModelPicker, openSessionDiff, openPermissions } from '@/lib/guides'
 
 const KBD = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent) ? '⌘K' : 'Ctrl K'
@@ -28,9 +31,20 @@ interface ToolRow {
 
 export default function ChatToolsMenu() {
   const [open, setOpen] = useState(false)
+  // 后台任务抽屉 / 图片生成对话框：入口在菜单里，开合状态挂在本组件
+  const [jobsOpen, setJobsOpen] = useState(false)
+  const [imageOpen, setImageOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const currentSessionID = useChatStore((s) => s.currentSessionID)
   const addToast = useUIStore((s) => s.addToast)
+  // 进行中的后台任务数：菜单里给个实时提示（store 已挂着 job.updated 订阅）
+  const runningJobs = useJobsStore((s) => s.jobs.filter((j) => j.status === 'running').length)
+  const loadJobs = useJobsStore((s) => s.load)
+
+  // 静默拉一次：既让「进行中」计数准，也给桌面通知建立对比基线（否则首次快照会误报历史任务）
+  useEffect(() => {
+    void loadJobs(true)
+  }, [loadJobs])
 
   useEffect(() => {
     if (!open) return
@@ -77,6 +91,13 @@ export default function ChatToolsMenu() {
         { key: 'diff', label: '查看改动（diff）', hint: currentSessionID ? undefined : '需先打开会话', icon: FileDiff, onClick: () => openSessionDiff() },
         { key: 'permissions', label: '权限与授权…', icon: ShieldCheck, onClick: () => openPermissions() },
         { key: 'archive', label: '归档会话', hint: currentSessionID ? undefined : '需先打开会话', icon: Archive, onClick: archive },
+        {
+          key: 'jobs',
+          label: '后台任务…',
+          hint: runningJobs > 0 ? `${runningJobs} 个进行中` : undefined,
+          icon: Inbox,
+          onClick: () => setJobsOpen(true),
+        },
       ],
     },
     {
@@ -85,6 +106,7 @@ export default function ChatToolsMenu() {
         { key: 'model', label: '切换模型', icon: Cpu, onClick: () => openModelPicker() },
         { key: 'agent', label: '切换 Agent…', icon: Bot, onClick: () => openCommandPalette('agent') },
         { key: 'command', label: '运行内核命令…', icon: Terminal, onClick: () => openCommandPalette('command') },
+        { key: 'image', label: '生成图片…', icon: ImagePlus, onClick: () => setImageOpen(true) },
       ],
     },
     {
@@ -139,6 +161,10 @@ export default function ChatToolsMenu() {
           ))}
         </div>
       )}
+
+      {/* 两个面板本体：打开时才挂载（各自管自己的数据与退订）*/}
+      {jobsOpen && <JobsDrawer onClose={() => setJobsOpen(false)} />}
+      {imageOpen && <ImageGenDialog open onClose={() => setImageOpen(false)} />}
     </div>
   )
 }

@@ -70,8 +70,7 @@ export default {
       },
       spacing: {
         sidebar: '52px',
-        'sidebar-expanded': '220px',
-        'conv-list': '220px',
+        'conv-list': '268px',
       },
       borderRadius: {
         // 桌面工具的克制口径：卡片 9–10px、控件 5–7px，不再走「大圆角」

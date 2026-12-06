@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Tray, Menu, nativeImage, Notification } = require('electron')
 const fs = require('fs')
 const path = require('path')
 
@@ -87,6 +87,130 @@ process.on('unhandledRejection', (reason) => {
 
 let mainWindow
 let isQuitting = false
+// 本次退出是否由自动更新发起：quitAndInstall 的退出流程不能被 before-quit 拦截
+let isUpdating = false
+// 托盘实例：窗口隐藏之后，唯一能把应用唤回前台的入口
+let tray = null
+// 关闭确认框是否正在等待用户选择：防止连点 X 叠出多个对话框
+let closeDialogOpen = false
+
+// 「后台运行」设置键：settings 表是字符串存储，取值 'true' / 'false'
+const KEEP_RUNNING_KEY = 'keep-running-in-background'
+
+// ============================================================
+// 托盘 / 退出三选一
+// ============================================================
+
+// 读「后台运行」开关。设置落在应用自己的 SQLite 里，主进程直接查表，
+// 不必绕 IPC —— 只有按下关闭按钮的那一刻才需要最新值。
+function isKeepRunningInBackground() {
+  try {
+    const db = getDb()
+    if (!db) return false
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(KEEP_RUNNING_KEY)
+    return row?.value === 'true'
+  } catch (e) {
+    debugError('读取后台运行设置失败:', e)
+    return false
+  }
+}
+
+// 应用图标：窗口 / 任务栏 / 托盘共用同一份来源，避免两处各写一套路径。
+// 打包后 build/ 不进 asar（package.json 的 files 只放 dist/ electron/ opencode-dist/），
+// 图标由 extraResources 拷到 resources 根目录 —— 打包态必须读 process.resourcesPath 下的 icon.ico；
+// 直接写 __dirname/../build/... 在打包后会指向 asar 内不存在的文件，窗口就没图标（实测 hIcon=0）。
+// 开发态用仓库里的 build/。拿不到就返回 null，由调用方降级，绝不抛错。
+function resolveAppIconPath() {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'icon.ico'), // 打包态：extraResources 拷出来的
+    path.join(__dirname, '../build/icon.ico'), // 开发态：多尺寸 ico（16→256，小尺寸是加粗版）
+    path.join(__dirname, '../build/icon.png'), // 开发态兜底：1024 位图
+  ]
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p
+    } catch (e) {
+      debugError('图标路径检查失败:', p, e)
+    }
+  }
+  debugError('未找到可用的应用图标，窗口/托盘将使用系统默认')
+  return null
+}
+
+// 托盘图标：拿不到就用空图标 + 记日志，绝不抛错：托盘对象本身照样要建出来。
+function resolveTrayImage() {
+  const iconPath = resolveAppIconPath()
+  if (iconPath) {
+    try {
+      const img = nativeImage.createFromPath(iconPath)
+      if (!img.isEmpty()) {
+        debugLog('托盘图标: ' + iconPath)
+        return img
+      }
+    } catch (e) {
+      debugError('托盘图标读取失败:', iconPath, e)
+    }
+  }
+  debugError('未找到可用的托盘图标，退回空图标（托盘入口可能不明显）')
+  return nativeImage.createEmpty()
+}
+
+// 托盘常驻：不管「后台运行」开关如何都建出来 ——
+// 托盘是「窗口已隐藏」之后唯一能把应用唤回前台的入口；
+// 开关只决定「关闭按钮要不要先问一句」，不影响托盘本身。
+function createTray() {
+  if (tray) return tray
+  try {
+    tray = new Tray(resolveTrayImage())
+    tray.setToolTip('暇客 Xiake')
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '显示窗口', click: () => showMainWindow() },
+      { type: 'separator' },
+      { label: '退出应用', click: () => quitApp() },
+    ]))
+    tray.on('click', () => showMainWindow())
+    tray.on('double-click', () => showMainWindow())
+    debugLog('托盘已创建')
+  } catch (e) {
+    debugError('托盘创建失败:', e)
+    tray = null
+  }
+  return tray
+}
+
+// 把主窗口唤回前台（托盘单击 / macOS 点 Dock 图标）
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    debugLog('showMainWindow: 主窗口不存在，重新创建')
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+// 缩到托盘：窗口隐藏，进程与内核宿主继续存活。
+// 没有托盘就返回 false —— 否则用户点了「最小化到托盘」就再也找不回窗口了。
+function hideToTray() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  if (!tray) {
+    debugError('hideToTray: 托盘不可用，无法隐藏窗口')
+    return false
+  }
+  mainWindow.hide()
+  debugLog('窗口已最小化到托盘，后台继续运行')
+  return true
+}
+
+// 真正的退出流程：先置 isQuitting 再清理，最后 app.quit()。
+// 置位之后 window close 事件直接放行、before-quit 也不会重复跑 cleanupAll。
+async function quitApp() {
+  if (isQuitting) return
+  isQuitting = true
+  await cleanupAll()
+  app.quit()
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -94,7 +218,7 @@ function createWindow() {
     height: 800,
     minWidth: 800,
     minHeight: 600,
-    icon: path.join(__dirname, '../build/icon.png'),
+    icon: resolveAppIconPath() || undefined,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -155,26 +279,49 @@ function createWindow() {
     debugLog(`[renderer] ${message}`)
   })
 
-  // 窗口关闭：弹确认框 → 杀干净所有进程 → 关数据库
+  // 窗口关闭按钮（X）：三选一 —— 退出应用 / 最小化到托盘 / 取消。
+  // 程序化退出（Cmd+Q、自动更新 quitAndInstall）走 before-quit，isQuitting 已置位，这里直接放行。
   mainWindow.on('close', async (e) => {
     if (isQuitting) return
     e.preventDefault()
 
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'question',
-      buttons: ['确定退出', '取消'],
-      defaultId: 0,
-      cancelId: 1,
-      title: '退出 暇客',
-      message: '确定要退出 暇客 吗？',
-      detail: '退出后将关闭所有 Agent 任务。',
-    })
+    // 已经有对话框在等选择了，这次点击直接忽略（不叠框）
+    if (closeDialogOpen) return
+    closeDialogOpen = true
+    try {
+      // 「后台运行」开启：关闭按钮直接缩到托盘，不再打扰用户
+      if (isKeepRunningInBackground()) {
+        if (hideToTray()) return
+        debugError('后台运行已开启但托盘不可用，回落到确认框')
+      }
 
-    if (response === 1) return // 用户取消
+      debugLog('close: 弹出退出确认框（退出应用 / 最小化到托盘 / 取消）')
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        buttons: ['退出应用', '最小化到托盘', '取消'],
+        defaultId: 2,
+        cancelId: 2,
+        title: '退出 暇客',
+        message: '要如何处理 暇客 ？',
+        detail: '「最小化到托盘」让应用继续在后台运行，内核定时任务与终端不会中断。',
+        noLink: true,
+      })
 
-    isQuitting = true
-    cleanupAll()
-    app.quit()
+      debugLog('close: 用户选择 ' + response)
+      if (response === 0) {
+        debugLog('close: 选择退出应用')
+        quitApp()
+      } else if (response === 1) {
+        debugLog('close: 选择最小化到托盘')
+        hideToTray()
+      } else {
+        debugLog('close: 用户取消')
+      }
+    } catch (err) {
+      debugError('关闭确认流程异常:', err)
+    } finally {
+      closeDialogOpen = false
+    }
   })
 
   // 生产环境用自定义协议加载，保证 ES module CORS 头正确
@@ -271,6 +418,17 @@ function setupIPC() {
     return result.canceled ? null : result.filePaths[0]
   })
 
+  // 项目 = 工作目录：目录被移动/删除后会话绑定的 location 会失效，界面据此标出「目录不存在」
+  ipcMain.handle('native:pathExists', async (_e, target) => {
+    if (typeof target !== 'string' || !target.trim()) return false
+    try {
+      const fs = require('fs')
+      return fs.existsSync(target) && fs.statSync(target).isDirectory()
+    } catch {
+      return false
+    }
+  })
+
   ipcMain.handle('native:openFile', async (event, filters) => {
     // 校验 filters：只接受 { name: string, extensions: string[] }[] 结构
     let safeFilters = []
@@ -299,6 +457,15 @@ function setupIPC() {
 }
 
 app.whenReady().then(async () => {
+  // Windows 通知要靠 AppUserModelID 关联到应用，否则通知中心里显示成 "electron"，
+  // 点击也不会聚焦我们的窗口（桌面通知是托盘后台跑的必备反馈）
+  if (process.platform === 'win32') {
+    try {
+      app.setAppUserModelId('com.shdwzh.xiake')
+    } catch (e) {
+      debugError('设置 AppUserModelId 失败:', e.message)
+    }
+  }
   initLogFile()
   debugLog('app.whenReady — starting initialization')
   if (profileMigration.reason !== 'no-legacy') debugLog('[app] legacy safeStorage profile: ' + JSON.stringify(profileMigration))
@@ -393,6 +560,8 @@ app.whenReady().then(async () => {
     setupIPC()
     debugLog('createWindow...')
     createWindow()
+    debugLog('createTray...')
+    createTray()
 
     // === 窗口控制 IPC（自绘三按钮调用，挂在 app 级别避免 activate 二次注册） ===
     ipcMain.handle('window:minimize', () => mainWindow?.minimize())
@@ -403,6 +572,22 @@ app.whenReady().then(async () => {
       return mainWindow.isMaximized()
     })
     ipcMain.handle('window:close', () => mainWindow?.close())
+
+    // 桌面通知：托盘后台运行时，任务完成/失败要能弹出来提醒用户
+    ipcMain.handle('notify', (_e, payload) => {
+      try {
+        if (!Notification.isSupported()) return { ok: false, error: '系统不支持通知' }
+        const title = typeof payload?.title === 'string' ? payload.title : '暇客'
+        const body = typeof payload?.body === 'string' ? payload.body : ''
+        const n = new Notification({ title, body })
+        n.on('click', () => showMainWindow())
+        n.show()
+        return { ok: true }
+      } catch (e) {
+        debugError('[notify] 发送桌面通知失败:', e.message)
+        return { ok: false, error: e.message }
+      }
+    })
     ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized() ?? false)
 
     // v1.7 起为 opencode-v2 单内核（进程内 SDK 宿主），旧版内置 CLI 不再参与运行链路。
@@ -420,33 +605,54 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow()
+    } else {
+      // 窗口还在（可能被缩到托盘了）→ 唤回前台
+      showMainWindow()
     }
   })
 })
 
-// 清理所有资源（退出时调用）
+// 清理所有资源（退出时调用）。
+// stopHost 是异步的：必须等内核宿主真正停下来再关数据库，否则内核还可能在写库，
+// 退出时抛错或留下未落盘的数据。用 Promise 单例保证只跑一次。
+let cleanupPromise = null
 function cleanupAll() {
-  // 1. 停止 OpenCode SDK 宿主（进程内，无子进程，同步即可）
-  try { opencodeHost.stopHost() } catch {}
+  if (cleanupPromise) return cleanupPromise
+  cleanupPromise = (async () => {
+    // 1. 收掉托盘（退出后不留残影）
+    try { if (tray) { tray.destroy(); tray = null } } catch {}
 
-  // 2. 关闭数据库
-  try { closeDatabase() } catch {}
+    // 2. 停止 OpenCode SDK 宿主（进程内无子进程，但要等它真的停下）
+    try { await opencodeHost.stopHost() } catch (e) { debugError('停止内核宿主失败:', e) }
+
+    // 3. 关闭数据库（必须排在宿主停止之后）
+    try { closeDatabase() } catch {}
+  })()
+  return cleanupPromise
 }
 
 app.on('window-all-closed', () => {
   if (!isQuitting && process.platform !== 'darwin') {
-    cleanupAll()
-    app.quit()
+    // 先置 isQuitting：紧接着的 app.quit() 会触发 before-quit，
+    // 不置位的话 cleanupAll 会跑两遍
+    isQuitting = true
+    cleanupAll().then(() => app.quit())
   }
 })
 
-app.on('before-quit', () => {
-  if (!isQuitting) {
-    // Cmd+Q / autoUpdater.quitAndInstall 走这里：先置位再清理，避免随后的 close
-    // 事件再次拦截弹确认框、cleanupAll 双跑
+app.on('before-quit', (e) => {
+  if (isQuitting) return
+  // 自动更新重装：quitAndInstall 要自己走完「退出 → 安装 → 重启」，
+  // 这里不能拦截退出，只把清理挂上去
+  if (isUpdating) {
     isQuitting = true
-    cleanupAll()
+    void cleanupAll()
+    return
   }
+  // Cmd+Q 等程序化退出：静默、不弹框，但要等内核宿主停下来才能真正退
+  e.preventDefault()
+  isQuitting = true
+  cleanupAll().then(() => app.quit())
 })
 
 // === 自动更新 ===
@@ -509,5 +715,7 @@ ipcMain.handle('updater:check', async () => {
 // IPC: 安装已下载的更新
 ipcMain.handle('updater:install', () => {
   if (!autoUpdater) return
+  // 标记「这次退出是为了装更新」：before-quit 不能拦截 quitAndInstall 的退出流程
+  isUpdating = true
   autoUpdater.quitAndInstall()
 })

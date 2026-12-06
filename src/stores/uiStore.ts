@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ViewId } from '@/lib/types'
 
-type SettingsTab = 'appearance' | 'providers' | 'kernel' | 'about'
+export type SettingsTab = 'appearance' | 'providers' | 'plugins' | 'permissions' | 'usage' | 'kernel' | 'about'
 
 interface UIState {
   // Navigation
@@ -13,10 +13,8 @@ interface UIState {
   setSettingsTab: (tab: SettingsTab) => void
 
   // Sidebar
-  sidebarCollapsed: boolean
   sidebarPinned: boolean
   sidebarGroups: Record<string, boolean>
-  toggleSidebar: () => void
   setSidebarPinned: (pinned: boolean) => void
   setSidebarGroup: (key: string, open: boolean) => void
 
@@ -46,10 +44,8 @@ export const useUIStore = create<UIState>()((set, get) => ({
   settingsTab: 'appearance',
   setSettingsTab: (tab) => set({ settingsTab: tab }),
 
-  sidebarCollapsed: false,
   sidebarPinned: false,
   sidebarGroups: { 最近: true, 聊天: true, 控制: true },
-  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setSidebarPinned: (pinned) => set({ sidebarPinned: pinned }),
   setSidebarGroup: (key, open) => set((s) => ({
     sidebarGroups: { ...s.sidebarGroups, [key]: open },

@@ -5,10 +5,10 @@ import { useState, useEffect } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { safeJsonParse } from '@/lib/safeJson'
 import { loadAllApiKeys, setApiKey, deleteApiKey } from '@/lib/secret'
-import { Settings as SettingsIcon, Palette, Info, Shield, CheckCircle, ChevronDown, ExternalLink, Monitor, Sun, Moon, User, Cpu } from 'lucide-react'
+import { Settings as SettingsIcon, Palette, Info, Shield, ShieldCheck, CheckCircle, ChevronDown, ExternalLink, Monitor, Sun, Moon, User, Cpu, Plug, Gauge } from 'lucide-react'
 import Logo from '@/components/ui/Logo'
 import { useThemeStore, type ThemeId } from '@/stores/themeStore'
-import { useUIStore } from '@/stores/uiStore'
+import { useUIStore, type SettingsTab as StoreTab } from '@/stores/uiStore'
 import { useChatStore, selectors } from '@/stores/chatStore'
 import { PROVIDER_TEMPLATES } from '@/config/providerTemplates'
 import { loadModelParams, saveModelParams, type ModelParamsMap, type ProviderParams } from '@/lib/modelParams'
@@ -17,9 +17,18 @@ import StatusDot from '@/components/ui/StatusDot'
 import Spinner from '@/components/ui/Spinner'
 import ViewHeader from '@/components/ui/ViewHeader'
 import Disclosure from '@/components/ui/Disclosure'
+import Switch from '@/components/ui/Switch'
 import KernelTab from './KernelTab'
+import PluginsTab from './PluginsTab'
+import PermissionsTab from './PermissionsTab'
+import UsageTab from './UsageTab'
 
-type SettingsTab = 'appearance' | 'providers' | 'kernel' | 'about'
+// 「后台运行」设置键：主进程按下关闭按钮时读同一个键，
+// 决定是直接缩到托盘（'true'）还是弹三选一确认框（'false'）
+const KEEP_RUNNING_KEY = 'keep-running-in-background'
+
+// 设置页的 tab 联合直接用 uiStore 的（权限 / 用量已并入 store 的 SettingsTab）
+type SettingsTab = StoreTab
 
 export default function SettingsView() {
   const settingsTab = useUIStore((s) => s.settingsTab)
@@ -32,6 +41,9 @@ export default function SettingsView() {
     { id: 'appearance', icon: Palette, label: '外观', tint: 'mc-tile-amber' },
     { id: 'providers', icon: Shield, label: 'Provider', tint: 'mc-tile-indigo' },
     { id: 'kernel', icon: Cpu, label: '内核', tint: 'mc-tile-violet' },
+    { id: 'plugins', icon: Plug, label: '插件', tint: 'mc-tile-sky' },
+    { id: 'permissions', icon: ShieldCheck, label: '权限', tint: 'mc-tile-coral' },
+    { id: 'usage', icon: Gauge, label: '用量', tint: 'mc-tile-sky' },
     { id: 'about', icon: Info, label: '关于', tint: 'mc-tile-teal' },
   ]
 
@@ -41,7 +53,7 @@ export default function SettingsView() {
         icon={SettingsIcon}
         tint="coral"
         title="设置"
-        sub="外观 · Provider · 内核 · 关于"
+        sub="外观 · Provider · 内核 · 插件 · 权限 · 用量 · 关于"
       />
       <div className="flex flex-1 min-h-0">
         {/* 左侧 tab 列：底材层，色块只标识「这是哪一类」 */}
@@ -69,6 +81,9 @@ export default function SettingsView() {
             {tab === 'appearance' && <AppearanceTab />}
             {tab === 'providers' && <ProvidersTab />}
             {tab === 'kernel' && <KernelTab />}
+            {tab === 'plugins' && <PluginsTab />}
+            {tab === 'permissions' && <PermissionsTab />}
+            {tab === 'usage' && <UsageTab />}
             {tab === 'about' && <AboutTab />}
           </div>
         </div>
@@ -81,6 +96,7 @@ export default function SettingsView() {
 function AppearanceTab() {
   const { theme, resolvedTheme, setTheme } = useThemeStore()
   const [fontSize, setFontSize] = useState(14)
+  const [keepRunning, setKeepRunning] = useState(false)
 
   useEffect(() => {
     if (!isElectron()) return
@@ -89,10 +105,34 @@ function AppearanceTab() {
     })
   }, [])
 
+  // 读「后台运行」开关；值是字符串，脏值（'true ' 之类）按 trim 后再比
+  useEffect(() => {
+    if (!isElectron()) return
+    getAPI().settings.get(KEEP_RUNNING_KEY).then((val) => {
+      setKeepRunning((val ?? '').trim() === 'true')
+    })
+  }, [])
+
   const handleFontSizeChange = async (size: number) => {
     setFontSize(size)
     if (isElectron()) await getAPI().settings.set('fontSize', String(size))
     document.documentElement.style.fontSize = `${size}px`
+  }
+
+  const handleKeepRunningChange = async (next: boolean) => {
+    setKeepRunning(next)
+    if (!isElectron()) return
+    try {
+      await getAPI().settings.set(KEEP_RUNNING_KEY, next ? 'true' : 'false')
+      useUIStore.getState().addToast(
+        next ? '关闭窗口时将最小化到托盘' : '关闭窗口时将弹出退出确认框',
+        'success',
+      )
+    } catch (e) {
+      console.warn('[SettingsView] save keep-running setting failed:', e)
+      setKeepRunning(!next)
+      useUIStore.getState().addToast('设置保存失败', 'error')
+    }
   }
 
   const themeOptions: { id: ThemeId; label: string; icon: typeof Monitor }[] = [
@@ -177,6 +217,27 @@ function AppearanceTab() {
             <p className="text-mc-text-secondary leading-relaxed" style={{ fontSize: `${fontSize}px` }}>
               这是当前字号 {fontSize}px 的预览文字。The quick brown fox jumps over the lazy dog.
             </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 后台运行 */}
+      <section>
+        <h3 className="text-sm font-semibold text-mc-text mb-1">后台运行</h3>
+        <p className="text-xs text-mc-text-muted mb-3">关掉窗口不等于退出，应用可以在系统托盘里继续跑。</p>
+        <div className="mc-group">
+          <div className="mc-group-row justify-between">
+            <div className="min-w-0 pr-3">
+              <div className="text-sm text-mc-text">关闭窗口时最小化到托盘</div>
+              <div className="text-2xs text-mc-text-muted mt-0.5 leading-relaxed">
+                开启后应用在后台继续运行，内核定时任务与终端不会中断；可在系统托盘图标上右键退出应用
+              </div>
+            </div>
+            <Switch
+              checked={keepRunning}
+              onChange={handleKeepRunningChange}
+              label="关闭窗口时最小化到托盘"
+            />
           </div>
         </div>
       </section>

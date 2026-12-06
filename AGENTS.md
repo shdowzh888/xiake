@@ -56,6 +56,32 @@ npm run electron:build:win
   └─ services/                database / files / secret / mcpConfig / opencodeConfig / opencodeEvents
 ```
 
+### 界面结构（v1.7.3 起）
+
+```
+AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
+└─ 主体
+   ├─ Sidebar          52px 图标轨：聊天 / 定时任务 / 记忆 / 技能 / MCP / 设置
+   ├─ ConversationList 268px 对话栏：项目（可折叠）→ 置顶 → 对话
+   │                  新建对话 = 先选项目（ProjectPicker）或项目行内 +
+   └─ ChatView 内容面
+      ├─ 顶部：聊天 > 会话标题 + 状态徽标
+      ├─ 输入框卡片：顶部项目 chip（显示本条消息落哪个目录，可切换）
+      └─ 消息区
+```
+
+- 会话行统一单行 32px（标题省略 + 时间靠右），列表独立滚动；`ConversationList` 里的项目子行复用同一个 `SessionItem`，右键菜单 / 悬停删除对项目和置顶区一致。
+- 项目 / 新建 / 移动三处选择统一走 `src/components/ui/ProjectPicker.tsx`（可搜索、↑↓ 选择、Enter 确认、Esc 关闭），项目多了不再平铺成菜单。
+
+### 项目 = 工作目录（v1.7.3 起）
+
+- 项目不是本地假分组：数据来自内核 `project` 表，每个会话带 `projectID` 与 `location.directory`。
+- 新建会话带 `location.directory`（`engine:session:create` 的 `directory`），从出生就绑定项目目录。
+- 「移到项目」调内核 `session.move`，会真正切换会话 cwd 并落一条 location-switched；不是本地记归属。
+- 项目移除是**隐藏**（settings `hidden-projects`）：内核没有 `project.delete`，会话不删，落到侧栏「对话」区（有来源提示）。
+- 本地 settings 只存三样：`project-paths`（显式添加过的目录）、`project-names`（本地显示名）、`last-project-directory`（新会话默认目录）；`hidden-projects` 记录被移除的目录。
+- 会话归属：`findProjectForSession` **projectID 精确匹配优先**；只有没有 projectID 的旧会话才按路径兜底取最深的根。别改成按路径优先 —— `D:/Projects` 这类父目录会把 `D:/Projects/xxx` 的会话全部吞掉。
+
 ### 两条发送路径（`src/stores/chatFlow.ts`）
 
 `sendMessage` 按服务端状态分流：
@@ -73,6 +99,7 @@ npm run electron:build:win
 
 - 渲染端调原生能力统一走 `getAPI()`（`src/lib/ipc.ts`），**别直接用 `window.electronAPI`**。
 - 新增 IPC：在 `electron/preload.cjs` 暴露 + `electron/main.cjs` 的 `setupIPC()` 注册 + `src/lib/ipc.ts` 的 `ElectronAPI` 接口补类型，三处缺一不可。
+- 项目相关 IPC（v1.7.3）：`engine:session:move`、`engine:project:list`、`engine:project:update`（在 `opencodeHost.cjs` 注册），以及 `native:pathExists`（`main.cjs`，判断项目目录是否还在）。
 - 主进程是 **CommonJS**（`.cjs`），渲染端是 **ESM + TS**。eslint 故意忽略 `*.cjs`（见 `eslint.config.js`），主进程不跑 TS lint。
 
 ## 编码约定
@@ -93,9 +120,9 @@ npm run electron:build:win
 
 2. **API Key 存储迁移** — 老版本明文存 `settings.apiKeys`，现在走 `safeStorage` 加密（`electron/services/secret.cjs`），落在另一个键上。**渲染端别再读 `settings:get('apiKeys')`**，会拿到空。`secret.migrateLegacyIfNeeded()` 在 app ready 后调用，别删。
 
-3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹确认框、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；终端与旧 fork 内核 serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。
+3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹**三选一**确认框（退出应用 / 最小化到托盘 / 取消）、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；托盘随退一并销毁；终端与旧 fork 内核 serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。`cleanupAll()` 是**异步单例**：`stopHost()` 是 async，必须等宿主停下再关库。
 
-4. **退出确认框**是产品决策，别改成静默退出。
+4. **退出行为**是产品决策，别改成静默退出：窗口关闭弹三选一（退出 / 最小化到托盘 / 取消），程序化退出（Cmd+Q、自动更新）静默。设置「后台运行」（`keep-running-in-background`）为 `true` 时关闭按钮直接缩到托盘不弹框；托盘**常驻**，隐藏后靠托盘右键「退出应用」收尾。
 
 5. **旧版内置 CLI 已彻底退出** — v1.7 起单内核 opencode-v2。旧 CLI 安装器 / serve 启停模块 / HTTP-SSE 客户端 / `TerminalView` 以及旧内核与 `terminal:*` IPC 已全部删除，启动不再检测/下载任何 CLI。别恢复自动安装，也别把 CLI 二进制 commit 进仓库。旧链路脚本 `scripts/build-opencode.cjs` 与 `npm run opencode:build` 已删除（它会清空 `opencode-dist/`、连带删掉宿主需要的 `sdk.mjs`）；内核 bundle 只由 `scripts/build-sdk-bundle.cjs` 生成。
 
@@ -112,6 +139,18 @@ npm run electron:build:win
 11. **内容走轮询，事件只当信号** — v2 事件信封的载荷在 `ev.data`（不是 v1 的 `properties`）。旧版 `translateEvent` 按 `properties` 取，取不到就静默丢弃，除 `server.connected` 外全部丢失 —— 权限弹窗、错误提示、收尾信号都到不了渲染层（v1.7.0–v1.7.1 的存量缺陷，真机回归才暴露）。现在 `electron/services/opencodeEvents.cjs` 只转发信号：收尾（`session.turn.done`）、失败（`session.error`）、权限问答、重命名、删除；文本 / 推理 / 工具条目一律由 `src/lib/engine/opencodev2.ts` 轮询 `message.list` 回放（映射在 `v2message.ts`，工具条目的 id 从 running 到 completed 不变）。两条路别走同一种内容，否则重复出文出卡。轮询要点：内核每轮结束追加一条 `idle` 行且不清理旧行，判定必须带「创建时间 ≥ 本次发送时刻」（`findTurnIdle`）；权限被拒后内核只发 `session.execution.interrupted`、不落 idle 行，只能靠收尾信号结束。改事件翻译必须带单测（`opencodeEvents.test.cjs` 的样本取自真机抓包）。
 
 12. **接入 v2 SDK 方法先看它的 Input / Output 类型** — 部分方法没有返回值（`session.update`、`permission.reply`、`session.remove` 等），对 `undefined` 取 `.data` 会直接抛错（重命名曾因此必败，现在是写完回读）；`permission.reply` 的答复字段叫 `decision` 而不是 `reply`。类型在 `@opencode/client/dist/promise/generated/types.d.ts`，内核事件与权限请求的字段定义在 `@opencode/schema/dist/*.d.ts`。
+
+13. **v2 会话目录在 `location.directory`** — `SessionInfo` 没有顶层 `directory`。`mapSession` 必须读 `s.location?.directory ?? s.directory`，否则所有会话目录为空：项目分组全错、项目也建不出来（v1.7.3 修过一次）。
+
+14. **会话列表不要按 `mySessionIds` 过滤** — 这份 id 名单存在 settings 里，多实例并发会互相覆盖，覆盖后真实会话会在界面上「凭空消失」（用户遇到过）。内核库是应用私有的（`~/.xiake/opencode/opencode.db`），直接展示内核真实列表，只排除子代理会话（有 `parentID`）。
+
+15. **ContextMenu 的全局关闭监听要延迟挂载** — 右键触发菜单时，触发它的那次 `contextmenu` 事件可能还在派发；`useEffect` 里同步 `document.addEventListener('contextmenu', close)` 会立刻把刚打开的菜单关掉，表现为「右键没反应」。现在 `ContextMenu.tsx` 用 `setTimeout(0)` 延迟挂监听，触发点也加了 `stopPropagation`。改菜单行为时别把这两道去掉。
+
+16. **项目多时不要平铺菜单** — 项目数量无上限且可能同名。选择项目统一用 `ProjectPicker`（搜索 + 键盘），标签用 `projectUniqueLabel`（同名补父目录）；右键菜单只保留一条「移到项目…」。
+
+17. **内核离线/重启时不要清空列表** — `loadSessions` 在 `getEngine().isConnected` 为 false 时直接返回；`loadProjects` 在内核失败且本地无清单时保留上一次结果。否则切视图或宿主自愈的那几秒，侧栏会变成「暂无对话」、项目全没。
+
+18. **`session.list` 默认只返回最新 50 条** — 主进程必须按 `cursor.next` 翻页（`engine:session:list` 现在 `limit: 200` + 翻页，最多 1 万条），并传 `parentID: 'null'` 只取根会话。否则新会话会把旧会话挤出列表：项目里的会话数忽多忽少，某个项目的会话全被挤出时项目会直接从侧栏消失（v1.7.3 修过）。项目行数字 = 该项目目录下的根会话数（不含归档、不含子代理会话；置顶会话同时计入项目与置顶区）。
 
 ## 发布（详见记忆 `release-workflow`）
 

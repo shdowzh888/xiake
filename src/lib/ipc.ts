@@ -9,6 +9,17 @@ import type {
   KernelConfigWriteResult,
   KernelAgentInput,
   KernelCommandInput,
+  AutomationInfo,
+  AutomationCreateInput,
+  PluginInfo,
+  PluginConfigEntry,
+  JobInfo,
+  KernelProject,
+  SessionStatsInfo,
+  UsageLimitsInfo,
+  PermissionPolicy,
+  PermissionSavedInfo,
+  GenerateImageInput,
 } from './xiakeTypes'
 
 export interface ElectronAPI {
@@ -33,7 +44,11 @@ export interface ElectronAPI {
     stopHost: () => Promise<{ ok: boolean }>
     sessionList: (opts?: { archived?: boolean }) => Promise<any[]>
     sessionDiff: (args: { sessionID: string; from?: string; to?: string; context?: number }) => Promise<any[]>
-    sessionCreate: (opts?: { title?: string; parentID?: string; model?: unknown }) => Promise<any>
+    sessionCreate: (opts?: { title?: string; parentID?: string; model?: unknown; directory?: string }) => Promise<any>
+    sessionMove: (args: { sessionID: string; directory: string }) => Promise<{ ok: boolean; error?: string }>
+    // 内核项目 = 真实工作目录（project 表），不是渲染层自己记的名单
+    projectList: () => Promise<{ ok: boolean; data?: KernelProject[]; error?: string }>
+    projectUpdate: (args: { projectID: string; name?: string }) => Promise<{ ok: boolean; data?: KernelProject | null; error?: string }>
     sessionGet: (sessionID: string) => Promise<any>
     sessionUpdate: (sessionID: string, data: Record<string, unknown>) => Promise<any>
     sessionDelete: (sessionID: string) => Promise<{ ok: boolean }>
@@ -80,6 +95,40 @@ export interface ElectronAPI {
       params: Record<string, { baseURL?: string; temperature?: number; maxTokens?: number }>
       modelsByProvider?: Record<string, string[]>
     }) => Promise<{ ok: boolean; error?: string }>
+    // 定时任务（内核自动化）：一次性 / 间隔 / cron / MCP 事件触发
+    automation: {
+      list: () => Promise<{ ok: boolean; data?: AutomationInfo[]; error?: string }>
+      create: (input: AutomationCreateInput) => Promise<{ ok: boolean; data?: AutomationInfo | null; error?: string }>
+      get: (automationID: string) => Promise<{ ok: boolean; data?: AutomationInfo | null; error?: string }>
+      pause: (automationID: string) => Promise<{ ok: boolean; data?: AutomationInfo | null; error?: string }>
+      resume: (automationID: string) => Promise<{ ok: boolean; data?: AutomationInfo | null; error?: string }>
+      run: (automationID: string) => Promise<{ ok: boolean; data?: AutomationInfo | null; error?: string }>
+      delete: (automationID: string) => Promise<{ ok: boolean; error?: string }>
+    }
+    // 插件：安装 / 移除 / 启用靠改 opencode.jsonc 的 plugins 数组，内核负责装包与加载
+    plugin: {
+      list: () => Promise<{ ok: boolean; data?: PluginInfo[]; error?: string }>
+      check: () => Promise<{ ok: boolean; data?: PluginInfo[]; error?: string }>
+      update: (targets: string[]) => Promise<{ ok: boolean; error?: string }>
+      gui: (id: string) => Promise<{ ok: boolean; data?: unknown; error?: string }>
+      config: () => Promise<{ ok: boolean; entries?: PluginConfigEntry[]; error?: string }>
+      install: (entry: string | { package: string; options?: Record<string, unknown> }) => Promise<KernelConfigWriteResult & { entries?: PluginConfigEntry[] }>
+      remove: (payload: { id: string; target?: string }) => Promise<KernelConfigWriteResult & { entries?: PluginConfigEntry[] }>
+      setEnabled: (payload: { id: string; enabled: boolean }) => Promise<KernelConfigWriteResult & { entries?: PluginConfigEntry[] }>
+    }
+    // 后台任务（shell / subagent / image / video / codemode）
+    job: {
+      list: () => Promise<{ ok: boolean; data?: JobInfo[]; error?: string }>
+    }
+    sessionStats: (sessionID?: string) => Promise<{ ok: boolean; data?: SessionStatsInfo | null; error?: string }>
+    usageLimits: () => Promise<{ ok: boolean; data?: UsageLimitsInfo | null; error?: string }>
+    // 权限规则：v2 的 permissions 策略数组 + 已保存授权
+    permissionRules: () => Promise<{ ok: boolean; rules?: PermissionPolicy[]; saved?: PermissionSavedInfo[]; error?: string }>
+    permissionRuleSave: (rules: PermissionPolicy[]) => Promise<{ ok: boolean; changed?: boolean; restarted?: boolean; rules?: PermissionPolicy[]; error?: string }>
+    // 图片生成（内核 generate.image）
+    generateImage: (input: GenerateImageInput) => Promise<{ ok: boolean; data?: unknown; error?: string }>
+    // 桌面通知
+    notify: (title: string, body: string) => Promise<{ ok: boolean; error?: string }>
     // MCP 服务器：读写 opencode.jsonc 的 mcp 字段（主进程内保留 headers / environment，不下发）
     mcpList: () => Promise<{
       ok: boolean
@@ -110,6 +159,8 @@ export interface ElectronAPI {
   // === 原生功能 ===
   native: {
     openDirectory: () => Promise<string | null>
+    /** 目录是否存在且确实是目录（项目目录可能被移动 / 删除） */
+    pathExists: (path: string) => Promise<boolean>
     openFile: (filters?: { name: string; extensions: string[] }[]) => Promise<string | null>
     showItemInFolder: (path: string) => Promise<void>
     // 从拖入 / 粘贴的 File 对象取磁盘绝对路径。截图等无路径源返回 '' —— 调用方判空走 dataUrl 内联分支

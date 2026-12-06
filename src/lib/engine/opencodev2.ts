@@ -20,6 +20,7 @@ import type {
   KernelModelInfo,
   KernelCommandInfo,
   KernelAgentInfo,
+  KernelProject,
   HealthResponse,
   PermissionReply,
   KernelPermissionRule,
@@ -44,8 +45,10 @@ function mapSession(s: any): SessionInfo {
     id: s.id,
     slug: s.slug ?? s.id,
     projectID: s.projectID ?? '',
-    workspaceID: s.workspaceID,
-    directory: s.directory ?? '',
+    workspaceID: s.workspaceID ?? s.location?.workspaceID,
+    // v2 的 SessionInfo 把目录放在 location.directory（没有顶层 directory）；
+    // 目录决定项目归属，读错会让所有会话都落不进项目
+    directory: s.location?.directory ?? s.directory ?? '',
     parentID: s.parentID,
     title: s.title ?? s.name ?? '',
     version: s.version ?? '',
@@ -179,8 +182,34 @@ export class OpencodeV2Engine implements EngineClient {
     return (Array.isArray(list) ? list : []).map(mapSession)
   }
 
-  async createSession(opts?: { title?: string; parentID?: string }): Promise<SessionInfo> {
-    return mapSession(await this.api().sessionCreate({ title: opts?.title, parentID: opts?.parentID }))
+  async createSession(opts?: { title?: string; parentID?: string; directory?: string }): Promise<SessionInfo> {
+    return mapSession(
+      await this.api().sessionCreate({
+        title: opts?.title,
+        parentID: opts?.parentID,
+        directory: opts?.directory,
+      }),
+    )
+  }
+
+  // 会话移到另一个项目目录：内核切 cwd 并记录 location-switched
+  async moveSession(sessionID: string, directory: string): Promise<{ ok: boolean; error?: string }> {
+    const r = await this.api().sessionMove({ sessionID, directory })
+    if (r && r.ok === false) return { ok: false, error: r.error || '移动失败' }
+    return { ok: true }
+  }
+
+  async listProjects(): Promise<{ ok: boolean; data: KernelProject[]; error?: string }> {
+    const r = await this.api().projectList()
+    const data = Array.isArray(r?.data) ? r.data : []
+    return { ok: r?.ok !== false, data, error: r?.error }
+  }
+
+  async updateProject(
+    projectID: string,
+    data: { name?: string },
+  ): Promise<{ ok: boolean; data?: KernelProject | null; error?: string }> {
+    return this.api().projectUpdate({ projectID, ...data })
   }
 
   async getSession(sessionID: string): Promise<SessionInfo> {

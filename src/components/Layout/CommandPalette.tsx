@@ -7,16 +7,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Search, Plus, Minimize2, GitBranch, Bot, Terminal, MessageSquare, Sparkles,
-  Settings, Sun, Moon, Monitor, Cpu, ChevronRight, ChevronLeft, Brain, Wrench, Palette,
+  Settings, Sun, Moon, Monitor, Cpu, ChevronRight, ChevronLeft, Brain, Wrench, Palette, Clock, ShieldCheck, Gauge,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useSkillsStore } from '@/stores/skillsStore'
-import { useUIStore } from '@/stores/uiStore'
+import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useThemeStore, type ThemeId } from '@/stores/themeStore'
 import { getEngine } from '@/lib/engine'
 import { isFreeTierModel } from '@/lib/freeModelState'
 import type { KernelAgentInfo, KernelCommandInfo, KernelModelInfo } from '@/lib/xiakeTypes'
+import type { ViewId } from '@/lib/types'
 
 export const PALETTE_OPEN_EVENT = 'xiake:open-palette'
 
@@ -122,7 +123,7 @@ export default function CommandPalette() {
   const toast = (message: string, type: 'success' | 'error' | 'info' = 'info') =>
     useUIStore.getState().addToast(message, type)
 
-  const goView = (view: 'chat' | 'memory' | 'skills' | 'mcp' | 'settings', tab?: 'appearance' | 'providers' | 'about') => {
+  const goView = (view: ViewId, tab?: SettingsTab) => {
     const ui = useUIStore.getState()
     if (tab) ui.setSettingsTab(tab)
     ui.setCurrentView(view)
@@ -266,12 +267,15 @@ export default function CommandPalette() {
         icon: Terminal, tint: 'mc-tile-amber', pinned: true,
         drill: () => ({ title: '运行内核命令', items: commandItems }),
       },
+      { id: 'view-automations', group: '视图', label: '定时任务', keywords: 'automation 定时 计划 任务', icon: Clock, tint: 'mc-tile-amber', pinned: true, run: () => goView('automations') },
       { id: 'view-memory', group: '视图', label: '记忆', keywords: 'memory 记忆', icon: Brain, tint: 'mc-tile-violet', pinned: true, run: () => goView('memory') },
       { id: 'view-skills', group: '视图', label: '技能', keywords: 'skill 技能', icon: Sparkles, tint: 'mc-tile-violet', pinned: true, run: () => goView('skills') },
       { id: 'view-mcp', group: '视图', label: 'MCP 服务器', keywords: 'mcp 服务器 工具', icon: Wrench, tint: 'mc-tile-teal', pinned: true, run: () => goView('mcp') },
       { id: 'view-settings', group: '视图', label: '设置', keywords: 'settings 设置', icon: Settings, tint: 'mc-tile-teal', pinned: true, run: () => goView('settings') },
       { id: 'set-providers', group: '设置', label: 'Provider 配置', keywords: 'provider key api 模型 配置', icon: Settings, tint: 'mc-tile-teal', run: () => goView('settings', 'providers') },
       { id: 'set-appearance', group: '设置', label: '外观设置', keywords: 'appearance 外观 字号 主题', icon: Palette, tint: 'mc-tile-coral', run: () => goView('settings', 'appearance') },
+      { id: 'set-permissions', group: '设置', label: '权限规则', keywords: 'permission 权限 规则 allow deny ask', icon: ShieldCheck, tint: 'mc-tile-amber', run: () => goView('settings', 'permissions') },
+      { id: 'set-usage', group: '设置', label: '用量与额度', keywords: 'usage 用量 额度 成本 token 统计', icon: Gauge, tint: 'mc-tile-sky', run: () => goView('settings', 'usage') },
       { id: 'set-about', group: '设置', label: '关于', keywords: 'about 关于 版本', icon: Settings, tint: 'mc-tile-teal', run: () => goView('settings', 'about') },
       ...(['light', 'dark', 'system'] as ThemeId[]).map((t) => ({
         id: `theme-${t}`,

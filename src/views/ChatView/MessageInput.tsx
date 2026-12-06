@@ -10,7 +10,7 @@
 // 拖放视觉：用 dragDepth 计数器（boolean 在子元素冒泡时会闪烁），> 0 才显示 overlay。
 
 import { useState, useRef, useEffect } from 'react'
-import { useChatStore, selectors } from '@/stores/chatStore'
+import { useChatStore, selectors, findProjectForSession, normalizeDir } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import { isElectron, getAPI } from '@/lib/ipc'
 import {
@@ -21,12 +21,15 @@ import {
 } from '@/lib/attachments'
 import { modelSupports } from '@/lib/modelCapabilities'
 import type { DraftAttachment, SkillInfo } from '@/lib/xiakeTypes'
-import { Send, Square, Paperclip, AtSign, X } from 'lucide-react'
+import { Send, Square, Paperclip, AtSign, X, Folder, ChevronDown } from 'lucide-react'
 import ContextUsageBar from './ContextUsageBar'
 import ModelPicker from './ModelPicker'
 import AttachmentChip from './AttachmentChip'
 import ChatToolsMenu from './ChatToolsMenu'
 import SkillMentionMenu from './SkillMentionMenu'
+import ProjectPicker from '@/components/ui/ProjectPicker'
+import TodoPanel from '@/components/ChatView/TodoPanel'
+import { IMAGE_ATTACH_EVENT, type ImageAttachDetail } from '@/components/ChatView/ImageGenDialog'
 
 // 空数组常量：zustand selector 返回值需保持引用稳定，否则每次渲染返回新 [] 触发无限重渲染
 const EMPTY_ATTACHMENTS: readonly never[] = []
@@ -73,12 +76,19 @@ export default function MessageInput() {
   const [text, setText] = useState('')
   const [attaching, setAttaching] = useState(false)
   const [dragDepth, setDragDepth] = useState(0)
+  const [projectMenu, setProjectMenu] = useState<{ x: number; y: number } | null>(null)
   // @ 提及的技能：正文里插入 @name，这里记下条目，发送时带 id 的会作为内核 PromptInput.skills 提交
   const [mentions, setMentions] = useState<SkillInfo[]>([])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const sendMessage = useChatStore((s) => s.sendMessage)
   const abortSession = useChatStore((s) => s.abortSession)
   const currentSessionID = useChatStore((s) => s.currentSessionID)
+  const sessions = useChatStore((s) => s.sessions)
+  const projects = useChatStore((s) => s.projects)
+  const lastProjectDirectory = useChatStore((s) => s.lastProjectDirectory)
+  const setDefaultDirectory = useChatStore((s) => s.setDefaultDirectory)
+  const moveSessionToProject = useChatStore((s) => s.moveSessionToProject)
+  const addProject = useChatStore((s) => s.addProject)
   // 草稿键：有 session 用 sessionID，无 session 用 DRAFT_KEY（附件存取都走这个键）
   const draftKey = currentSessionID ?? DRAFT_KEY
   const attachments = useChatStore((s) => s.draftAttachments[draftKey] ?? EMPTY_ATTACHMENTS)
@@ -103,6 +113,27 @@ export default function MessageInput() {
       textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 160)}px`
     }
   }, [text])
+
+  // 图片生成结果 → 输入框附件：对话框挂在聊天工具条里，与输入框是两个组件，用自定义事件交接。
+  // 只进附件区，不自动发送 —— 发不发由人决定。
+  useEffect(() => {
+    const onImage = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail as Partial<ImageAttachDetail> | undefined
+      if (!detail?.dataUrl) return
+      const att: DraftAttachment = {
+        id: crypto.randomUUID(),
+        filename: detail.filename || 'generated.png',
+        mime: detail.mime || 'image/png',
+        kind: 'image',
+        dataUrl: detail.dataUrl,
+        sizeBytes: detail.sizeBytes ?? Math.round((detail.dataUrl.length * 3) / 4),
+      }
+      addAttachments(draftKey, [att])
+      addToast('已插入生成的图片，确认后发送', 'success')
+    }
+    window.addEventListener(IMAGE_ATTACH_EVENT, onImage)
+    return () => window.removeEventListener(IMAGE_ATTACH_EVENT, onImage)
+  }, [draftKey, addAttachments, addToast])
 
   // 共用：把分类后的 sources 批量构造附件 → 部分成功语义
   // fallback 模式下 binary 路径附件无意义（模型只看到一行路径字符串，没工具读），事前拦截
@@ -175,6 +206,13 @@ export default function MessageInput() {
     const hasText = text.trim().length > 0
     const hasAtt = attachments.length > 0
     if ((!hasText && !hasAtt) || isBusy) return
+    // Agent 模式必须有工作目录：没有就先把项目选出来，别把会话悄悄建在应用安装目录
+    if (isAgentMode && !currentSessionID && !activeProject && !lastProjectDirectory) {
+      addToast('先选择项目目录，再发送消息', 'info')
+      const rect = textareaRef.current?.getBoundingClientRect()
+      setProjectMenu({ x: rect ? rect.left : 120, y: rect ? rect.top - 8 : 80 })
+      return
+    }
     // 只附带正文里还留着 @name 的技能：用户手删了文本就不该再附上
     const skills = mentions
       .filter((m) => m.id && text.includes('@' + m.name))
@@ -245,9 +283,38 @@ export default function MessageInput() {
 
   const canSend = !!text.trim() || attachments.length > 0
 
+  // 当前会话的项目；还没有会话时看「新会话默认目录」——输入框上方始终显示消息会落到哪个目录
+  const currentSession = currentSessionID ? sessions.find((s) => s.id === currentSessionID) : undefined
+  const activeProject = currentSession
+    ? findProjectForSession(currentSession, projects)
+    : projects.find((p) => normalizeDir(p.directory) === normalizeDir(lastProjectDirectory || ''))
+  const projectLabel =
+    activeProject?.name ||
+    (lastProjectDirectory ? lastProjectDirectory.split(/[\\/]/).pop() : '选择项目')
+
+  const chooseProject = async (dir: string) => {
+    if (currentSessionID) {
+      if (activeProject && normalizeDir(activeProject.directory) === normalizeDir(dir)) return
+      // 已有会话：切换项目 = 内核 session.move，之后工具调用用新 cwd
+      const r = await moveSessionToProject(currentSessionID, dir)
+      addToast(r.ok ? '已切换项目目录' : `切换失败：${r.error || '未知错误'}`, r.ok ? 'success' : 'error')
+    } else {
+      // 还没有会话：只定新会话的目录，发第一条消息时生效
+      await setDefaultDirectory(dir)
+    }
+  }
+
+  const pickProjectDir = async () => {
+    if (!isElectron()) return
+    const dir = await getAPI().native.openDirectory()
+    if (dir) await addProject(dir)
+  }
+
   return (
     <div className="shrink-0 px-4 pb-4 pt-1">
       <div className="mc-reading-col">
+        {/* todo 清单：停靠在输入框正上方（没有 todo 时组件自身不渲染）*/}
+        <TodoPanel />
         <div
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
@@ -256,6 +323,23 @@ export default function MessageInput() {
           className={`relative mc-composer ${isDragOver ? 'ring-[3px] ring-mc-accent/30' : ''}`}
         >
           <ContextUsageBar />
+
+          {/* 项目 = 工作目录：贴着消息写「这条消息会在哪个目录执行」，可切换 */}
+          <div className="flex items-center gap-2 px-3 pt-2">
+            <button
+              onClick={() => setProjectMenu({ x: 0, y: 0 })}
+              disabled={isBusy}
+              title={activeProject?.directory || lastProjectDirectory || '选择项目目录'}
+              className="mc-press flex items-center gap-1.5 h-6 px-2 rounded-md text-2xs text-mc-text-secondary hover:text-mc-text hover:bg-mc-fill disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
+            >
+              <Folder size={12} strokeWidth={1.75} className="text-mc-text-muted" />
+              <span className="max-w-[220px] truncate">{projectLabel}</span>
+              <ChevronDown size={12} strokeWidth={1.75} className="opacity-60" />
+            </button>
+            {activeProject?.exists === false && (
+              <span className="text-2xs text-mc-warning">目录缺失</span>
+            )}
+          </div>
 
           <div className="px-4">
             <textarea
@@ -361,6 +445,17 @@ export default function MessageInput() {
           )}
         </div>
       </div>
+
+      {projectMenu && (
+        <ProjectPicker
+          title={currentSessionID ? '切换项目' : '选择项目'}
+          projects={projects}
+          currentDirectory={activeProject?.directory}
+          onPick={(dir) => void chooseProject(dir)}
+          onAddProject={pickProjectDir}
+          onClose={() => setProjectMenu(null)}
+        />
+      )}
     </div>
   )
 }

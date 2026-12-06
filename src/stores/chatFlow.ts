@@ -10,7 +10,7 @@ import { formatBytes } from '@/lib/attachments'
 import { translateModelError, formatTranslatedError, toErrorInfo, type TranslatedError } from '@/lib/errorTranslate'
 import type { MessageWithParts, PartInput, DraftAttachment } from '@/lib/xiakeTypes'
 import type { ChatState } from './chatStore'
-import { selectors } from './chatStore'
+import { selectors, pickDefaultDirectory } from './chatStore'
 
 // ── 类型：sendMessage 需要从 store 读/写的接口 ──
 
@@ -52,6 +52,8 @@ async function sendViaAgent(
     try {
       const session = await getEngine().createSession({
         title: titleSrc.slice(0, 30) + (titleSrc.length > 30 ? '...' : ''),
+        // 默认落在可用项目目录：会话从创建起就有正确 cwd（项目 = 工作目录）
+        directory: pickDefaultDirectory(state),
       })
       sessionID = session.id
       deps.set({ currentSessionID: sessionID })

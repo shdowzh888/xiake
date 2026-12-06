@@ -169,11 +169,10 @@ describe('内容类事件不转发（由渲染层轮询 message.list）', () => 
       'session.tool.failed',
       'session.step.started',
       'session.step.failed',
-      'session.usage.updated',
       'session.created',
-      'session.inbox.enqueued',
-      'mcp.status.changed',
       'provider.updated',
+      // session.usage.updated / session.inbox.enqueued / mcp.status.changed
+      // 在 Phase 0 白名单扩容后改为转发，见下方「白名单信号」用例
     ]
     for (const type of types) {
       expect(translateEvent({ type, data: { sessionID: S, delta: 'x' } }), type).toEqual([])
@@ -186,5 +185,68 @@ describe('内容类事件不转发（由渲染层轮询 message.list）', () => 
     expect(translateEvent('server.connected')).toEqual([])
     expect(translateEvent({ type: 42 })).toEqual([])
     expect(translateEvent({ type: 'permission.asked', data: 'garbage' })).toEqual([])
+  })
+})
+
+describe('白名单信号（Phase 0 扩容）', () => {
+  it('plugin.updated 原样带出载荷（不编造字段）', () => {
+    const out = translateEvent({
+      type: 'plugin.updated',
+      data: { id: 'acme', state: { status: 'active' }, features: { server: true } },
+    })
+    expect(out).toEqual([
+      {
+        type: 'plugin.updated',
+        properties: { id: 'acme', state: { status: 'active' }, features: { server: true } },
+      },
+    ])
+  })
+
+  it('experimental.* 去掉前缀做归一化（job / mcp / space）', () => {
+    expect(translateEvent({ type: 'experimental.job.updated', data: { id: 'job_1', kind: 'shell' } })).toEqual([
+      { type: 'job.updated', properties: { id: 'job_1', kind: 'shell' } },
+    ])
+    expect(translateEvent({ type: 'experimental.mcp.event', data: { server: 'notion' } })).toEqual([
+      { type: 'mcp.event', properties: { server: 'notion' } },
+    ])
+    expect(translateEvent({ type: 'experimental.space.updated', data: { id: 'sp_1' } })).toEqual([
+      { type: 'space.updated', properties: { id: 'sp_1' } },
+    ])
+  })
+
+  it('消息排队 / 回滚 / 用量 / MCP 状态都转发（Phase 1 的消费方依赖这些信号）', () => {
+    expect(translateEvent({ type: 'session.inbox.enqueued', data: { sessionID: S, id: 'ibx_1' } })).toEqual([
+      { type: 'session.inbox.enqueued', properties: { sessionID: S, id: 'ibx_1' } },
+    ])
+    expect(translateEvent({ type: 'session.revert.staged', data: { sessionID: S, messageID: 'msg_1' } })).toEqual([
+      { type: 'session.revert.staged', properties: { sessionID: S, messageID: 'msg_1' } },
+    ])
+    expect(translateEvent({ type: 'session.usage.updated', data: { sessionID: S, tokens: { input: 10 } } })).toEqual([
+      { type: 'session.usage.updated', properties: { sessionID: S, tokens: { input: 10 } } },
+    ])
+    expect(translateEvent({ type: 'mcp.status.changed', data: { name: 'notion', status: 'connected' } })).toEqual([
+      { type: 'mcp.status.changed', properties: { name: 'notion', status: 'connected' } },
+    ])
+  })
+
+  it('内核自己的 session.status 事件归一化成界面认识的形状', () => {
+    expect(translateEvent({ type: 'session.status', data: { sessionID: S, status: { type: 'busy' } } })).toEqual([
+      { type: 'session.status', properties: { sessionID: S, status: { type: 'busy' } } },
+    ])
+    // 缺 status 对象时不产出（界面读 properties.status 会白屏）
+    expect(translateEvent({ type: 'session.status', data: { sessionID: S } })).toEqual([])
+  })
+
+  it('内容类事件仍然不转发（白名单不含它们，防止与轮询重复出文）', () => {
+    for (const type of ['session.text.delta', 'session.reasoning.delta', 'session.tool.called', 'session.step.started']) {
+      expect(translateEvent({ type, data: { sessionID: S, delta: 'x' } }), type).toEqual([])
+    }
+  })
+
+  it('白名单外的未知事件不产出，载荷不是对象时不产出', () => {
+    expect(translateEvent({ type: 'something.unknown', data: { a: 1 } })).toEqual([])
+    expect(translateEvent({ type: 'plugin.updated', data: 'garbage' })).toEqual([])
+    // 白名单事件即使没有载荷也是信号：照样转发，只是 properties 为空
+    expect(translateEvent({ type: 'plugin.updated' })).toEqual([{ type: 'plugin.updated', properties: {} }])
   })
 })
