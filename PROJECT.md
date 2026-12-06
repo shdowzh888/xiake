@@ -1664,8 +1664,33 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、128 warnings）/ `npm run test`（14 文件，201 passed / 2 skipped）。**退出链路已真机复测**（2026-12-06，dev 态）：对主窗口发 WM_CLOSE → 确认框 → 点「退出应用」→ 全部 electron 进程 **2.76 秒**内退干净、无僵尸；日志确认「事件流因主动停止而结束，不重建宿主」。
 
-**已知问题（未修，根因在内核侧）**：内核 `dispose`（= `host.close`，要释放 router / Location / fiber / 插件 / MCP 连接）**稳定不返回** —— 两次真机退出都在上限处超时（日志 `宿主 dispose 未在 2000ms 内返回`）。应用侧已用 `disposeHost()` 的 `HOST_DISPOSE_TIMEOUT_MS = 2000` 兜住：退出不再卡死，**重启宿主（MCP 保存 / 插件启用 / 模型切换）也不会让 IPC 永久挂住**；代价是极端情况下旧宿主未完全释放，重启时可能与新宿主短暂共存。待上游修。
+**已知问题（未修，根因在内核侧）**：内核 `dispose`（= `host.close`，要释放 router / Location / fiber / 插件 / MCP 连接）**稳定不返回** —— 两次真机退出都在上限处超时（日志 `宿主 dispose 未在 2000ms 内返回`）。应用侧用 `disposeHost()` 的超时上限兜住：重启宿主 `HOST_DISPOSE_TIMEOUT_MS = 2000`（MCP 保存 / 插件启用 / 模型切换不会让 IPC 永久挂住），**退出路径 `HOST_DISPOSE_TIMEOUT_ON_QUIT_MS = 200` + 收尾后 `app.exit(0)` 硬退**（等满 2 秒就是「退出卡一会」）；代价是极端情况下旧宿主未完全释放，重启时可能与新宿主短暂共存。待上游修。
 
 **核实后未改动**：插件禁用逻辑（`PluginSupervisor.resolve` 的 remove 按 `plugin.id` 匹配）本来就对；翻页游标携带 filters 与 order，归档 / 子代理会话不会漏进主列表（审查子任务此处的告警是误报）。
 
 **涉及文件**：`electron/main.cjs`、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`、`src/lib/ipc.ts`、`src/stores/{chatStore,pluginsStore,usageStore}.ts`、`src/components/ui/ProjectPicker.tsx`、`src/components/ChatView/ImageGenDialog.tsx`、`src/views/ChatView/{index.tsx,MessageList.tsx}`、`src/views/SettingsView/{PluginsTab,UsageTab}.tsx`、`src/components/Sidebar/index.tsx`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`、`FEATURE-GAP-PLAN.md`。
+
+## 轮询提速与整轮活动行（2026-12-06，未发布）
+
+**背景**：长会话里助手一轮会堆出几十条工具 / 思考 / 中间文本，原先按 `step-start` / `step-finish` 分组成多个可折叠块，噪音大；同时轮询固定 1.5s 一拍、每拍全量回放整段历史并重复派发 —— 发送后要等 1.5s 才有第一个字，且每拍都重建 store、打掉 `MessageBubble` 的 memo、重解析 markdown。
+
+**轮询改造**（`src/lib/engine/opencodev2.ts`）
+
+- 首拍立即（不再先睡 1.5s），之后按 300 / 600 / 1000 / 1500ms 退避；这一拍有变化就回到最快档，收尾信号（`session.turn.done` / `session.idle` / `session.error`）会叫醒正在睡的那一拍。
+- 每拍只取尾部 30 条：`engine:session:messages` 新增 `tail` 入参（内核 `message.list` 按 seq 排序 + SQL LIMIT）；打开会话 / 回填历史仍走全量，`getMessages` 顺带清掉该会话指纹，让后续轮询重新对齐。
+- 派发前按 part id 比内容指纹（长度 + 简易哈希，不把整段 JSON 留在内存），没变就不派发；`sseHandlers` 里另有第二道等价判定（`partsEqual` / `infosEqual`），事件与轮询混用时也不重复 set。
+- 上限从「拍数」改成「时长」（2 小时兜底）；收到收尾信号后的宽限从 3 拍改成 4.5 秒。
+
+**整轮活动行**（`src/views/ChatView/`）
+
+- 助手消息不再套气泡、按 step 分块：最终回答直接落在纸上，带工具的一轮把「中间工作」折成一行 `TurnActivity` —— 运行中显示「正在 Read src/app.ts · 已用时 3s」，结束后显示「用时 12s · 8 个工具 · 1 失败」，失败数在折叠态也标红；展开后按时间线逐条列出，每条仍可看输入 / 输出。纯文本回答不折叠。
+- 拆分与摘要抽成纯函数 `toolMeta.ts`（`splitTurnParts` / `summarizeTurn` / `formatDuration` / `formatToolName` / `getInputSummary`），`messageParts.tsx` 统一单个 part 的渲染（`MessageBubble` 与 `TurnActivity` 共用，避免循环依赖），`ToolCallCard` 改用 `toolMeta` 里的名称与摘要。
+- `MessageList` 改为「贴底才跟随」：距底 48px 内才算贴着底部，滚动位置写入放到 rAF 里；用户往上翻时不再被新内容拽到底。
+
+**退出收尾**（`electron/main.cjs` / `electron/services/opencodeHost.cjs`）
+
+- 退出路径的宿主 dispose 只给 `HOST_DISPOSE_TIMEOUT_ON_QUIT_MS = 200`（重启宿主仍是 2000），收尾后走 `exitApp()` → `app.exit(0)` 硬退（SQLite WAL 崩溃安全，未提交事务回滚）；自动更新装包（`isUpdating`）仍走 `app.quit()`。`cleanupAll()` 结束打一条总耗时日志。
+
+**验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、126 warnings）/ `npm run test`（15 文件，217 passed / 2 skipped）。
+
+**涉及文件**：`src/lib/engine/{opencodev2.ts,opencodev2.test.ts}`、`src/lib/ipc.ts`、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`、`electron/main.cjs`、`src/stores/{sseHandlers.ts,sseHandlers.test.ts}`、`src/views/ChatView/{MessageBubble.tsx,MessageList.tsx,ToolCallCard.tsx,TurnActivity.tsx,messageParts.tsx,toolMeta.ts,toolMeta.test.ts}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。

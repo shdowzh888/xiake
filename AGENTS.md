@@ -72,6 +72,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 - 会话行统一单行 32px（标题省略 + 时间靠右），列表独立滚动；`ConversationList` 里的项目子行复用同一个 `SessionItem`，右键菜单 / 悬停删除对项目和置顶区一致。
 - 项目 / 新建 / 移动三处选择统一走 `src/components/ui/ProjectPicker.tsx`（可搜索、↑↓ 选择、Enter 确认、Esc 关闭），项目多了不再平铺成菜单。
+- 助手消息不套气泡：最终回答直接落在纸上；带工具的一轮把「中间工作」（工具 / 思考 / 中间文本）折成一行活动行（`TurnActivity`，可展开看时间线，失败数在折叠态也标红），纯文本回答不折叠。
 
 ### 项目 = 工作目录（v1.7.2 之后，未发布）
 
@@ -120,7 +121,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 2. **API Key 存储迁移** — 老版本明文存 `settings.apiKeys`，现在走 `safeStorage` 加密（`electron/services/secret.cjs`），落在另一个键上。**渲染端别再读 `settings:get('apiKeys')`**，会拿到空。`secret.migrateLegacyIfNeeded()` 在 app ready 后调用，别删。
 
-3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹**三选一**确认框（退出应用 / 最小化到托盘 / 取消）、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；托盘随退一并销毁；终端与旧 fork 内核 serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。`cleanupAll()` 是**异步单例**：必须等宿主停下再关库 —— 现在走 `opencodeHost.shutdown()`（停宿主 + 封死后续重建）并带 **3 秒超时兜底**，超时也照常退出，绝不让内核 dispose 挡住退出。**内核 `dispose`（= `host.close`）实测稳定不返回**（2026-12-06 两次真机退出都超时，卡在释放 fiber / 插件 / MCP 连接），所以 `stopHost()` 与退出收尾统一走 `disposeHost()`，带 `HOST_DISPOSE_TIMEOUT_MS = 2000` 上限：退出不卡死，重启宿主（MCP 保存 / 插件启用 / 模型切换）也不会让 IPC 永久挂住。代价是极端情况下旧宿主未完全释放、重启时可能与新宿主短暂共存 —— 根因在内核侧，别把上限去掉。`window-all-closed` 除「macOS 且不在退出流程」外**一律真退出**，否则会留下「窗口没了、托盘已销毁、进程还在」的僵尸态。
+3. **窗口生命周期** — `mainWindow.on('close')` 拦截关闭、弹**三选一**确认框（退出应用 / 最小化到托盘 / 取消）、调 `cleanupAll()`（停 OpenCode 宿主 + 关 DB；托盘随退一并销毁；终端与旧 fork 内核 serve 已下线）。任何新增的子进程/连接都要在 `cleanupAll()` 里加清理，否则退出后留僵尸进程。`cleanupAll()` 是**异步单例**：必须等宿主停下再关库 —— 现在走 `opencodeHost.shutdown()`（停宿主 + 封死后续重建）并带 **3 秒超时兜底**，超时也照常退出，绝不让内核 dispose 挡住退出。**内核 `dispose`（= `host.close`）实测稳定不返回**（2026-12-06 两次真机退出都超时，卡在释放 fiber / 插件 / MCP 连接），所以 `stopHost()` 与退出收尾统一走 `disposeHost()`，带超时上限：重启宿主用 `HOST_DISPOSE_TIMEOUT_MS = 2000`（MCP 保存 / 插件启用 / 模型切换不会让 IPC 永久挂住）；**退出路径只给 `HOST_DISPOSE_TIMEOUT_ON_QUIT_MS = 200`** —— 等满 2 秒就是用户感知的「退出卡一会」。收尾后普通退出走 `exitApp()` → `app.exit(0)` 硬退（SQLite WAL 崩溃安全，未提交事务回滚）；自动更新装包（`isUpdating`）仍走 `app.quit()`。代价是极端情况下旧宿主未完全释放、重启时可能与新宿主短暂共存 —— 根因在内核侧，别把上限去掉。`window-all-closed` 除「macOS 且不在退出流程」外**一律真退出**，否则会留下「窗口没了、托盘已销毁、进程还在」的僵尸态。
 
 4. **退出行为**是产品决策，别改成静默退出：窗口关闭弹三选一（退出 / 最小化到托盘 / 取消），程序化退出（Cmd+Q、自动更新）静默但**同样先等 `cleanupAll()` 完成再退**（`before-quit` 统一 `preventDefault` + 清理 + `app.quit()`；自动更新装包时安装器会等我们退出，清理最多拖 3 秒）。设置「后台运行」（`keep-running-in-background`）为 `true` 时关闭按钮直接缩到托盘不弹框；托盘**常驻**，隐藏后靠托盘右键「退出应用」收尾。
 
@@ -136,7 +137,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 10. **依赖分区决定安装包体积** — `dependencies` 只放主进程运行时 `require` 的包（目前只有 `electron-updater`、`jsonc-parser`）。`@opencode/sdk` 只在构建期被打成 `opencode-dist/sdk.mjs`，渲染层库由 Vite 打进 `dist/`，所以都放 `devDependencies`；放进 `dependencies` 会让 electron-builder 把整棵依赖树（约 280MB）打进安装包。`electronLanguages` 只保留中英文语言包（全量 55 个语言包约 49MB），新增语言需求时在这里加。
 
-11. **内容走轮询，事件只当信号** — v2 事件信封的载荷在 `ev.data`（不是 v1 的 `properties`）。旧版 `translateEvent` 按 `properties` 取，取不到就静默丢弃，除 `server.connected` 外全部丢失 —— 权限弹窗、错误提示、收尾信号都到不了渲染层（v1.7.0–v1.7.1 的存量缺陷，真机回归才暴露）。现在 `electron/services/opencodeEvents.cjs` 只转发信号：收尾（`session.turn.done`）、失败（`session.error`）、权限问答、重命名、删除；文本 / 推理 / 工具条目一律由 `src/lib/engine/opencodev2.ts` 轮询 `message.list` 回放（映射在 `v2message.ts`，工具条目的 id 从 running 到 completed 不变）。两条路别走同一种内容，否则重复出文出卡。轮询要点：内核每轮结束追加一条 `idle` 行且不清理旧行，判定必须带「创建时间 ≥ 本次发送时刻」（`findTurnIdle`）；权限被拒后内核只发 `session.execution.interrupted`、不落 idle 行，只能靠收尾信号结束。改事件翻译必须带单测（`opencodeEvents.test.cjs` 的样本取自真机抓包）。
+11. **内容走轮询，事件只当信号** — v2 事件信封的载荷在 `ev.data`（不是 v1 的 `properties`）。旧版 `translateEvent` 按 `properties` 取，取不到就静默丢弃，除 `server.connected` 外全部丢失 —— 权限弹窗、错误提示、收尾信号都到不了渲染层（v1.7.0–v1.7.1 的存量缺陷，真机回归才暴露）。现在 `electron/services/opencodeEvents.cjs` 只转发信号：收尾（`session.turn.done`）、失败（`session.error`）、权限问答、重命名、删除；文本 / 推理 / 工具条目一律由 `src/lib/engine/opencodev2.ts` 轮询 `message.list` 回放（映射在 `v2message.ts`，工具条目的 id 从 running 到 completed 不变）。两条路别走同一种内容，否则重复出文出卡。轮询要点：内核每轮结束追加一条 `idle` 行且不清理旧行，判定必须带「创建时间 ≥ 本次发送时刻」（`findTurnIdle`）；权限被拒后内核只发 `session.execution.interrupted`、不落 idle 行，只能靠收尾信号结束。**轮询本身另有三条硬规矩（2026-12-06 改）**：① 首拍立即（不再先睡 1.5s），之后按 300/600/1000/1500ms 退避、有变化回最快档、收尾信号会叫醒正在睡的那一拍；② 每拍只取尾部 30 条（`engine:session:messages` 的 `tail` 参数，内核 `message.list` 按 seq 排序 + SQL LIMIT；打开会话 / 回填历史仍走全量）；③ 派发前按 part id 比指纹，**内容没变就不派发** —— 否则每拍都会重建 store、打掉 `MessageBubble` 的 memo、重解析 markdown。`sseHandlers` 里还有第二道等价判定兜底。改事件翻译必须带单测（`opencodeEvents.test.cjs` 的样本取自真机抓包）。
 
 12. **接入 v2 SDK 方法先看它的 Input / Output 类型** — 部分方法没有返回值（`session.update`、`permission.reply`、`session.remove` 等），对 `undefined` 取 `.data` 会直接抛错（重命名曾因此必败，现在是写完回读）；`permission.reply` 的答复字段叫 `decision` 而不是 `reply`。类型在 `@opencode/client/dist/promise/generated/types.d.ts`，内核事件与权限请求的字段定义在 `@opencode/schema/dist/*.d.ts`。
 
