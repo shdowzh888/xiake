@@ -5,6 +5,9 @@
 import type {
   MessageWithParts,
   SSEEventPayload,
+  Part,
+  TextPart,
+  ToolPart,
 } from '@/lib/xiakeTypes'
 import type { ChatState } from './chatStore'
 import { translateModelError, formatTranslatedError, toErrorInfo } from '@/lib/errorTranslate'
@@ -20,6 +23,23 @@ interface MessageIndex {
 function findMessageIndex(msgs: MessageWithParts[], messageID: string): MessageIndex | null {
   const idx = msgs.findIndex(m => m.info.id === messageID)
   return idx >= 0 ? { index: idx, msg: msgs[idx] } : null
+}
+
+// ── 等价判定：内容没变就不返回更新 ──
+// 轮询已按指纹过滤过一遍，这里是第二道防线（事件与轮询混用、重开会话回填后都靠它）：
+// 不返回更新 = 不重建数组与对象 = MessageBubble 的 memo 保持生效、markdown 不重解析
+
+function partsEqual(a: Part, b: Part): boolean {
+  if (a === b) return true
+  if (a.type !== b.type || a.id !== b.id) return false
+  if (a.type === 'text' || a.type === 'reasoning') return (a as TextPart).text === (b as TextPart).text
+  if (a.type === 'tool') return JSON.stringify((a as ToolPart).state) === JSON.stringify((b as ToolPart).state)
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function infosEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  return JSON.stringify(a) === JSON.stringify(b)
 }
 
 // ── delta 更新：直接定位 message + part，O(1) 修改 ──
@@ -130,6 +150,8 @@ export function handlePartUpdated(
   }
 
   const partIndex = found.msg.parts.findIndex(p => p.id === part.id)
+  // 内容没变就不动 store（原先每拍都会重建 parts 数组，把整条消息的 memo 全部打掉）
+  if (partIndex >= 0 && partsEqual(found.msg.parts[partIndex], part)) return null
   const newParts = [...found.msg.parts]
   if (partIndex >= 0) {
     newParts[partIndex] = part
@@ -169,6 +191,8 @@ export function handleMessageUpdated(
 
   const sessionMsgs = state.messages[sessionID] || []
   const existingIndex = sessionMsgs.findIndex(m => m.info.id === info.id)
+
+  if (existingIndex >= 0 && infosEqual(sessionMsgs[existingIndex].info, info)) return null
 
   const newMsgs = [...sessionMsgs]
   if (existingIndex >= 0) {

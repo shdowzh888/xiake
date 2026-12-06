@@ -44,8 +44,8 @@ import { findTurnIdle, mapV2Message } from './v2message'
 import type { ToolPart } from '../xiakeTypes'
 
 const S = 'ses_1'
-// 推进一拍（与 POLL_INTERVAL_MS 一致）
-const tick = () => vi.advanceTimersByTimeAsync(1500)
+// 推进时间。轮询首拍立即，之后按 300 / 600 / 1000 / 1500ms 退避（有变化回到最快档）
+const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 // 内核消息行的最小形状；created 是 epoch 毫秒
 function msg(type: string, created: number, extra: Record<string, unknown> = {}) {
   return { id: `${type}_${created}_${Math.random()}`, type, time: { created }, ...extra }
@@ -84,13 +84,43 @@ afterEach(() => {
 })
 
 describe('轮询收尾', () => {
+  it('发出后首拍立即取数（不再先睡 1.5s），且只取尾部', async () => {
+    const sentAt = Date.now()
+    const onPart = vi.fn<Handler>()
+    engine.on('message.part.updated', onPart)
+    h.state.messages = [msg('assistant', sentAt + 100, { content: [{ type: 'text', text: 'ok' }] })]
+    await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
+    // prompt 提交完轮询就起来了：第一拍不等间隔
+    expect(h.api.sessionMessages).toHaveBeenCalledTimes(1)
+    expect(h.api.sessionMessages).toHaveBeenLastCalledWith(S, { tail: 30 })
+    await advance(0)
+    expect(onPart).toHaveBeenCalledTimes(1)
+  })
+
+  it('内容没变就不再派发（指纹命中），不会每拍重复触发渲染', async () => {
+    const sentAt = Date.now()
+    const onPart = vi.fn<Handler>()
+    const onMsg = vi.fn<Handler>()
+    engine.on('message.part.updated', onPart)
+    engine.on('message.updated', onMsg)
+    h.state.messages = [msg('assistant', sentAt + 100, { content: [{ type: 'text', text: 'ok' }] })]
+    await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
+    await advance(0)
+    expect(onPart).toHaveBeenCalledTimes(1)
+    expect(onMsg).toHaveBeenCalledTimes(1)
+
+    await advance(5000)
+    expect(h.api.sessionMessages.mock.calls.length).toBeGreaterThan(2)
+    expect(onPart).toHaveBeenCalledTimes(1)
+    expect(onMsg).toHaveBeenCalledTimes(1)
+  })
+
   it('新会话：轮询到本轮的 idle 行才收尾，之后不再拉取', async () => {
     const sentAt = Date.now()
-    const onPart = vi.fn()
+    const onPart = vi.fn<Handler>()
     engine.on('message.part.updated', onPart)
     await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
-    await tick()
-    expect(h.api.sessionMessages).toHaveBeenCalledTimes(1)
+    await advance(0)
     expect(onIdle).not.toHaveBeenCalled()
 
     h.state.messages = [
@@ -98,7 +128,7 @@ describe('轮询收尾', () => {
       msg('assistant', sentAt + 100, { content: [{ type: 'text', text: 'ok' }] }),
       msg('idle', sentAt + 900, { outcome: 'succeeded' }),
     ]
-    await tick()
+    await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(1)
     expect(onPart).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -108,7 +138,7 @@ describe('轮询收尾', () => {
     )
 
     const calls = h.api.sessionMessages.mock.calls.length
-    await vi.advanceTimersByTimeAsync(1500 * 5)
+    await advance(10000)
     expect(h.api.sessionMessages).toHaveBeenCalledTimes(calls)
     expect(onIdle).toHaveBeenCalledTimes(1)
   })
@@ -122,11 +152,10 @@ describe('轮询收尾', () => {
       msg('idle', sentAt - 7000, { outcome: 'succeeded' }),
     ]
     await engine.sendMessage(S, [{ type: 'text', text: 'q2' }])
-    await tick()
-    await tick()
-    await tick()
+    await advance(0)
+    await advance(2000)
+    await advance(2000)
     expect(onIdle).not.toHaveBeenCalled()
-    expect(h.api.sessionMessages).toHaveBeenCalledTimes(3)
 
     h.state.messages = [
       ...h.state.messages,
@@ -134,73 +163,69 @@ describe('轮询收尾', () => {
       msg('assistant', sentAt + 500, { content: [{ type: 'text', text: 'a2' }] }),
       msg('idle', sentAt + 1000, { outcome: 'succeeded' }),
     ]
-    await tick()
+    await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(1)
   })
 
   it('长任务：超过原先的 200 拍上限仍在轮询，直到本轮 idle 行出现', async () => {
     const sentAt = Date.now()
     await engine.sendMessage(S, [{ type: 'text', text: 'long task' }])
-    for (let i = 0; i < 210; i++) await tick()
+    for (let i = 0; i < 210; i++) await advance(1500)
     expect(onIdle).not.toHaveBeenCalled()
     expect(h.api.sessionMessages.mock.calls.length).toBeGreaterThan(200)
 
     h.state.messages = [msg('idle', sentAt + 1, { outcome: 'succeeded' })]
-    await tick()
+    await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(1)
   })
 
-  it('收到 session.idle 事件：界面立刻置空闲，轮询再补拍几次后自己收尾', async () => {
+  it('收到 session.idle 事件：界面立刻置空闲，轮询被叫醒补拍，宽限期到后自己收尾', async () => {
     await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
-    await tick()
+    await advance(0)
+    const before = h.api.sessionMessages.mock.calls.length
+
     h.state.pushEvent?.({ type: 'session.idle', properties: { sessionID: S } })
     expect(onIdle).toHaveBeenCalledTimes(1)
+    // 信号把正在睡的那一拍叫醒：不必等下一个间隔
+    await advance(0)
+    expect(h.api.sessionMessages.mock.calls.length).toBe(before + 1)
 
-    await tick()
-    await tick()
-    await tick()
-    // 首拍 1 次 + 补拍 3 次；轮询自己收尾再派发一次 idle
-    expect(h.api.sessionMessages).toHaveBeenCalledTimes(4)
+    await advance(6000)
     expect(onIdle).toHaveBeenCalledTimes(2)
-
-    await vi.advanceTimersByTimeAsync(1500 * 5)
-    expect(h.api.sessionMessages).toHaveBeenCalledTimes(4)
+    const calls = h.api.sessionMessages.mock.calls.length
+    await advance(10000)
+    expect(h.api.sessionMessages).toHaveBeenCalledTimes(calls)
     expect(onIdle).toHaveBeenCalledTimes(2)
   })
 
-  it('收到内核收尾信号但没落 idle 行（如权限被拒）：界面先不置空闲，补拍补齐内容后才收尾', async () => {
+  it('收到内核收尾信号但没落 idle 行（如权限被拒）：宽限期补齐内容后才收尾', async () => {
     await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
-    await tick()
+    await advance(0)
     // 主进程把 session.execution.interrupted 翻译来的内部信号：没有 handler 订阅它
     h.state.pushEvent?.({ type: 'session.turn.done', properties: { sessionID: S } })
     expect(onIdle).not.toHaveBeenCalled()
 
-    await tick()
-    await tick()
+    await advance(2000)
     expect(onIdle).not.toHaveBeenCalled()
-    await tick()
-    // 首拍 1 次 + 补拍 3 次；最后一段内容补齐后只派发一次 idle
-    expect(h.api.sessionMessages).toHaveBeenCalledTimes(4)
+    await advance(6000)
     expect(onIdle).toHaveBeenCalledTimes(1)
 
-    await vi.advanceTimersByTimeAsync(1500 * 5)
-    expect(h.api.sessionMessages).toHaveBeenCalledTimes(4)
+    const calls = h.api.sessionMessages.mock.calls.length
+    await advance(10000)
+    expect(h.api.sessionMessages).toHaveBeenCalledTimes(calls)
     expect(onIdle).toHaveBeenCalledTimes(1)
   })
 
   it('收尾信号属于别的会话：不影响本会话的轮询', async () => {
     const sentAt = Date.now()
     await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
-    await tick()
+    await advance(0)
     h.state.pushEvent?.({ type: 'session.turn.done', properties: { sessionID: 'ses_other' } })
-    await tick()
-    await tick()
-    await tick()
-    await tick()
+    await advance(5000)
     expect(onIdle).not.toHaveBeenCalled()
 
     h.state.messages = [msg('idle', sentAt + 1, { outcome: 'succeeded' })]
-    await tick()
+    await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(1)
   })
 
@@ -208,25 +233,25 @@ describe('轮询收尾', () => {
     const sentAt = Date.now()
     await engine.sendMessage(S, [{ type: 'text', text: 'q1' }])
     h.state.messages = [msg('idle', sentAt + 1, { outcome: 'succeeded' })]
-    await tick()
+    await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(1)
 
     h.state.messages = [...h.state.messages, msg('user', Date.now() + 1, { text: 'q2' })]
     await engine.sendMessage(S, [{ type: 'text', text: 'q2' }])
-    await tick()
-    await tick()
-    await tick()
+    await advance(0)
+    await advance(2000)
+    await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(1)
 
     h.state.messages = [...h.state.messages, msg('idle', Date.now() + 5, { outcome: 'succeeded' })]
-    await tick()
+    await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(2)
   })
 
   it('发送失败：不启动轮询', async () => {
     h.state.promptFails = true
     await expect(engine.sendMessage(S, [{ type: 'text', text: 'hi' }])).rejects.toThrow('prompt rejected')
-    await vi.advanceTimersByTimeAsync(1500 * 3)
+    await advance(5000)
     expect(h.api.sessionMessages).not.toHaveBeenCalled()
   })
 
@@ -236,12 +261,14 @@ describe('轮询收尾', () => {
     engine.on('message.part.updated', onPart)
     h.state.messages = [msg('assistant', sentAt + 100, { content: [{ type: 'text', text: 'checking' }, TOOL_CALL] })]
     await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
-    await tick()
+    await advance(0)
     expect(onPart.mock.calls.map(([p]) => partType(p))).toEqual(['text', 'tool'])
     const polledTool = (onPart.mock.calls[1][0].properties as { part: ToolPart }).part
     expect(polledTool).toMatchObject({ id: 'tool-call_9', callID: 'call_9', state: { status: 'completed' } })
 
     const history = await engine.getMessages(S)
+    // 全量回填不带 tail
+    expect(h.api.sessionMessages).toHaveBeenLastCalledWith(S)
     expect(history[0].parts.map((p) => p.type)).toEqual(['text', 'tool'])
     const tool = history[0].parts[1] as ToolPart
     expect(tool).toMatchObject({
@@ -265,15 +292,29 @@ describe('轮询收尾', () => {
     }
     h.state.messages = [running]
     await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
-    await tick()
+    await advance(0)
     const first = (onPart.mock.calls[0][0].properties as { part: ToolPart }).part
     expect(first).toMatchObject({ type: 'tool', id: 'tool-call_9', state: { status: 'running', input: { command: 'ls' } } })
 
     h.state.messages = [{ ...running, content: [TOOL_CALL] }]
-    await tick()
+    await advance(2000)
     const second = (onPart.mock.calls[1][0].properties as { part: ToolPart }).part
     expect(second.id).toBe(first.id)
     expect(second).toMatchObject({ state: { status: 'completed', output: 'a.txt' } })
+  })
+
+  it('getMessages 清掉该会话指纹：回填后轮询会重新对齐一次', async () => {
+    const sentAt = Date.now()
+    const onPart = vi.fn<Handler>()
+    engine.on('message.part.updated', onPart)
+    h.state.messages = [msg('assistant', sentAt + 100, { content: [{ type: 'text', text: 'ok' }] })]
+    await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
+    await advance(0)
+    expect(onPart).toHaveBeenCalledTimes(1)
+
+    await engine.getMessages(S)
+    await advance(2000)
+    expect(onPart.mock.calls.length).toBeGreaterThan(1)
   })
 })
 

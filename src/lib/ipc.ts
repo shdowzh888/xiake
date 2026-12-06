@@ -61,7 +61,8 @@ export interface ElectronAPI {
       skills?: { id: string; mention?: { start: number; end: number; text: string } }[]
     }) => Promise<any>
     sessionAbort: (sessionID: string) => Promise<{ ok: boolean }>
-    sessionMessages: (sessionID: string) => Promise<any[]>
+    /** opts.tail：只取最新 N 条（轮询用）；不传则返回整段历史 */
+    sessionMessages: (sessionID: string, opts?: { tail?: number }) => Promise<any[]>
     skills: () => Promise<any[]>
     providers: () => Promise<any[]>
     models: () => Promise<any[]>

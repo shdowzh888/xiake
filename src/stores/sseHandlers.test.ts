@@ -271,3 +271,43 @@ describe('SSE_HANDLER_MAP 接线', () => {
     }
   })
 })
+
+// ── 等价内容不再 set：轮询每拍都会回放一次，没变就不该重建数组 / 打掉 memo ──
+
+describe('内容等价时不返回更新', () => {
+  it('part 内容相同 → null（不触发渲染）', () => {
+    const state = makeState({ messages: { [SID]: [message([textPart(PID, 'same')])] } })
+    expect(handlePartUpdated(state, payload({ sessionID: SID, part: textPart(PID, 'same') }))).toBeNull()
+  })
+
+  it('part 内容变了 → 仍然替换', () => {
+    const state = makeState({ messages: { [SID]: [message([textPart(PID, 'old')])] } })
+    const u = handlePartUpdated(state, payload({ sessionID: SID, part: textPart(PID, 'new') }))
+    expect(u?.messages?.[SID][0].parts[0]).toMatchObject({ text: 'new' })
+  })
+
+  it('工具 part：state 相同 → null，state 变了 → 更新', () => {
+    const tool = (status: string) =>
+      ({
+        type: 'tool',
+        id: 'tool-1',
+        sessionID: SID,
+        messageID: MID,
+        callID: 'call_1',
+        tool: 'bash',
+        state: { status, input: { command: 'ls' } },
+      }) as unknown as Part
+    const state = makeState({ messages: { [SID]: [message([tool('running')])] } })
+    expect(handlePartUpdated(state, payload({ sessionID: SID, part: tool('running') }))).toBeNull()
+    const u = handlePartUpdated(state, payload({ sessionID: SID, part: tool('completed') }))
+    expect(u?.messages?.[SID][0].parts[0]).toMatchObject({ state: { status: 'completed' } })
+  })
+
+  it('message info 相同 → null', () => {
+    const info = { id: MID, sessionID: SID, role: 'assistant' as const, time: { created: 1 }, agent: 'main', model: { providerID: '', modelID: '' } }
+    const state = makeState({ messages: { [SID]: [{ info, parts: [] }] } })
+    expect(handleMessageUpdated(state, payload({ sessionID: SID, info: { ...info } }))).toBeNull()
+    const changed = handleMessageUpdated(state, payload({ sessionID: SID, info: { ...info, time: { created: 1, completed: 9 } } }))
+    expect(changed?.messages?.[SID][0].info.time.completed).toBe(9)
+  })
+})

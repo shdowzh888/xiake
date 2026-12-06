@@ -33,11 +33,24 @@ import { mapV2Message, sortAscending, findTurnIdle } from './v2message'
 
 type EventHandler = (payload: SSEEventPayload, event: GlobalSSEEvent) => void
 
-// 轮询参数：1.5s 一拍。上限 2 小时是兜底（内核既不落 idle 行、收尾事件也没来时，别让轮询永不停）；
-// 收到收尾事件后最多再补拍 3 次，等内核把 idle 行和最后一段内容落盘
-const POLL_INTERVAL_MS = 1500
-const POLL_MAX_TICKS = 4800
-const GRACE_TICKS = 3
+// 轮询参数：首拍立即（发出消息后不再先睡 1.5s），之后按 300ms → 600ms → 1s → 1.5s 退避；
+// 这一拍有变化就回到最快档，收到收尾信号立刻拍下一拍（不必等间隔）。
+// 2 小时是兜底上限（内核既不落 idle 行、收尾事件也没来时，别让轮询永不停）；
+// 收到收尾事件后最多再补 4.5 秒，等内核把 idle 行和最后一段内容落盘
+const POLL_INTERVAL_STEPS_MS = [300, 600, 1000, 1500]
+const POLL_MAX_DURATION_MS = 2 * 60 * 60 * 1000
+const POLL_GRACE_MS = 4500
+// 每拍只取最新 N 条：内核 message.list 按 seq 排序 + SQL LIMIT，长会话不必每拍回放整段历史
+const POLL_TAIL_MESSAGES = 30
+
+// 内容指纹：只用来判断「这一拍和上一拍是否一样」。存长度 + 简易哈希，
+// 不把整段 JSON 留在内存里（长会话会越攒越多）
+function fingerprint(value: unknown): string {
+  const s = JSON.stringify(value) ?? ''
+  let h = 5381
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0
+  return `${s.length}:${h}`
+}
 
 function mapSession(s: any): SessionInfo {
   if (!s || typeof s !== 'object') return s
@@ -82,7 +95,11 @@ export class OpencodeV2Engine implements EngineClient {
     // SSEEventPayload 的字面量联合没收录 session.idle，先放宽成 string 再比较
     const sid = (payload.properties as any)?.sessionID
     const type = payload.type as string
-    if (sid && (type === 'session.turn.done' || type === 'session.idle' || type === 'session.error')) this.turnDone.add(sid)
+    if (sid && (type === 'session.turn.done' || type === 'session.idle' || type === 'session.error')) {
+      this.turnDone.add(sid)
+      // 叫醒正在等间隔的轮询：收尾信号到了就该立刻补拍，不必等下一拍
+      this.wakeups.get(sid)?.()
+    }
     const typeHandlers = this.handlers.get(payload.type)
     if (typeHandlers) {
       for (const h of typeHandlers) {
@@ -235,6 +252,8 @@ export class OpencodeV2Engine implements EngineClient {
   // === Message / Prompt API ===
 
   async getMessages(sessionID: string, _opts?: { limit?: number; before?: string }): Promise<MessageWithParts[]> {
+    // 全量回填会整体替换 store 里的消息：指纹一并清掉，让后续轮询重新对齐
+    this.snapshots.delete(sessionID)
     const msgs = await this.api().sessionMessages(sessionID)
     return sortAscending(msgs)
       .map((m: any) => mapV2Message(m, sessionID))
@@ -252,17 +271,59 @@ export class OpencodeV2Engine implements EngineClient {
   // 已收到内核收尾信号（session.turn.done）或 session.error 的会话：
   // 权限被拒这类中断内核不落 idle 行，只能靠信号收尾
   private turnDone = new Set<string>()
+  // 收尾信号到达时叫醒正在等间隔的轮询
+  private wakeups = new Map<string, () => void>()
+  // 每个会话上次派发出去的内容指纹：这一拍没变就不再派发，
+  // 避免每拍重建 store、整屏重渲染、markdown 重解析（原先 1.5s 一拍全量重放就是卡顿主因）
+  private snapshots = new Map<string, { infos: Map<string, string>; parts: Map<string, string> }>()
 
-  private dispatchList(list: any[], sessionID: string) {
+  private snapshotFor(sessionID: string) {
+    let snap = this.snapshots.get(sessionID)
+    if (!snap) {
+      snap = { infos: new Map(), parts: new Map() }
+      this.snapshots.set(sessionID, snap)
+    }
+    return snap
+  }
+
+  // 返回这一拍是否真的有内容变化（轮询据此决定下一拍用哪档间隔）
+  private dispatchList(list: any[], sessionID: string): boolean {
+    const snap = this.snapshotFor(sessionID)
+    let changed = false
     for (const m of list) {
       const mm = mapV2Message(m, sessionID)
       if (!mm) continue
-      // SSEEventPayload 的字面量联合没收录 session.idle，运行时 handler 已注册 —— 此处按 any 派发
-      this.dispatch({ type: 'message.updated', properties: { sessionID, info: mm.info } } as any)
+      const infoKey = fingerprint(mm.info)
+      if (snap.infos.get(mm.info.id) !== infoKey) {
+        snap.infos.set(mm.info.id, infoKey)
+        // SSEEventPayload 的字面量联合没收录 session.idle，运行时 handler 已注册 —— 此处按 any 派发
+        this.dispatch({ type: 'message.updated', properties: { sessionID, info: mm.info } } as any)
+        changed = true
+      }
       for (const p of mm.parts) {
+        const partKey = fingerprint(p)
+        if (snap.parts.get(p.id) === partKey) continue
+        snap.parts.set(p.id, partKey)
         this.dispatch({ type: 'message.part.updated', properties: { sessionID, part: p } } as any)
+        changed = true
       }
     }
+    return changed
+  }
+
+  // 等下一拍：正常按间隔睡，收到收尾信号会被立刻叫醒
+  private sleepOrWake(sessionID: string, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.wakeups.delete(sessionID)
+        resolve()
+      }, ms)
+      this.wakeups.set(sessionID, () => {
+        clearTimeout(timer)
+        this.wakeups.delete(sessionID)
+        resolve()
+      })
+    })
   }
 
   private emitIdle(sessionID: string) {
@@ -272,31 +333,53 @@ export class OpencodeV2Engine implements EngineClient {
 
   private async pollMessages(sessionID: string): Promise<void> {
     console.log(`[OpencodeV2] poll start ${sessionID}`)
-    // -1 = 尚未收到收尾事件；>= 0 = 收到后剩余的补拍次数
-    let grace = -1
-    for (let i = 0; i < POLL_MAX_TICKS; i++) {
-      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS))
-      if (this.turnDone.delete(sessionID)) grace = GRACE_TICKS
+    const pollStartedAt = Date.now()
+    const deadline = pollStartedAt + POLL_MAX_DURATION_MS
+    // 收到收尾信号后的宽限截止时间；0 = 还没收到
+    let graceDeadline = 0
+    let step = 0
+    let first = true
+    // 每轮只记一次：用户最关心的「点了发送到出现第一个字」到底多久
+    let loggedFirstContent = false
+    while (Date.now() < deadline) {
+      // 首拍立即；之后按退避间隔等（收尾信号会把这一觉叫醒）
+      if (!first) await this.sleepOrWake(sessionID, POLL_INTERVAL_STEPS_MS[step])
+      first = false
+      if (this.turnDone.delete(sessionID)) {
+        graceDeadline = Date.now() + POLL_GRACE_MS
+        // 收尾阶段固定用最慢一档：等内核把 idle 行和最后一段内容落盘
+        step = POLL_INTERVAL_STEPS_MS.length - 1
+      }
       try {
         // 内核列表按新→旧返回，必须按时间正序派发，否则 store 顺序颠倒（聊天顺序反转）
-        const list = sortAscending(await this.api().sessionMessages(sessionID))
-        this.dispatchList(list, sessionID)
+        const list = sortAscending(await this.api().sessionMessages(sessionID, { tail: POLL_TAIL_MESSAGES }))
+        const changed = this.dispatchList(list, sessionID)
+        if (changed && !loggedFirstContent) {
+          loggedFirstContent = true
+          const sentAt = this.turnSentAt.get(sessionID) ?? pollStartedAt
+          console.log(
+            `[OpencodeV2] 首个内容到达：发送后 ${Date.now() - sentAt}ms（轮询启动后 ${Date.now() - pollStartedAt}ms）`,
+          )
+        }
+        if (changed) step = 0
+        else if (step < POLL_INTERVAL_STEPS_MS.length - 1) step++
         const idleRow = findTurnIdle(list, this.turnSentAt.get(sessionID) ?? 0)
         if (idleRow) {
-          console.log(`[OpencodeV2] poll idle @${i}, outcome:`, idleRow.outcome)
+          console.log('[OpencodeV2] poll idle, outcome:', idleRow.outcome)
           this.emitIdle(sessionID)
           break
         }
       } catch (e) {
-        console.warn(`[OpencodeV2] poll tick ${i} error:`, (e as any)?.message)
+        console.warn('[OpencodeV2] poll tick error:', (e as any)?.message)
       }
-      // 收到收尾事件后内核仍没落 idle 行（如 shutdown 中断只清重试标记）：补拍 3 次就收尾
-      if (grace > 0 && --grace === 0) {
+      // 收到收尾事件后内核仍没落 idle 行（如权限被拒这类中断）：宽限期到就收尾
+      if (graceDeadline && Date.now() >= graceDeadline) {
         this.emitIdle(sessionID)
         break
       }
     }
     this.polling.delete(sessionID)
+    this.wakeups.delete(sessionID)
     console.log(`[OpencodeV2] poll end ${sessionID}`)
   }
 

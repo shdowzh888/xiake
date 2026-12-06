@@ -15,21 +15,33 @@ export default function MessageList() {
   const sessionStatus = useChatStore((s) => s.currentSessionID ? s.sessionStatus[s.currentSessionID] : undefined)
   const setChatScrolled = useUIStore((s) => s.setChatScrolled)
   const scrollRef = useRef<HTMLDivElement>(null)
+  // 用户是否本来就贴着底部：只有贴着才自动跟随，否则每次内容变化都把人强行拽到底
+  const stickRef = useRef(true)
 
   const isBusy = sessionStatus && sessionStatus.type === 'busy'
 
   // 切换会话 / 卸载时先复位：新会话内容不足一屏时不会有滚动事件来纠正
   useEffect(() => {
     setChatScrolled(false)
+    stickRef.current = true
   }, [currentSessionID, setChatScrolled])
 
+  // 内容变化时跟随到底：写滚动位置放到 rAF 里，不再每拍同步布局
   useEffect(() => {
-    const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length, messages[messages.length - 1]?.parts?.length, isBusy])
+    if (!stickRef.current) return
+    const id = requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (el) el.scrollTop = el.scrollHeight
+    })
+    return () => cancelAnimationFrame(id)
+  }, [messages, isBusy])
 
   const handleScroll = () => {
-    setChatScrolled((scrollRef.current?.scrollTop ?? 0) > 4)
+    const el = scrollRef.current
+    if (!el) return
+    // 距底 48px 内算「贴着底部」
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+    setChatScrolled(el.scrollTop > 4)
   }
 
   return (

@@ -287,7 +287,7 @@ async function ensureHost() {
           // 不等的话进程可能在内核还在关库（留 WAL）时就退
           stoppedHosts.add(h)
           // 走 disposeHost：有上限地等它收掉（dispose 偶发不返回，不能让退出流程被拖死）
-          await disposeHost(h)
+          await disposeHost(h, HOST_DISPOSE_TIMEOUT_ON_QUIT_MS)
           return { ok: false, error: 'host is shutting down' }
         }
         host = h
@@ -305,8 +305,11 @@ async function ensureHost() {
 // 不设上限的话：退出被 cleanupAll 拖住（靠外层 3 秒兜底才退），
 // 重启宿主（MCP 保存 / 插件启用 / 模型切换）更是让 IPC 永久挂住。
 const HOST_DISPOSE_TIMEOUT_MS = 2000
+// 退出路径专用上限：dispose 实测稳定不返回，退出时只给很短的宽限，超时就硬退（主进程收尾后 app.exit）。
+// 重启宿主（stopHost）仍用 2 秒，避免自愈 / 重启时新旧宿主互相踩
+const HOST_DISPOSE_TIMEOUT_ON_QUIT_MS = 200
 
-async function disposeHost(h) {
+async function disposeHost(h, timeoutMs = HOST_DISPOSE_TIMEOUT_MS) {
   const fn = typeof h[Symbol.asyncDispose] === 'function'
     ? h[Symbol.asyncDispose]
     : (typeof h.dispose === 'function' ? h.dispose : null)
@@ -320,10 +323,10 @@ async function disposeHost(h) {
         debugError('[engine] 宿主 dispose 出错:', e?.message || e)
         return false
       }),
-      new Promise((resolve) => { timer = setTimeout(() => resolve(true), HOST_DISPOSE_TIMEOUT_MS) }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(true), timeoutMs) }),
     ])
     if (timedOut) {
-      debugError(`[engine] 宿主 dispose 未在 ${HOST_DISPOSE_TIMEOUT_MS}ms 内返回（内核释放 fiber / 插件 / MCP 连接时卡住），继续`)
+      debugError(`[engine] 宿主 dispose 未在 ${timeoutMs}ms 内返回（内核释放 fiber / 插件 / MCP 连接时卡住），继续`)
     } else {
       debugLog(`[engine] OpenCode host stopped in ${Date.now() - started}ms`)
     }
@@ -332,7 +335,7 @@ async function disposeHost(h) {
   }
 }
 
-async function stopHost() {
+async function stopHost(opts) {
   eventUnsub?.()
   eventUnsub = null
   if (!host) return
@@ -340,14 +343,15 @@ async function stopHost() {
   host = null
   // 先登记再 dispose：dispose 会让事件流结束，事件泵据此判断「这是主动停止」
   stoppedHosts.add(h)
-  await disposeHost(h)
+  await disposeHost(h, opts?.timeoutMs)
 }
 
 // 应用退出专用：停宿主 + 封死后续重建。
 // 退出流程里再起一个内核只会让进程退不掉（cleanupAll 之后的 app.quit 会被拖住）
 async function shutdown() {
   finalShutdown = true
-  await stopHost()
+  // 退出只给 200ms 宽限：dispose 稳定不返回，等满 2 秒就是用户感知的「退出卡一会」
+  await stopHost({ timeoutMs: HOST_DISPOSE_TIMEOUT_ON_QUIT_MS })
   // 创建中的实例：等它落地（落地后由 ensureHost 的 finalShutdown 分支直接收掉）
   if (hostStarting) {
     try { await hostStarting } catch {}
@@ -538,9 +542,17 @@ function register() {
     return { ok: true }
   })
 
-  ipcMain.handle('engine:session:messages', async (_e, sessionID) => {
+  // tail：只要最新 N 条。内核 message.list 按 seq 排序并支持 order / limit（SQL LIMIT），
+  // 轮询据此只取尾部 —— 长会话不必每拍回放整段历史（打开会话 / 回填历史仍走全量）
+  ipcMain.handle('engine:session:messages', async (_e, sessionID, opts) => {
     if (!host) return []
-    const r = await host.message.list({ sessionID })
+    const tail = Number.isFinite(opts?.tail) && opts.tail > 0 ? Math.floor(opts.tail) : undefined
+    const input = { sessionID }
+    if (tail) {
+      input.order = 'desc'
+      input.limit = tail
+    }
+    const r = await host.message.list(input)
     return r.data ?? r ?? []
   })
 

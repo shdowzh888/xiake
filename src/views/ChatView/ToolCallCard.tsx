@@ -4,7 +4,8 @@
 // 折叠态单行：图标 工具名 · 摘要 · 状态徽标 · 耗时；详情用 grid 行高过渡展开
 
 import { useState } from 'react'
-import type { ToolPart, ToolState } from '@/lib/xiakeTypes'
+import type { ToolPart } from '@/lib/xiakeTypes'
+import { formatToolName, getInputSummary } from './toolMeta'
 import { ChevronRight, Wrench, FileText, Terminal, FolderOpen, CheckCircle2, XCircle } from 'lucide-react'
 import Spinner from '@/components/ui/Spinner'
 import StatusDot from '@/components/ui/StatusDot'
@@ -32,30 +33,11 @@ function getToolTint(toolName?: string): string {
   return 'mc-tile-violet'
 }
 
-/** 工具名称美化 */
-function formatToolName(toolName?: string): string {
-  return (toolName || 'tool')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, c => c.toUpperCase())
-}
-
 /** 内核给的工具输出 / 错误可能是结构化对象：统一转成文本再渲染，字符串原样 */
 function toText(value: unknown): string {
   if (typeof value === 'string') return value
   if (value === undefined || value === null) return ''
   return JSON.stringify(value, null, 2)
-}
-
-/** 从 tool input 中提取关键信息做摘要 */
-function getInputSummary(state: ToolState): string {
-  const input = (state as any).input
-  if (!input) return ''
-
-  if (input.file_path || input.path) return input.file_path || input.path
-  if (input.command) return input.command
-  if (input.pattern || input.query) return input.pattern || input.query
-  if (input.directory) return input.directory
-  return ''
 }
 
 export default function ToolCallCard({ part }: ToolCallCardProps) {

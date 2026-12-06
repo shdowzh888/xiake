@@ -204,13 +204,25 @@ function hideToTray() {
   return true
 }
 
-// 真正的退出流程：先置 isQuitting 再清理，最后 app.quit()。
+// 收尾完成后的最终退出。
+// 普通退出直接硬退（app.exit）：内核 dispose 实测稳定不返回，等它就等于每次退出白等 2 秒超时；
+// SQLite 走 WAL，硬退只会丢掉未提交事务、不会损坏库，下次启动自动恢复。
+// 自动更新装包仍走 app.quit()，让安装器拿到完整的退出流程。
+function exitApp() {
+  if (isUpdating) {
+    app.quit()
+    return
+  }
+  app.exit(0)
+}
+
+// 真正的退出流程：先置 isQuitting 再清理，最后退出。
 // 置位之后 window close 事件直接放行、before-quit 也不会重复跑 cleanupAll。
 async function quitApp() {
   if (isQuitting) return
   isQuitting = true
   await cleanupAll()
-  app.quit()
+  exitApp()
 }
 
 function createWindow() {
@@ -622,6 +634,7 @@ const HOST_STOP_TIMEOUT_MS = 3000
 function cleanupAll() {
   if (cleanupPromise) return cleanupPromise
   cleanupPromise = (async () => {
+    const cleanupStartedAt = Date.now()
     // 1. 收掉托盘（退出后不留残影）
     try { if (tray) { tray.destroy(); tray = null } } catch {}
 
@@ -646,6 +659,8 @@ function cleanupAll() {
 
     // 3. 关闭数据库（必须排在宿主停止之后）
     try { closeDatabase() } catch {}
+
+    debugLog(`cleanupAll 完成，总耗时 ${Date.now() - cleanupStartedAt}ms`)
   })()
   return cleanupPromise
 }
@@ -656,7 +671,7 @@ app.on('window-all-closed', () => {
   // 其余情况一律真退出：退出流程已经置了 isQuitting 时也必须走到 app.quit()，
   // 否则会留下「窗口没了、托盘已销毁、进程还在」的僵尸态（2026-12-06 真机踩过）
   isQuitting = true
-  cleanupAll().then(() => app.quit())
+  cleanupAll().then(() => exitApp())
 })
 
 app.on('before-quit', (e) => {
@@ -667,7 +682,7 @@ app.on('before-quit', (e) => {
   e.preventDefault()
   isQuitting = true
   debugLog(`before-quit: 程序化退出（自动更新=${isUpdating}），先清理再退`)
-  cleanupAll().then(() => app.quit())
+  cleanupAll().then(() => exitApp())
 })
 
 // === 自动更新 ===
