@@ -1197,6 +1197,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 - 本机从 GitHub 下载同一批制品也只有约 25 KB/s（109MB 下了 25 分钟才到 37MB）—— GitHub ↔ 国内链路双向都窄，不是脚本问题。
 - 码云单文件硬限 100MB：Windows 包 ~104MB、DMG、AppImage、deb（100.5MB）本来就传不上去，能传的只有三个 tar.xz。
 - 结论：码云保留「发布页 + 源码归档」即可，二进制统一在 GitHub Release；**也不再删旧码云 release**（没有附件就没有 1GB 配额压力）。
+- 码云 `PATCH /releases/{id}` 也强制要求 `tag_name`（v1.8.0 补跑实测：只传 name / body 会返回 `{"messages":["tag_name is missing"]}`）。
 
 **已知坑（v1.5.0 实测；v1.8.0 起码云不再上传二进制，以下仅作历史参考）**
 

@@ -87,9 +87,11 @@ jobs:
             [ -n "$RELEASE_ID" ] || { echo "ERROR: 创建码云 release 失败: $RESP"; exit 1; }
           else
             echo "==> 更新已有码云 release (id=$RELEASE_ID)"
+            # 码云 PATCH /releases/{id} 也强制要求 tag_name（实测只传 name/body 会返回
+            # {"messages":["tag_name is missing"]}），所以这里一并带上。
             RESP=$(curl -sS -X PATCH "$API_BASE/releases/$RELEASE_ID?access_token=$GITEE_TOKEN" \
               -H "Content-Type: application/json" \
-              -d "$(jq -nc --arg n "$NAME" --arg b "$BODY" '{name:$n,body:$b}')" || true)
+              -d "$(jq -nc --arg t "$TAG" --arg n "$NAME" --arg b "$BODY" '{tag_name:$t,name:$n,body:$b}')" || true)
             echo "$RESP" | jq -e '.id' >/dev/null 2>&1 || { echo "ERROR: 更新码云 release 失败: $RESP"; exit 1; }
           fi
           echo "==> Release ID: $RELEASE_ID"
