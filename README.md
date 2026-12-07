@@ -144,19 +144,19 @@
 
 ### 下载预编译包
 
-> **码云**（国内快）：单文件 ≤100MB 的制品；**GitHub**（全量）：含 DMG / AppImage / deb 等大文件。
-> **码云只保留最新版** —— 码云附件总配额仅 1GB，发新版时旧 release 会被自动清理腾空间；**历史版本请用 GitHub Releases**（永久保留）。
+> **GitHub**（全量）：Windows / macOS / Linux 全部安装包与历史版本；**码云**（国内快）：只提供源码归档与发布页，**不附带二进制制品**。
+> 码云单文件上限 100MB，且 GitHub runner → 码云上传大文件实测会挂满超时（v1.7.2 / v1.8.0 两次发版都卡在第一个 80MB+ 文件上），所以安装包统一走 GitHub。
 
 | 平台 | 制品（v1.8.0） |
 |------|------|
 | 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.8.0-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-Setup-1.8.0-win-x64.exe) (~104MB) |
-| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x64.tar.xz) (~87MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-amd64.deb) (~100MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x86_64.AppImage) (~124MB) |
-| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.tar.xz) (~79MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.dmg) (~118MB) |
+| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x64.tar.xz) (~88MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-amd64.deb) (~101MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x86_64.AppImage) (~124MB) |
+| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.tar.xz) (~80MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.dmg) (~118MB) |
 | 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-x64.dmg) (~122MB) |
 
-> ⚠️ **码云只提供 ≤100MB 的制品**：Windows 安装包（约 104MB）以及 DMG / AppImage 超过码云单文件上限，只在 GitHub 提供；[码云 release](https://gitee.com/shdowzh/xiake/releases) 的实际资产以发版 CI 结果为准。
+> ⚠️ **码云不提供二进制制品**：v1.8.0 起码云 release 只同步发布页与源码归档，安装包（Windows / macOS / Linux 全部格式）请到 [GitHub Release v1.8.0](https://github.com/shdowzh888/xiake/releases/tag/v1.8.0) 下载。
 
-> **历史版本**：码云只保留最新版，旧版本请到 [GitHub Releases](https://github.com/shdowzh888/xiake/releases) 下载（永久保留）。<br>
+> **历史版本**：二进制只在 [GitHub Releases](https://github.com/shdowzh888/xiake/releases) 保留（永久）；码云发布页随版本累积，不含安装包。<br>
 > **macOS 用户**：首次打开提示"无法验证开发者"→ 系统设置 → 隐私与安全性 → 仍要打开。
 
 ### 从源码构建

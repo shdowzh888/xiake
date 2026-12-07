@@ -242,7 +242,8 @@ xiake/
 ├── .gitee-ci.yml                # Gitee CI 流水线（Linux 构建+发布）
 ├── .github/workflows/
 │   ├── ci.yml                   # GitHub CI：lint + typecheck + test + build
-│   └── release.yml              # GitHub Release：全平台构建 + 码云上传
+│   ├── release.yml              # GitHub Release：质量门 + 全平台构建 + GitHub Release
+│   └── gitee-release.yml        # 码云发布页同步（只源码归档 + 正文指向 GitHub，不传二进制）
 └── PROJECT.md                   # 本文档
 ```
 
@@ -1162,7 +1163,7 @@ window.__ZUSTAND__ = useChatStore.getState()
 
 ### 11.5 技术债务（截至 2026-12-05）
 
-- **安装包仍超码云单文件上限 3.9MB**：v1.7.2 瘦身后 Windows 包 108.7MB（上限 104.9MB）。余下几乎全是 Electron 自身载荷 —— NSIS 压缩级别调到 maximum 体积不变；内核 bundle 压缩后只占约 3MB（minify 也只再省 0.75MB，不值得冒反射 / 可读性的风险）。还能动的只有裁剪 Electron 可选 DLL（`dxcompiler.dll` / `vk_swiftshader.dll` / `d3dcompiler_47.dll` / `ffmpeg.dll`，压缩后合计约 10MB，需 `afterPack` 钩子，有渲染降级风险）或分卷 / 直链分发，待定
+- **安装包仍超码云单文件上限 3.9MB**：v1.7.2 瘦身后 Windows 包 108.7MB（上限 104.9MB）。余下几乎全是 Electron 自身载荷 —— NSIS 压缩级别调到 maximum 体积不变；内核 bundle 压缩后只占约 3MB（minify 也只再省 0.75MB，不值得冒反射 / 可读性的风险）。还能动的只有裁剪 Electron 可选 DLL（`dxcompiler.dll` / `vk_swiftshader.dll` / `d3dcompiler_47.dll` / `ffmpeg.dll`，压缩后合计约 10MB，需 `afterPack` 钩子，有渲染降级风险）或分卷 / 直链分发，待定（v1.8.0 起码云不再上传二进制，该上限不再阻塞发版）
 - **lint warning 128 条**（2026-12-06 实测，多为 `any` + react-hooks 规则）：按「宽松模式、逐步收紧」策略处理（eslint.config.js 注释），warning 清零另开议题
 - **无入库的 e2e/集成测试**：打包后行为（协议加载、事件流、更新器）依赖手动验证。v1.7.2 的单测（`opencodev2.test.ts` / `opencodeConfig.test.cjs` / `opencodeEvents.test.cjs`）都 mock 了内核；真机回归靠一次性 CDP 脚本驱动打包版（多轮对话 / 工具 / 权限 / 停止），脚本未入库
 - **会话持久化已修、兜底未做**：`opencodeHost.cjs` 现在带 `database: { path }` 调用 `OpenCode.create()`，内核库落 `~/.xiake/opencode/opencode.db`（本条原描述「内存库 / 会话不跨重启保留」已过时）。仍缺「打开失败回退内存库」的兜底与重启回归，待补
@@ -1181,15 +1182,23 @@ window.__ZUSTAND__ = useChatStore.getState()
 - `.gitee-ci.yml`（GiteeGo）已停用：只产 Linux 制品、缺 CLI 转存、缺 Windows 更新清单，且与 GitHub Actions 并行会在同一码云 release 上重复上传制品。
 - 发版：`git tag -a vX.X.X && git push github vX.X.X`（`github` remote = github.com/shdowzh888/xiake 发布仓；`origin` = Gitee 主仓库）。
 - 质量门（v1.7.2 起）：`release.yml` 先跑 lint / typecheck / test（依赖用 `npm ci`），不过不建包、不发布；三个平台 job 都 `needs: quality`。
-- 产物分工：GitHub Release 放多平台安装包 + `latest.yml`/`blockmap`（Windows 自动更新读它）；码云 release 只做国内下载分发（>100MB 的文件跳过）。
+- 产物分工（v1.8.0 起）：GitHub Release 放全部平台安装包 + `latest.yml` / `blockmap`（Windows 自动更新读它）；**码云 release 只同步「发布页 + 源码归档」，不再上传任何二进制**，正文给出 GitHub Release 链接。
 
-**码云 release job 的三个步骤**（`gitee-release`，顺序固定）
+**码云发布页同步（2026-12-08 起，独立工作流 `gitee-release.yml`）**
 
-1. **清理旧 release** —— 先删本仓库全部 release 记录再重建（配额原因，见下）。
-2. **确保标签存在** —— 码云建 release 要求 tag 已存在；码云主仓库若没同步本次代码，tag 会缺失 → CI 先按码云 main 的 SHA 建 tag（`POST /repos/{owner}/{repo}/tags`），再建 release。
-3. **上传并核对** —— 逐文件显式判 HTTP 码与响应体（200/201 才算成功），单个文件失败不中断本轮，最后回读 `GET /releases/{id}` 的资产列表核对缺失项，缺文件直接让 job 失败。
+码云不再上传二进制制品，工作流只有两步（tag 推送自动触发；也可 `gh workflow run gitee-release.yml -f tag=vX.X.X` 手动补跑）：
 
-**已知坑（v1.5.0 实测）**
+1. **确保标签存在** —— 码云建 release 要求 tag 已存在；码云主仓库若没同步本次代码，tag 会缺失 → 先按码云 main 的 SHA 建 tag（`POST /repos/{owner}/{repo}/tags`）。
+2. **建或更新发布页并核对** —— 按 `tag_name` 找 release，没有就建、有就 `PATCH /releases/{id}` 改标题与正文（正文写明二进制去 GitHub Release 下载），最后回读 `GET /releases/{id}` 确认正文里确有 GitHub 链接，否则 job 失败。
+
+**为什么不再上传（v1.7.2 / v1.8.0 两次实测）**
+
+- 两次发版的 `Upload to Gitee Release` 步骤都卡在**第一个大文件**上，直到 job 60 分钟超时被取消：v1.7.2 卡在 ~90MB 的 `.deb`，v1.8.0 跳过 AppImage / deb 后卡在 87.8MB 的 `linux-x64.tar.xz` 上再没动过。v1.8.0 的结果：码云 release 建成但**零附件**，而清理步骤已把旧 release 全删。
+- 本机从 GitHub 下载同一批制品也只有约 25 KB/s（109MB 下了 25 分钟才到 37MB）—— GitHub ↔ 国内链路双向都窄，不是脚本问题。
+- 码云单文件硬限 100MB：Windows 包 ~104MB、DMG、AppImage、deb（100.5MB）本来就传不上去，能传的只有三个 tar.xz。
+- 结论：码云保留「发布页 + 源码归档」即可，二进制统一在 GitHub Release；**也不再删旧码云 release**（没有附件就没有 1GB 配额压力）。
+
+**已知坑（v1.5.0 实测；v1.8.0 起码云不再上传二进制，以下仅作历史参考）**
 
 - v1.5.0 的 `gitee-release` job 失败（"Upload to Gitee Release" 步骤），码云 release 少了 90MB 的 `.deb`。
   - 成因：上传写成 `curl ... | jq ...`，管道退出码取的是 jq 的 —— curl 挂了 jq 仍拿到空输入并返回 0，**上传失败被静默吞掉**；而 `set -e` 反而让后面的解析错误直接终止脚本，报错信息还指向错误的行。

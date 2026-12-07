@@ -1,0 +1,105 @@
+name: Gitee Release
+
+# 码云只同步「发布页 + 源码归档」，**不上传任何二进制制品**（v1.8.0 起）。
+#
+# 为什么不上传（实测）：
+#   1. 码云单文件硬限 100MB —— Windows 安装包（~104MB）、DMG、AppImage、deb 本来就传不上去；
+#   2. GitHub runner → 码云上传 80–90MB 文件会挂到 job 超时：v1.7.2 与 v1.8.0 两次发版都卡在
+#      第一个大文件上（v1.8.0 挂满 59 分钟被取消，码云 release 建成但零附件）；
+#   3. 码云附件总配额只有 1GB，本来也装不下两个版本。
+# 所以二进制统一在 GitHub Release 下载，码云发布页正文直接给出链接；也不再删旧 release
+# （没有附件就没有配额压力）。
+#
+# 触发：tag 推送自动同步；手动补跑（发版时码云那步失败、或改了发布页文案）：
+#   gh workflow run gitee-release.yml -f tag=v1.8.0
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要同步到码云的标签（如 v1.8.0）'
+        required: true
+        default: 'v1.8.0'
+
+jobs:
+  gitee-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Ensure Gitee tag exists
+        run: |
+          API_BASE="https://gitee.com/api/v5/repos/shdowzh/xiake"
+          [ -n "$GITEE_TOKEN" ] || { echo "ERROR: 仓库未配置 GITEE_TOKEN secret"; exit 1; }
+
+          COUNT=$(curl -sS "$API_BASE/tags?access_token=$GITEE_TOKEN&per_page=100" \
+            | jq -r --arg t "$TAG" '[.[]? | select(.name==$t)] | length' 2>/dev/null || echo 0)
+          if [ "${COUNT:-0}" != "0" ]; then
+            echo "==> 码云标签 $TAG 已存在"
+            exit 0
+          fi
+
+          echo "==> 创建码云标签 $TAG（指向码云 main）"
+          SHA=$(curl -sS "$API_BASE/branches/main?access_token=$GITEE_TOKEN" \
+            | jq -r '.commit.sha // empty' 2>/dev/null || true)
+          [ -n "$SHA" ] || { echo "ERROR: 取不到码云 main 分支 SHA，无法创建标签"; exit 1; }
+          RESP=$(curl -sS -X POST "$API_BASE/tags?access_token=$GITEE_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"tag_name\":\"$TAG\",\"message\":\"Release $TAG\",\"ref\":\"main\",\"sha\":\"$SHA\"}" || true)
+          if echo "$RESP" | jq -e '.tag_name' >/dev/null 2>&1; then
+            echo "==> 标签已创建: $TAG -> $SHA"
+          else
+            echo "ERROR: 创建码云标签失败: $RESP"
+            exit 1
+          fi
+
+      - name: Upsert Gitee release (正文指向 GitHub)
+        run: |
+          API_BASE="https://gitee.com/api/v5/repos/shdowzh/xiake"
+          TAG_NUM="${TAG#v}"
+          GH_URL="https://github.com/shdowzh888/xiake/releases/tag/$TAG"
+          NAME="暇客 $TAG_NUM"
+          BODY=$(printf '%s\n' \
+            "源码发布页 —— **二进制安装包请到 GitHub Release 下载**：" \
+            "" \
+            "$GH_URL" \
+            "" \
+            "码云不再附带二进制制品（单文件 100MB 上限，且跨境上传大文件实测会挂超时）。" \
+            "Windows / macOS / Linux 全部安装包与历史版本都在 GitHub Releases（永久保留）。")
+
+          # 找或建 release
+          RELEASES=$(curl -sS "$API_BASE/releases?access_token=$GITEE_TOKEN&per_page=50" || true)
+          RELEASE_ID=$(printf '%s' "$RELEASES" \
+            | jq -r --arg t "$TAG" '[.[]? | select(.tag_name==$t)][0].id // empty' 2>/dev/null || true)
+
+          if [ -z "$RELEASE_ID" ]; then
+            echo "==> 创建码云 release: $TAG"
+            RESP=$(curl -sS -X POST "$API_BASE/releases?access_token=$GITEE_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "$(jq -nc --arg t "$TAG" --arg n "$NAME" --arg b "$BODY" \
+                    '{tag_name:$t,name:$n,body:$b,prerelease:false,target_commitish:"main"}')" || true)
+            RELEASE_ID=$(printf '%s' "$RESP" | jq -r '.id // empty' 2>/dev/null || true)
+            [ -n "$RELEASE_ID" ] || { echo "ERROR: 创建码云 release 失败: $RESP"; exit 1; }
+          else
+            echo "==> 更新已有码云 release (id=$RELEASE_ID)"
+            RESP=$(curl -sS -X PATCH "$API_BASE/releases/$RELEASE_ID?access_token=$GITEE_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "$(jq -nc --arg n "$NAME" --arg b "$BODY" '{name:$n,body:$b}')" || true)
+            echo "$RESP" | jq -e '.id' >/dev/null 2>&1 || { echo "ERROR: 更新码云 release 失败: $RESP"; exit 1; }
+          fi
+          echo "==> Release ID: $RELEASE_ID"
+
+          # 回读核对：正文必须指向 GitHub，并打印当前附件（应为空）
+          INFO=$(curl -sS "$API_BASE/releases/$RELEASE_ID?access_token=$GITEE_TOKEN" || true)
+          echo "==> 码云 release 当前附件："
+          printf '%s' "$INFO" | jq -r '.assets[]?.name' 2>/dev/null | sed 's/^/    /' || true
+          echo "==> 码云 release 正文："
+          printf '%s' "$INFO" | jq -r '.body // empty' 2>/dev/null | sed 's/^/    | /' || true
+          printf '%s' "$INFO" | jq -e --arg u "$GH_URL" '(.body // "") | contains($u)' >/dev/null 2>&1 \
+            || { echo "ERROR: 码云 release 正文没有指向 GitHub 的链接"; exit 1; }
+          echo "==> Done. 码云发布页已同步：$TAG"

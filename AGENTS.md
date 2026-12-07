@@ -163,8 +163,8 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 - 推 `v*` tag 触发 CI：`git tag -a vX.X.X -m "..." && git push github vX.X.X`
 - 发版 CI（`release.yml`）先过质量门（lint / typecheck / test），不过不建包、不发布。
-- **码云附件总配额 1GB**，每次完整 release ~500MB → **发新版前先删旧 release 腾空间**。
-- 码云单文件限 100MB：超限的制品（AppImage / DMG，以及 v1.7 起的 Windows 包）只传 GitHub，≤100MB 的 tar.xz 才传码云。v1.7.2 瘦身后 Windows 包约 104MB，仍略超限，余量分析见 PROJECT.md 11.5。
+- **码云不上传二进制制品**（v1.8.0 起）：码云 release 只同步「发布页 + 源码归档」，正文指向 GitHub Release。实测 GitHub runner → 码云上传 80–90MB 文件会挂满 job 超时（v1.7.2 / v1.8.0 两次发版都卡在第一个大文件，v1.8.0 挂 59 分钟后被取消、码云 release 零附件）；码云单文件另有 100MB 硬上限（Windows 包 ~104MB 本来就传不上去）。
+- 码云发布页由独立工作流 `.github/workflows/gitee-release.yml` 负责（tag 推送自动触发；补跑 `gh workflow run gitee-release.yml -f tag=vX.X.X`）；`release.yml` 只管质量门 + 三平台构建 + GitHub Release。**不再删旧码云 release**（没有附件就没有 1GB 配额压力）。
 - 所有 electron-builder 命令加 `--publish never`，发布走 CI 脚本而非自动 publish。
 - 发版后更新 `README.md` 的下载链接和 badge 版本号。
 
