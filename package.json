@@ -1,6 +1,6 @@
 {
   "name": "xiake",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "type": "module",
   "description": "暇客 Xiake — AI 编码 Agent 桌面工作站（OpenCode v2 单内核，进程内 SDK 宿主），支持工具调用、文件操作、多模型切换",
   "main": "electron/main.cjs",

@@ -1746,7 +1746,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error）/ `npm run test`（16 文件，232 passed / 2 skipped，含 `modelOptions` 新用例）。
 
-## 性能优化三线并行（2026-12-11，main）
+## 性能优化三线并行（2026-12-11，v1.8.1）
 
 **背景**：用户要求「优化这个项目」，确认后分三条线全做：① 流式响应与渲染热路径 ② 启动速度与包体积 ③ 主进程与 IPC 开销。每项改动都要有实测支撑 —— 核实过不是瓶颈的不动。
 
@@ -1814,7 +1814,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **涉及文件**：新增 `src/lib/{markdown.ts,engine/partEqual.ts,stores/projectIndex.ts}` 及配套测试；改动 `src/lib/{api.ts,ipc.ts,engine/opencodev2.ts,engine/types.ts}`、`src/stores/{chatStore.ts,sseHandlers.ts,chatStore.test.ts}`、`src/views/ChatView/{index.tsx,MessageList.tsx,MessageBubble.tsx,ConversationList.tsx,messageParts.tsx}`、`src/components/ChatView/TodoPanel.tsx`、`src/App.tsx`、`electron/{main.cjs,preload.cjs,services/opencodeHost.cjs}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。
 
-## 2026-12-11（bugfix）新建对话静默失败 + 消息接到别的对话后面
+## 新建对话静默失败 + 消息接到别的对话后面（2026-12-11，v1.8.1）
 
 **用户报的两个现象**：
 
@@ -1861,7 +1861,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 ---
 
-## 功能冒烟验收（2026-12-11，性能优化 + 新建对话修复之后）
+## 功能冒烟验收（2026-12-11，v1.8.1）
 
 **范围**：对「性能优化三线」与「新建对话」两个 bug 修复之外的功能做一轮更广的真机冒烟，确认可提交。方法同上一节：Electron dev + CDP 驱动渲染层（真实点击图标轨与设置页 tab，不走 store 捷径），全程监听 `Runtime.exceptionThrown` / `console.error` / `Log.entryAdded`。
 
@@ -1887,7 +1887,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 ---
 
-## 项目自动路径不再落盘（2026-12-11）
+## 项目自动路径不再落盘（2026-12-11，v1.8.1）
 
 **问题**：`loadProjects` 会把「有会话的目录」自动并进本地 `project-paths` 并**写盘** —— 而 `project-paths` 的语义是「用户显式添加过的目录」（见 `CLAUDE.md`）。代价有三：读路径（`loadProjects` 被 `loadSessions` 调用）偷偷改用户设置；用户分不清哪些是自己加的、哪些是它自作主张加的；想撤销只能走 `removeProject`，而那条路是塞进 `hidden-projects`（隐藏 ≠ 取消添加）。
 

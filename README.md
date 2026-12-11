@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
-  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.8.0-green.svg" /></a>
+  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.8.1-green.svg" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" />
 </p>
 
@@ -38,6 +38,15 @@
 - **免 CLI 开箱即用** — 内核是进程内 SDK 宿主，不需要下载或安装任何 CLI 二进制
 
 ## 版本历史
+
+### V1.8.1 — 渲染提速 + 新建对话修复 + 项目路径不再被自动改写
+
+- **聊天更跟手**：消息列表按需比对（去掉整段 JSON 序列化、每拍不再重建 store），项目匹配改索引查找，工具 / 思考折叠块倒序扫描 —— 长会话滚动与逐字输出的重绘明显减少
+- **首屏不再闪原文**：带 `**` / `##` 的消息首帧直接是排好版的 Markdown（此前会先闪一下带标记的原文约 60ms）
+- **新建对话不再静默失败**：内核宿主尚未就绪时点「新建对话」，现在会等宿主就绪（上限 30 秒）而不是报 `host not running`；失败时三个入口都给出真实原因，不再只写控制台
+- **消息不再串到别的对话**：发送时补建的会话走「显式切换」通道，挂起的创建不会把刚发过消息的会话顶掉
+- **项目目录不再被自动改写**：把会话「移到项目」到一个目录，那个目录不会再被偷偷写进「我添加过的项目」清单（读路径改用户设置、想撤销只能隐藏）；目录在有会话时照常显示，会话删光就消失
+- **真机回归**：6 个视图、7 个设置页、会话全生命周期、命令面板、消息路由逐项验收，渲染层 0 error
 
 ### V1.8.0 — 项目 = 工作目录 + 侧栏重构 + 免费模型兜底 + 外观设置
 
@@ -147,14 +156,14 @@
 > **GitHub**（全量）：Windows / macOS / Linux 全部安装包与历史版本；**码云**（国内快）：只提供源码归档与发布页，**不附带二进制制品**。
 > 码云单文件上限 100MB，且 GitHub runner → 码云上传大文件实测会挂满超时（v1.7.2 / v1.8.0 两次发版都卡在第一个 80MB+ 文件上），所以安装包统一走 GitHub。
 
-| 平台 | 制品（v1.8.0） |
+| 平台 | 制品（v1.8.1） |
 |------|------|
-| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.8.0-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-Setup-1.8.0-win-x64.exe) (~104MB) |
-| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x64.tar.xz) (~88MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-amd64.deb) (~101MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-linux-x86_64.AppImage) (~124MB) |
-| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.tar.xz) (~80MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-arm64.dmg) (~118MB) |
-| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.0/Xiake-1.8.0-mac-x64.dmg) (~122MB) |
+| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.8.1-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-Setup-1.8.1-win-x64.exe) (~104MB) |
+| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-1.8.1-linux-x64.tar.xz) (~88MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-1.8.1-linux-amd64.deb) (~101MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-1.8.1-linux-x86_64.AppImage) (~124MB) |
+| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-1.8.1-mac-arm64.tar.xz) (~80MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-1.8.1-mac-arm64.dmg) (~118MB) |
+| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-1.8.1-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.8.1/Xiake-1.8.1-mac-x64.dmg) (~122MB) |
 
-> ⚠️ **码云不提供二进制制品**：v1.8.0 起码云 release 只同步发布页与源码归档，安装包（Windows / macOS / Linux 全部格式）请到 [GitHub Release v1.8.0](https://github.com/shdowzh888/xiake/releases/tag/v1.8.0) 下载。
+> ⚠️ **码云不提供二进制制品**：码云 release 只同步发布页与源码归档，安装包（Windows / macOS / Linux 全部格式）请到 [GitHub Release v1.8.1](https://github.com/shdowzh888/xiake/releases/tag/v1.8.1) 下载。
 
 > **历史版本**：二进制只在 [GitHub Releases](https://github.com/shdowzh888/xiake/releases) 保留（永久）；码云发布页随版本累积，不含安装包。<br>
 > **macOS 用户**：首次打开提示"无法验证开发者"→ 系统设置 → 隐私与安全性 → 仍要打开。
