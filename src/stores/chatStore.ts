@@ -786,19 +786,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
       const projects = [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
 
-      // 有会话的目录自动并入「添加过的项目」：会话删光后项目也不会从侧栏消失，
-      // 仍可作为「移到项目」的目标
-      const mergedPaths = [...paths]
-      for (const p of projects) {
-        if (!mergedPaths.some((x) => normalizeDir(x) === normalizeDir(p.directory))) mergedPaths.push(p.directory)
-      }
-      if (mergedPaths.length !== paths.length) {
-        try {
-          await setProjectPaths(mergedPaths)
-        } catch (err) {
-          console.error('loadProjects (persist paths) error:', err)
-        }
-      }
+      // 有会话的目录**不写回 project-paths**：那个键的语义是「用户显式添加过的目录」
+      // （见 CLAUDE.md）。自动并进来有三重代价：读路径（loadProjects 被 loadSessions 调用）
+      // 偷偷改用户设置；用户再也分不清哪些是自己加的、哪些是它自作主张加的；
+      // 想撤销只能走 removeProject，而那条路是塞进 hidden-projects（隐藏，不是取消添加）。
+      // 这里只在内存里把它当项目：会话还在就显示，会话删光就消失；
+      // 想长期保留的目录，用户自己添加一次即可。
 
       // 目录可能被移动 / 删除：标出来，新建对话与项目操作据此提示
       // 批量查：一次 IPC 往返拿到全部结果（原写法每个项目一次往返，项目多就是 N 次）

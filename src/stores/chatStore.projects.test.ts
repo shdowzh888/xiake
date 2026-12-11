@@ -43,9 +43,22 @@ vi.mock('@/lib/secret', () => ({
 }))
 
 import { useChatStore } from '@/stores/chatStore'
+import type { SessionInfo } from '@/lib/xiakeTypes'
 
 const ALPHA = 'D:/work/alpha'
 const BETA = 'D:/work/beta'
+
+/** 造一个最小可用的会话（store 只读 id / directory / projectID / title） */
+const makeSession = (over: Partial<SessionInfo> = {}): SessionInfo => ({
+  id: 's1',
+  slug: 's1',
+  projectID: '',
+  directory: '',
+  title: 't',
+  version: '1',
+  time: { created: 0, updated: 0 },
+  ...over,
+})
 
 describe('loadProjects 的目录存在性检查', () => {
   beforeEach(() => {
@@ -93,5 +106,90 @@ describe('loadProjects 的目录存在性检查', () => {
     const byDir = new Map(useChatStore.getState().projects.map((p) => [p.directory, p.exists]))
     expect(byDir.get(ALPHA)).toBe(false)
     expect(byDir.get(BETA)).toBe(true)
+  })
+})
+
+// project-paths 的语义是「用户显式添加过的目录」（见 CLAUDE.md）。
+// 「有会话的目录」只在内存里当项目，不许自动写进这个键 ——
+// 读路径（loadProjects 被 loadSessions 调用）偷偷改用户设置、用户分不清
+// 哪些是自己加的，这些代价都来自那一次自动写盘。
+describe('自动项目路径不落盘（project-paths 只装用户显式添加的目录）', () => {
+  const GAMMA = 'D:/work/gamma'
+
+  const pathWrites = () => ipcMock.settingsSet.mock.calls.filter((c) => c[0] === 'project-paths')
+  const hiddenWrites = () => ipcMock.settingsSet.mock.calls.filter((c) => c[0] === 'hidden-projects')
+  const dirs = () => useChatStore.getState().projects.map((p) => p.directory)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    engineMock.listProjects.mockResolvedValue({ ok: true, data: [] })
+    ipcMock.settingsGet.mockImplementation((key: string) => {
+      if (key === 'project-paths') return Promise.resolve(JSON.stringify([ALPHA]))
+      return Promise.resolve(null)
+    })
+    ipcMock.settingsSet.mockResolvedValue(undefined)
+    ipcMock.pathExistsMany.mockResolvedValue([true])
+    useChatStore.setState({
+      sessions: [],
+      projects: [],
+      hiddenProjects: [],
+      lastProjectDirectory: null,
+    })
+  })
+
+  it('有会话的目录进内存项目列表，但不写进 project-paths', async () => {
+    useChatStore.setState({
+      sessions: [makeSession({ id: 's1', title: 'g', directory: GAMMA, projectID: 'p1' })],
+    })
+    engineMock.listProjects.mockResolvedValue({ ok: true, data: [{ id: 'p1', canonical: GAMMA }] })
+    await useChatStore.getState().loadProjects()
+    expect(dirs()).toContain(GAMMA)
+    expect(pathWrites()).toHaveLength(0)
+  })
+
+  it('会话删光后目录不再作为项目出现，project-paths 全程没被动过', async () => {
+    useChatStore.setState({
+      sessions: [makeSession({ id: 's1', title: 'g', directory: GAMMA, projectID: 'p1' })],
+    })
+    engineMock.listProjects.mockResolvedValue({ ok: true, data: [{ id: 'p1', canonical: GAMMA }] })
+    await useChatStore.getState().loadProjects()
+    expect(dirs()).toContain(GAMMA)
+
+    useChatStore.setState({ sessions: [] })
+    await useChatStore.getState().loadProjects()
+    expect(dirs()).not.toContain(GAMMA)
+    expect(pathWrites()).toHaveLength(0)
+  })
+
+  it('内核没给这个目录建项目时（会话目录没登记过）同样不落盘', async () => {
+    useChatStore.setState({
+      sessions: [makeSession({ id: 's1', title: 'g', directory: GAMMA })],
+    })
+    await useChatStore.getState().loadProjects()
+    expect(dirs()).toContain(GAMMA)
+    expect(pathWrites()).toHaveLength(0)
+  })
+
+  it('用户显式添加的项目仍然写入 project-paths', async () => {
+    await useChatStore.getState().addProject(GAMMA)
+    expect(pathWrites()).toHaveLength(1)
+    expect(JSON.parse(pathWrites()[0][1] as string)).toEqual([ALPHA, GAMMA])
+  })
+
+  it('移除项目：从 project-paths 删除并记进 hidden-projects', async () => {
+    await useChatStore.getState().removeProject(ALPHA)
+    expect(JSON.parse(pathWrites()[0][1] as string)).toEqual([])
+    expect(JSON.parse(hiddenWrites()[0][1] as string)).toEqual([ALPHA])
+  })
+
+  it('移除项目后 loadProjects 不会把它又写回 project-paths', async () => {
+    useChatStore.setState({
+      sessions: [makeSession({ id: 's1', title: 'g', directory: ALPHA, projectID: 'p1' })],
+    })
+    engineMock.listProjects.mockResolvedValue({ ok: true, data: [{ id: 'p1', canonical: ALPHA }] })
+    await useChatStore.getState().removeProject(ALPHA)
+    // 移除动作自己写过一次（删掉 ALPHA），之后的 loadProjects 不许再补回来
+    expect(pathWrites()).toHaveLength(1)
+    expect(JSON.parse(pathWrites()[0][1] as string)).toEqual([])
   })
 })
