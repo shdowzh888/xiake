@@ -50,7 +50,7 @@ jobs:
           [ -n "$SHA" ] || { echo "ERROR: 取不到码云 main 分支 SHA，无法创建标签"; exit 1; }
           RESP=$(curl -sS -X POST "$API_BASE/tags?access_token=$GITEE_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "{\"tag_name\":\"$TAG\",\"message\":\"Release $TAG\",\"ref\":\"main\",\"sha\":\"$SHA\"}" || true)
+            -d "{\"tag_name\":\"$TAG\",\"message\":\"Release $TAG\",\"ref\":\"refs/heads/main\",\"sha\":\"$SHA\"}" || true)
           if echo "$RESP" | jq -e '.tag_name' >/dev/null 2>&1; then
             echo "==> 标签已创建: $TAG -> $SHA"
           else
