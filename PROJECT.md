@@ -1746,3 +1746,141 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error）/ `npm run test`（16 文件，232 passed / 2 skipped，含 `modelOptions` 新用例）。
 
+## 性能优化三线并行（2026-12-11，main）
+
+**背景**：用户要求「优化这个项目」，确认后分三条线全做：① 流式响应与渲染热路径 ② 启动速度与包体积 ③ 主进程与 IPC 开销。每项改动都要有实测支撑 —— 核实过不是瓶颈的不动。
+
+**渲染热路径**
+
+- **轮询指纹不再全量 JSON.stringify**（`src/lib/engine/opencodev2.ts`）：原先对每个 part 先序列化再哈希，工具输出几百 KB 时每拍都要造一份大字符串。改成按类型挑关键字段：文本 / 推理只哈希 `text`，工具哈希 `status + output + error + title + input`，结构未知的类型才退回 JSON 路径。哈希输入与长度都参与，等长不同内容照样分辨。实测 marked 累积解析 400 次 = 130.65 ms（O(n²) 特征明显）。
+- **等价判定改结构化比较**（新增 `src/lib/engine/partEqual.ts`）：`sseHandlers` 里原先对 tool state / info 做 `JSON.stringify` 比较，工具输出几百 KB 时每次判定序列化两遍；且对象键序不同会被误判成「变了」→ 重建 store、打掉 `MessageBubble` 的 memo、markdown 重解析。新实现按「有值的键」逐键比（跳过 undefined 键，与 JSON 语义对齐）。
+- **`isLastAssistant` 从 O(N²) 降到 O(N)**（`MessageList.tsx` / `MessageBubble.tsx`）：原先每个气泡都在 store 里倒序全表扫一遍找「最后一条助手消息」，N 条消息就是 N² 次比较、每次流式更新都要重扫。改为父组件一次算好当 prop 传下去。
+- **订阅收窄到当前会话**（`MessageList.tsx` / `ChatView/index.tsx`）：原先订阅整张 `s.messages` 映射，别的会话有更新也把本视图拖着重渲染；现在只订阅 `s.messages[s.currentSessionID]`，空值用常量 `EMPTY_MESSAGES` 保持引用稳定。
+- **待办提取倒扫命中即停**（`TodoPanel.tsx`）：取「最后一个 todowrite」原是正序扫全量；倒着扫命中第一个即停。
+
+**包体积 / 启动**
+
+- **marked + DOMPurify 拆出主 chunk**（新增 `src/lib/markdown.ts`）：原先两个库（约 178 KB 原始体积）被 ChatView 静态导入拖进主 chunk，而首屏往往还没有任何消息。改成动态导入 + 并发共用同一个 Promise，渲染路径仍保持同步，**首帧直接取已就绪的解析器**（详见下节「真机验收」）。**主 chunk 492 kB（gzip 151 kB）→ 426.50 kB（gzip 128.85 kB）**，marked / purify 各自成为独立 chunk。
+- **启动时一次同步全部 Key**（新增 `engine:syncKeys`）：原先对每个 Provider 各调一次 `setAuth`，而每次 `setAuth` 都要解密 secret 里的**全部** Key 并重写一遍 `opencode.jsonc` —— N 个 Provider 就是 N 轮解密 + N 次文件读写。现在一次 IPC 传全部 Key，主进程一次解密一次写盘。
+
+**主进程 / IPC**
+
+- **目录存在性改批量查**（`native:pathExists` → `native:pathExistsMany`）：侧栏加载项目时原先每个项目一次 IPC 往返（N 个项目 = N 次），现在一次往返拿全部结果；主进程侧顺带把 `existsSync + statSync` 两次系统调用压成一次（`statSync(..., { throwIfNoEntry: false })`）。语义保持：**只有明确的 `false` 才标「目录不存在」**，查询失败 / 结果缺位一律按存在处理 —— 误标会让用户以为项目丢了。
+- **主进程日志不再同步刷盘**（`main.cjs`）：`debugError` 里的 `fs.fsyncSync` 去掉（同步阻塞调用，报错风暴能把主进程卡住几百毫秒）；渲染层 console 转发只保留 warning / error 两级，info 级量太大（流式轮询每次都打）。
+- **项目匹配改索引查找**（新增 `src/stores/projectIndex.ts`）：`loadProjects` 与侧栏原先都是「每个会话 × 每个项目」两重循环，循环里还反复做路径归一化（正则 + 替换 + 小写化）—— 会话上千、项目几十时几十万次字符串分配。现在预建索引（projectID → 条目 + 按根目录长度降序的根数组），查询变查表。**匹配规则一字未改**：projectID 精确优先、路径取最深根、前缀相同归父项目。
+
+**核实后未改动**
+
+- Vite 的三条 chunk 警告（`secret.ts` / `chatStore.ts` / `api.ts`）是动态 + 静态双导入，与懒加载视图无关；dist 里确实有多个独立 chunk，懒加载生效 —— 不去「修」一个不存在的问题。
+- `lucide-react` 摇树正常（chunk 内探测若干图标名全部 absent）。
+- 主进程事件转发去重：内核信号事件经 `translateEvent` 白名单过滤后频次很低，且 `emit()` 在本应用只有 1 个窗口，不构成真实热点 —— 不做无实测支撑的改动。
+
+**验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、136 warnings）/ `npm run test`（22 文件，282 passed / 2 skipped）/ `npm run build`（通过，主 chunk 426.50 kB / gzip 128.85 kB）。
+
+**真机验收（2026-12-11）—— markdown 首帧闪烁，抓到并修掉**
+
+首版改动把 marked + DOMPurify 改成动态导入后，首帧渲染是「先出 markdown 原文、再 upgrade 成排版」，看起来像闪烁。用 CDP 真机量到了：
+
+- 探针（`MutationObserver` 挂在 `body` 上）记录每次 `.markdown-content` 的首帧 HTML：首帧是 `## 📌 一句话` + `**暇客（Xiake）**` 这种未解析原文，**66 ms 后**才变成 `<h2>📌 一句话</h2><p><strong>暇客（Xiake）</strong>...`。
+- 根因不是网络慢，是**结构性的**：`TextPartView` 的 `useState` 初始值是 `null`，解析器只在 `useEffect` 里拿 —— 而 `useEffect` 在首帧之后才跑，所以即使解析器早已预热，首帧也必然是原文。`requestIdleCallback` 预热没用：它只决定「什么时候开始加载」，管不到「组件首帧有没有解析器」。
+
+**改法**（`src/lib/markdown.ts` / `src/views/ChatView/messageParts.tsx` / `src/App.tsx`）：
+
+- `markdown.ts` 增加 `readyParser` 与同步出口 `getMarkdownParser()`：解析器一旦就绪就存下来。
+- `TextPartView` 的 `useState` 初始值改成 `() => getMarkdownParser()` —— 首帧同步取，解析器已就绪就直接输出排版好的 HTML，不再等 `useEffect`。
+- 解析器还没就绪时**这段先不渲染**（而不是渲染原文再 upgrade）；加载失败则退回转义后的纯文本，不会让整条消息消失。
+- `loadMarkdown()` 改成**链式重试**（节奏 0 / 500 / 1500 / 4000 ms，累计约 6 秒）：只重试一次不够 —— 组件的 effect 只跑一次，用户不切会话、不重载，一次失败就永久停在纯文本降级上。没有 DOM（Node / 测试）时直接失败，不进重试。
+- `App.tsx` 的预热去掉 `requestIdleCallback`（窗口未获焦时 rIC 会被节流甚至迟迟不触发），改为挂载即预热 —— 动态 import 取文件是异步的，不跟首屏渲染抢主线程。
+
+**验收结果**（真机 + CDP，Electron 45，`NODE_ENV=development` 走 Vite dev server `http://localhost:5173/`，已关缓存）：
+
+| 场景 | 首帧 | 结论 |
+| --- | --- | --- |
+| dev server 正常路径 | 首帧即 `<p>` / `<h2>` / `<strong>` / `<ul>` / `<table>` / `<pre><code>` | 无闪烁 |
+| chunk 延迟 9s，点击早于解析器就绪 | 消息区**留空**（不是原文），chunk 到达后自动升级为排版好的 HTML | 无原文闪现 |
+| chunk 被 `Network.setBlockedURLs` 阻断 | 留空 + 降级纯文本，**不崩溃**，无 `vite-error-overlay` | 降级可接受 |
+| 阻断解除后**不重载** | 9 秒内自动重试成功，消息升级为排版好的 HTML | 自愈有效 |
+
+- 首帧与后续二次写入的 HTML **逐字节相同**（探针 `same: true`）—— React 重渲染会重设 `innerHTML`，但内容一致，视觉上无变化。
+- 渲染审计（dev server 同一轮，6 个消息块）：`<strong>` 29、`<h2>` 14、`<table>` 5、`<pre>` 2、`<li>` 28、`<code>` 83；**消息正文里没有残留的 `**` / `## ` / 反引号**（唯二两处在表格单元格里，见下）。
+- **新旧输出逐字节一致**：在渲染层直接跑 `DOMPurify.sanitize(marked.parse(rawText))` 与实际渲染的 `innerHTML` 比对，`identical: true`（两者均 2600 字符）—— 新实现与原先静态导入版的输出完全相同。
+- DOMPurify 净化在真实浏览器里实测生效：`<img src=x onerror="alert(1)"><a href="javascript:alert(2)">x</a>` → `<img src="x"><a>x</a>`（`onerror` 与 `javascript:` 都被剥掉）。
+
+**已知遗留（非本次改动引入）**：marked 的 GFM 表格单元格里若混有裸 HTML（如 `<code>`），同格里的 `**粗体**` 不会被解析 —— 上面「新旧输出逐字节一致」的比对证明这是 marked 自身行为，与本次改动无关。
+
+**新增单测**：`src/lib/engine/partEqual.test.ts`、`partEqual.bench.test.ts`（断言新方案 JSON.stringify 调用次数为 0 —— 测「做的功更少」而不是墙钟耗时）、`fingerprint.test.ts`、`src/lib/markdown.test.ts`、`src/stores/projectIndex.test.ts`、`src/stores/chatStore.projects.test.ts`。
+
+**两处踩坑（已记）**：`console-message` 在 Electron 35+ 的事件对象里 `level` 是字符串（info/warning/error/debug），老位置参数才是 0..3 数字 —— 过滤要两边都读，否则新签名下 `level < 2` 恒不成立。`DOMPurify` 在没有 DOM 的环境只导出工厂函数、没有 `sanitize` —— 解析器要显式判掉，否则「就绪」后一调用就抛，把整条消息渲染崩掉。
+
+**涉及文件**：新增 `src/lib/{markdown.ts,engine/partEqual.ts,stores/projectIndex.ts}` 及配套测试；改动 `src/lib/{api.ts,ipc.ts,engine/opencodev2.ts,engine/types.ts}`、`src/stores/{chatStore.ts,sseHandlers.ts,chatStore.test.ts}`、`src/views/ChatView/{index.tsx,MessageList.tsx,MessageBubble.tsx,ConversationList.tsx,messageParts.tsx}`、`src/components/ChatView/TodoPanel.tsx`、`src/App.tsx`、`electron/{main.cjs,preload.cjs,services/opencodeHost.cjs}`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`。
+
+## 2026-12-11（bugfix）新建对话静默失败 + 消息接到别的对话后面
+
+**用户报的两个现象**：
+
+1. 「项目 对话列表那里，我新建对话时啥都没有，发了一个对话就有出来了」
+2. 「有时出现我发一条消息，明明是新建的对话，却会接到其他对话后面」
+
+**根因**：内核宿主是**异步**启动的（`initSSE` → `connect` → `ensureHost`），应用一启动界面就能点 —— 这时主进程 `host` 还是 null，`engine:session:create` 直接抛 `host not running`。渲染层 `src/stores/chatStore.ts` 的 `createSession` 把异常吞进 `console.error` 并 `return null`，界面以为「新建好了」：
+
+- 现象 1：会话没建、侧栏没有新会话、`currentSessionID` 没变；用户发消息时 `chatFlow.sendViaAgent` 才补建会话并刷新列表 → 「发了一个对话就有出来了」。
+- 现象 2：`currentSessionID` 仍指向**上一条对话** → 下一条消息被送进旧会话 → 「接到其他对话后面」。
+
+两个入口都会踩到：对话栏顶栏「新建对话」（`handleNew`，失败时**连 toast 都没有**）与图标轨「+」（`Sidebar.startNewChat` → `setCurrentSession(null)` → 项目选择 → `handleNewInProject`，失败 toast 写死「目录可能已被移动或删除」，与真实原因无关）。
+
+**改法**：
+
+- **主进程**（`electron/services/opencodeHost.cjs`）：新增 `requireHost()` —— `host` 为空时先 `ensureHost()` 等宿主就绪（上限 30s，超时/失败抛真实原因）。用在 `engine:session:create`（关键）、`engine:session:list`、`engine:project:list`；**轮询类 `engine:session:messages` 不动**（阻塞在宿主启动上会拖垮轮询）。它复用 `ensureHost()` 的同一个 `hostStarting` promise，所以并发调用只起一个内核。
+- **渲染层**（`src/stores/chatStore.ts`）：`createSession` 失败时 `currentSessionID` 置空并把真实原因写进 `lastError`（原来只写 console，用户什么都看不到）。用 `sessionSwitchSeq`（`setCurrentSession` 递增）做判据：等待期间用户手动切过会话就不抢回来 —— 既不吞掉「新建失败」，也不会把用户刚点的会话顶掉。
+- **引擎层**（`src/lib/engine/opencodev2.ts`）：`createSession` 之前先 `ensureReady()` —— 顺带确认宿主活着并把 `isConnected` 置上，否则首条消息会被 `chatFlow` 判成「内核离线」走 directChat，消息只留在渲染层、不进内核库。
+- **发送路径**（`src/stores/chatFlow.ts`）：补建会话时改走 `setCurrentSession`（而不是裸 `set`）—— 它会记一次「显式切换」，挂起的 `createSession` 回来时就不会把刚发过消息的会话顶掉。
+- **UI**（`src/views/ChatView/ConversationList.tsx`、`src/components/Layout/CommandPalette.tsx`）：三个新建入口失败时都给出真实原因 toast；新建成功后**展开对应项目组**（用户手动折叠过时，新会话建好了却看不见）。
+
+**真机验收**（Electron dev + CDP，`NODE_ENV=development`）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 冷启动（`connectedBefore: false`，宿主未就绪就新建） | 新建成功 581ms，会话进列表、成为当前会话，`lastError` 为 null |
+| 宿主被停掉后立刻新建（确定性复现 `host not running`） | 新建成功 147ms，宿主自动重启，**只起一个内核**（日志：一次 `creating OpenCode SDK host`，旧实例「事件流因主动停止而结束，不重建宿主」） |
+| 有旧对话时新建 | 当前会话 = 新会话（旧会话没有被选中），新会话在列表里 |
+| 界面点击：顶栏「新建对话」→ 选项目 | 侧栏行数 +1、「新对话」行 +1、当前会话标题 = 「新对话」 |
+| 项目组折叠时在该项目新建 | 组自动展开、会话行可见（折叠态行数 0 → 可见） |
+| 新会话里发消息 | 消息落在**新**会话（`inNew: true`），19 个其它会话**一个都没被污染**（`leaked: []`） |
+
+**新增单测**：`src/stores/chatStore.createSession.test.ts`（5 例：失败清当前会话并给出真实原因 / 成功切到新会话 / 等待期间用户切走不抢回 / 发送时新建的会话不被挂起的 create 抢走 / 切走后失败不动用户的选择）。
+
+**验证**：`npm run typecheck`（0 错）/ `npm run lint`（0 error、136 warnings）/ `npm run test`（23 文件，287 passed / 2 skipped）/ `npm run build`（通过，主 chunk 427.20 kB / gzip 129.04 kB）。
+
+**退出路径真机复验（2026-12-11 补做）** —— 退出确认框是 Windows 原生 MessageBox，`computer_*` 工具本会话未接入，改用**主进程 inspector 触发 `app.quit()`**（与 Cmd+Q / 自动更新装包同一条 `before-quit → cleanupAll → exitApp` 链路，退出路径代码本次一行未动）。带 Vite 的真实实例实测：宿主 14:02:04.052 创建（423ms）→ 14:02:09.242 调用 `app.quit()`（inspector 往返 2ms）→ 14:02:09.244 `before-quit`（**间隔 2ms**）→ 14:02:09.251 引擎「事件流因主动停止而结束，不重建宿主」→ 14:02:09.460 dispose 未在 200ms 内返回（退出路径专属上限）→ 14:02:09.462 `cleanupAll 完成，总耗时 218ms`（与 2026-12-06 真机的 217ms 一致）→ 退出后 electron 进程 0、5173/9222/9229 全部释放、残留 vite/node 进程 0。注：中途几轮测出「退出耗时 40 秒」是**测量假象**——轮询脚本每 100ms 启一个 PowerShell 把机器打满，app 的退出本身始终是毫秒级。
+
+**遗留（未修，非本次范围）**：① 渲染层 `isConnected` 不知道宿主已被停掉（`engine:stopHost` 之后仍为 true，`serverState` 也不变）—— 内核停掉期间界面仍显示「已就绪」。② 脚本化验收期间日志里出现过几次没有前置 stop 记录的宿主重建（每次重建后内核都正常工作）；**空闲 70 秒复测只有一次宿主创建且稳定**，未能定性其触发方，暂记为待查。
+
+**涉及文件**：改动 `electron/services/opencodeHost.cjs`、`src/stores/chatStore.ts`、`src/lib/engine/opencodev2.ts`、`src/views/ChatView/ConversationList.tsx`、`src/components/Layout/CommandPalette.tsx`、`CLAUDE.md`、`AGENTS.md`、`PROJECT.md`；新增 `src/stores/chatStore.createSession.test.ts`。
+
+
+
+---
+
+## 功能冒烟验收（2026-12-11，性能优化 + 新建对话修复之后）
+
+**范围**：对「性能优化三线」与「新建对话」两个 bug 修复之外的功能做一轮更广的真机冒烟，确认可提交。方法同上一节：Electron dev + CDP 驱动渲染层（真实点击图标轨与设置页 tab，不走 store 捷径），全程监听 `Runtime.exceptionThrown` / `console.error` / `Log.entryAdded`。
+
+**覆盖与结果**：
+
+| 项目 | 结果 |
+| --- | --- |
+| 6 个视图切换（聊天 / 定时任务 / 记忆 / 技能 / MCP / 设置） | 真实点击图标轨按钮，`currentView` 与点击项一致，每个视图都渲染出真实内容（技能 28 个、MCP 5 个服务器、定时任务 1 个、记忆 USER.md / MEMORY.md） |
+| 设置页 7 个 tab（外观 / Provider / 内核 / 插件 / 权限 / 用量 / 关于） | 逐个点击均渲染出内容；用量页拿到内核真实数据（Token 合计 1.3M、工具调用 28 次全成功、4 个模型分布） |
+| 会话生命周期 | 新建 / 重命名 / 置顶 / 取消置顶 / 移到项目 / 归档 / 取消归档 / 读取历史消息，逐项成功 |
+| 移到项目（真实换目录） | 会话 `directory` 从 D:\Projects\xiake 切到临时目录、再切回，两次都 `ok: true` |
+| 目录存在性批量检查（`native:pathExistsMany`） | 1 个项目目录返回 `[true]` |
+| 命令面板 Ctrl+K | 面板打开（列出模型 63 个 / Agent 2 个 / 内核命令 6 个）、Esc 关闭 |
+| 消息路由（真实发一条） | 新会话里收到用户消息 + 助手回复「验收」，`sessionStatus` 回到 idle，其它会话 0 污染 |
+| 控制台错误 | 渲染层 0 error / 0 warning；主进程与引擎日志在 14:04 之后无新增 ERROR（引擎仅退出时两条既有记录） |
+
+**未覆盖**（本轮未做）：右键菜单与 `ProjectPicker` 键盘操作、已归档会话弹层、模型选择器、定时任务的「立即运行 / 恢复 / 编辑」、技能下载与新建；消息是程序化发送，未走输入框手动输入路径。
+
+**发现的一处副作用（产品既有行为，非缺陷）**：把会话移到某个目录后，`loadProjects` 会把「有会话的目录」自动并入本地 `project-paths`（代码注释写明：会话删光后项目也留在侧栏，可作为「移到项目」目标）。因此测试目录进了 `project-paths`，侧栏多出一条 —— 已把 `project-paths` / `hidden-projects` / `last-project-directory` 还原为原值，侧栏恢复为只剩 `xiake` 一个项目；内核项目表里留一行空项目记录（该表本就有若干用户没用的目录，如 D:\Xiake、D:\Projects），不影响侧栏。
+
+**验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings / `npm run test` 23 文件 287 passed / 2 skipped。冒烟结束后退出应用：electron 进程 0、5173/9222/9229 全释放、残留 vite/node 0、临时脚本与临时项目目录已清理。
+
