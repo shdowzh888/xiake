@@ -161,6 +161,8 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 22. **界面能比内核先点：用户动作类 IPC 必须等宿主就绪** — 内核宿主是**异步**启动的（`initSSE` → `connect` → `ensureHost`），应用一启动界面就能点，这时 `host` 还是 null —— 直接用会抛 `host not running`。渲染层 `createSession` 原来只 `console.error` 吞掉，于是「新建对话」静默失败：侧栏不出现新会话，`currentSessionID` 还指着上一条对话，紧接着发的消息被送进上一条对话（真机 2026-12-11 复现）。现在：主进程加 `requireHost()`（`engine:session:create` / `engine:session:list` / `engine:project:list` 用它等宿主就绪，上限 30s，失败抛真实原因）；渲染层 `createSession` 失败时清掉 `currentSessionID` 并把真实原因写进 `lastError`；引擎层 `createSession` 之前先 `ensureReady()`（顺带把 `isConnected` 置上，否则首条消息被判成「内核离线」走 directChat、不进内核库）。**`requireHost` 只给用户动作类 handler 用，轮询类 `engine:session:messages` 不许阻塞在宿主启动上**；别把这两道去掉。
 
+23. **别把「有会话的目录」自动写回 `project-paths`** — `project-paths` 的语义是「**用户显式添加过的目录**」，不是「出现过会话的目录」。`loadProjects` 原来会把有会话的目录并进去并**落盘**，代价有三：读路径（它被 `loadSessions` 调用）偷偷改用户设置；用户再也分不清哪些是自己加的、哪些是它自作主张加的；想撤销只能走 `removeProject`，而那条路是塞进 `hidden-projects`（隐藏 ≠ 取消添加）。真机 2026-12-11 复现：把会话「移到项目」到一个临时目录，那个目录立刻成了永久项目，还得手工还原三个设置键才抹掉。现在自动项**只在内存里当项目**：会话还在就显示、会话删光就消失；要长期保留的目录让用户自己添加一次。回归测试在 `src/stores/chatStore.projects.test.ts`（把修复回退会红 3 例）。
+
 ## 发布（详见记忆 `release-workflow`）
 
 - 推 `v*` tag 触发 CI：`git tag -a vX.X.X -m "..." && git push github vX.X.X`

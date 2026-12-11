@@ -1884,3 +1884,20 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings / `npm run test` 23 文件 287 passed / 2 skipped。冒烟结束后退出应用：electron 进程 0、5173/9222/9229 全释放、残留 vite/node 0、临时脚本与临时项目目录已清理。
 
+
+---
+
+## 项目自动路径不再落盘（2026-12-11）
+
+**问题**：`loadProjects` 会把「有会话的目录」自动并进本地 `project-paths` 并**写盘** —— 而 `project-paths` 的语义是「用户显式添加过的目录」（见 `CLAUDE.md`）。代价有三：读路径（`loadProjects` 被 `loadSessions` 调用）偷偷改用户设置；用户分不清哪些是自己加的、哪些是它自作主张加的；想撤销只能走 `removeProject`，而那条路是塞进 `hidden-projects`（隐藏 ≠ 取消添加）。
+
+**真机复现（冒烟时撞到）**：把会话「移到项目」到一个临时目录，那个目录立刻成了永久项目，侧栏多出一条，得手工还原 `project-paths` / `hidden-projects` / `last-project-directory` 三个设置键才抹掉。
+
+**改法**：删掉 `loadProjects` 里的合并写盘块。自动项**只在内存里当项目**：会话还在就显示在侧栏，会话删光就消失；想长期保留的目录，用户自己添加一次（`addProject` 仍照旧写 `project-paths`）。`removeProject` 仍从 `project-paths` 删除并记进 `hidden-projects`。
+
+**回归测试**：`src/stores/chatStore.projects.test.ts` 增 6 例（有会话的目录进内存项目但不落盘 / 会话删光后项目消失且 `project-paths` 全程没被动过 / 内核没登记该目录时同样不落盘 / 显式添加仍写入 / 移除仍删+隐藏 / 移除后不会被 `loadProjects` 写回）。**把修复回退后这批测试红 3 例**，确认能抓住旧行为。
+
+**真机验收**（Electron dev + CDP，两轮）：① 建临时目录会话 → 侧栏出现该项目，而 `project-paths` 仍是 `["D:/Projects/xiake"]` → 删会话 → 项目从侧栏消失、`project-paths` 依旧没动。② **「移到项目」这条真正触发过问题的路径**：把会话移到临时目录 → 会话 `directory` 真的切过去、`project-paths` **仍没被写入**（修复前这里会被写进去）→ 移回原目录 → 临时目录自动从侧栏消失。收尾：还原 `last-project-directory`（`createSession` / `moveSessionToProject` 会顺带改它）、会话数回 20、侧栏回只剩 `xiake`、临时目录已删、electron 进程 0、5173/9222/9229 全释放、渲染层 0 error。
+
+**验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings（与改动前持平）/ `npm run test` 23 文件 293 passed / 2 skipped。
+
