@@ -45,11 +45,40 @@ const POLL_TAIL_MESSAGES = 30
 
 // 内容指纹：只用来判断「这一拍和上一拍是否一样」。存长度 + 简易哈希，
 // 不把整段 JSON 留在内存里（长会话会越攒越多）
-function fingerprint(value: unknown): string {
-  const s = JSON.stringify(value) ?? ''
-  let h = 5381
+//
+// 原先这里对每个 part 先 JSON.stringify 再哈希：工具输出几百 KB 时，
+// 每拍都要把整段内容序列化一遍（几十 MB/s 的垃圾），流式越长越卡。
+// 现在改成「按类型挑关键字段」直接哈希：
+//   - 文本 / 推理：只哈希 text（流式增量最大的字段）
+//   - 工具：哈希 status + output + input（output 变化才是卡片要更新的原因）
+//   - 其他：退回 JSON 路径（结构未知，宁可慢也别判错）
+// 哈希输入与长度都参与，等长不同内容照样能分辨（不会漏判变化）。
+export function hashString(h: number, s: string): number {
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0
-  return `${s.length}:${h}`
+  return h
+}
+
+/** 内容指纹（导出供单测）：内容变了必须算出不同的值 */
+export function fingerprint(value: unknown): string {
+  if (value && typeof value === 'object' && 'type' in value) {
+    const p = value as any
+    if (p.type === 'text' || p.type === 'reasoning') {
+      const text = typeof p.text === 'string' ? p.text : ''
+      return `t:${text.length}:${hashString(5381, text)}`
+    }
+    if (p.type === 'tool') {
+      const st = p.state ?? {}
+      let h = hashString(5381, String(st.status ?? ''))
+      h = hashString(h, String(st.output ?? ''))
+      h = hashString(h, String(st.error ?? ''))
+      h = hashString(h, String(st.title ?? ''))
+      // input 是对象：走 JSON（体积小，且必须整体参与判定）
+      h = hashString(h, JSON.stringify(st.input ?? null) ?? 'null')
+      return `o:${h}`
+    }
+  }
+  const s = JSON.stringify(value) ?? ''
+  return `j:${s.length}:${hashString(5381, s)}`
 }
 
 function mapSession(s: any): SessionInfo {
@@ -164,6 +193,24 @@ export class OpencodeV2Engine implements EngineClient {
     return this.connected
   }
 
+  // 宿主是异步启动的：界面能比内核先操作（冷启动时点「新建对话」）。
+  // 依赖内核的动作先确认宿主活着，顺带把连接状态置上 ——
+  // 否则 isConnected 仍是 false，chatFlow 会把消息判成「内核离线」走 directChat，
+  // 消息只留在渲染层、不进内核库（重开这个会话就没了）。
+  // 主进程那侧 engine:session:create 会等宿主就绪，这里只是把状态对齐。
+  private async ensureReady(): Promise<void> {
+    if (this.connected) return
+    try {
+      const r = await this.api().ensureHost()
+      if (r?.ok) {
+        this.connected = true
+        this.notify(true)
+      }
+    } catch (e) {
+      console.error('[OpencodeV2] ensureReady failed:', e)
+    }
+  }
+
   get serverUrl() {
     return 'opencode-sdk://in-process'
   }
@@ -200,6 +247,8 @@ export class OpencodeV2Engine implements EngineClient {
   }
 
   async createSession(opts?: { title?: string; parentID?: string; directory?: string }): Promise<SessionInfo> {
+    // 内核可能还没起来（冷启动）：先确认它活着，别把「新建」变成静默失败
+    await this.ensureReady()
     return mapSession(
       await this.api().sessionCreate({
         title: opts?.title,
@@ -580,6 +629,16 @@ export class OpencodeV2Engine implements EngineClient {
     // 否则启动期 connectToServer 的 setAuth 循环会把 store 反复打回 disconnected（离线横幅误报的根源）
     const r = await this.api().setAuth(providerID, apiKey)
     // 配置文件读不出来 / 不是合法 JSONC 时主进程不会落盘：抛出去让调用方记日志，别装作同步成功
+    if (!r?.ok) throw new Error(r?.error || '内核配置同步失败')
+  }
+
+  /**
+   * 批量同步全部 Key（启动路径用）。
+   * 单个 setAuth 每次都要解密全部 Key + 重写一遍 opencode.jsonc，
+   * 逐个 Provider 调就是 N 倍开销；这里一次 IPC 搞定。
+   */
+  async syncKeys(keys: Record<string, string>): Promise<void> {
+    const r = await this.api().syncKeys(keys)
     if (!r?.ok) throw new Error(r?.error || '内核配置同步失败')
   }
 

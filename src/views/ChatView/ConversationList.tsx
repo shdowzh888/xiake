@@ -4,7 +4,8 @@
 // 行高 32px 单行：标题省略，时间靠右；列表独立滚动，搜索与新建固定
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useChatStore, findProjectForSession, normalizeDir, type KernelProjectEntry } from '@/stores/chatStore'
+import { useChatStore, normalizeDir, type KernelProjectEntry } from '@/stores/chatStore'
+import { buildProjectLookup, findProjectByLookup } from '@/stores/projectIndex'
 import { useUIStore } from '@/stores/uiStore'
 import { useAppearanceStore, CONV_LIST_WIDTHS } from '@/stores/appearanceStore'
 import { getAPI, isElectron } from '@/lib/ipc'
@@ -77,10 +78,13 @@ export default function ConversationList() {
   const pinnedSet = useMemo(() => new Set(pinnedSessionIds), [pinnedSessionIds])
 
   // 会话 → 项目：projectID 精确命中优先，路径命中取最深的根（避免父目录抢走子项目会话）
+  // 用项目索引（归一化路径预先算好），而不是每个会话都扫一遍项目列表 ——
+  // 会话上千时那是几十万次字符串比较，侧栏每次刷新都要重来一遍。
   const projectOfSession = useMemo(() => {
     const map = new Map<string, KernelProjectEntry>()
+    const lookup = buildProjectLookup(projects)
     for (const s of sessions) {
-      const project = findProjectForSession(s, projects)
+      const project = findProjectByLookup(s, lookup)
       if (project) map.set(s.id, project)
     }
     return map
@@ -123,18 +127,38 @@ export default function ConversationList() {
     loadMessages(id)
   }
 
+  // 新会话落在哪个项目，就把那个项目组展开 —— 用户手动折叠过时，
+  // 新会话建好了却看不见（真机 2026-12-11 复现）
+  const expandProjectOf = useCallback(
+    (dir?: string) => {
+      if (!dir) return
+      const key = normalizeDir(dir)
+      const hit = projects.find((p) => normalizeDir(p.directory) === key)
+      setExpandedProjects((prev) => ({ ...prev, [hit?.directory ?? dir]: true }))
+    },
+    [projects],
+  )
+
   const handleNew = useCallback(async () => {
     // 不带目录：store 用「上次用的项目」作默认 cwd
     const session = await createSession('新对话')
-    if (session) loadMessages(session.id)
-  }, [createSession, loadMessages])
+    if (session) {
+      loadMessages(session.id)
+      expandProjectOf(session.directory)
+    } else {
+      // 失败必须出声：原来这里什么都不提示，用户只看到「啥都没有」
+      addToast(useChatStore.getState().lastError || '新建对话失败', 'error')
+    }
+  }, [createSession, loadMessages, expandProjectOf, addToast])
 
   const handleNewInProject = async (directory: string) => {
     const session = await createSessionInProject(directory, '新对话')
     if (session) {
       loadMessages(session.id)
+      expandProjectOf(directory)
     } else {
-      addToast('新建失败：项目目录可能已被移动或删除', 'error')
+      // 原来写死「目录可能已被移动或删除」—— 与真实原因无关，纯误导
+      addToast(useChatStore.getState().lastError || '新建对话失败', 'error')
     }
   }
 

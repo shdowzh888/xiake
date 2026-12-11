@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     accountLoginCancel: (attemptID) => ipcRenderer.invoke('engine:account:login:cancel', attemptID),
     accountLogout: () => ipcRenderer.invoke('engine:account:logout'),
     setAuth: (providerID, apiKey) => ipcRenderer.invoke('engine:setAuth', providerID, apiKey),
+    syncKeys: (keys) => ipcRenderer.invoke('engine:syncKeys', keys),
     removeAuth: (providerID) => ipcRenderer.invoke('engine:removeAuth', providerID),
     // 内核配置（opencode.jsonc）通用读写：agents / commands / 其它根键
     configRead: () => ipcRenderer.invoke('engine:config:read'),
@@ -118,7 +119,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // === 原生功能 ===
   native: {
     openDirectory: () => ipcRenderer.invoke('native:openDirectory'),
-    pathExists: (path) => ipcRenderer.invoke('native:pathExists', path),
+    pathExistsMany: (paths) => ipcRenderer.invoke('native:pathExistsMany', paths),
     openFile: (filters) => ipcRenderer.invoke('native:openFile', filters),
     showItemInFolder: (path) => ipcRenderer.invoke('native:showItemInFolder', path),
     zenCatalog: () => ipcRenderer.invoke('native:zenCatalog'),

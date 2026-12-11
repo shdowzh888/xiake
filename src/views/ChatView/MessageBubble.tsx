@@ -57,24 +57,22 @@ function UserFileChip({ part }: { part: FilePart }) {
 
 interface MessageBubbleProps {
   message: MessageWithParts
+  /**
+   * 自己是不是「最后一条助手消息」（由父组件一次算好传下来）。
+   * 原先每个气泡都自己在 store 里倒序全表扫一遍找它 —— N 条消息就是 O(N²) 次比较，
+   * 且每次 store 更新都要重扫。改成父组件扫一次传布尔值后：
+   * 只有「新的最后一条」和「原来的最后一条」两个气泡会因 prop 变化而重渲染。
+   */
+  isLastAssistant: boolean
 }
 
-export default memo(function MessageBubble({ message }: MessageBubbleProps) {
+export default memo(function MessageBubble({ message, isLastAssistant }: MessageBubbleProps) {
   const isUser = message.info.role === 'user'
   // 本轮失败（地区限制 / 额度用完等）时内核会留下一条没有任何 part 的助手消息：
   // 只有会话仍在忙时才显示「工作中」，否则它会永远转下去
   const isBusy = useChatStore((s) => s.sessionStatus[message.info.sessionID]?.type === 'busy')
   // 本轮失败时内核会留下一条没有任何 part 的助手消息：靠会话级错误记录渲染引导卡
   const errorInfo = useChatStore((s) => s.sessionErrors[message.info.sessionID])
-  // 只在最后一条助手消息上渲染，避免历史里的空消息全部挂同一张卡
-  const isLastAssistant = useChatStore((s) => {
-    const list = s.messages[message.info.sessionID]
-    if (!list) return false
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].info.role === 'assistant') return list[i].info.id === message.info.id
-    }
-    return false
-  })
 
   const parts = message.parts
   // 只有带工具的一轮才折成活动行：纯文本回答保持原样

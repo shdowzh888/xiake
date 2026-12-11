@@ -6,6 +6,7 @@ import { useUIStore } from '@/stores/uiStore'
 import { useThemeStore } from '@/stores/themeStore'
 import { useAppearanceStore } from '@/stores/appearanceStore'
 import { initFreeModelState } from '@/lib/freeModelState'
+import { preloadMarkdown } from '@/lib/markdown'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { getEngine } from '@/lib/engine'
 import { useChatStore } from '@/stores/chatStore'
@@ -66,6 +67,15 @@ function App() {
   useEffect(() => {
     void useAppearanceStore.getState().load()
     void initFreeModelState()
+  }, [])
+
+  // 预热 markdown 解析器（marked + DOMPurify 走动态导入）。
+  // 不预热的话：用户打开一个有历史的会话，第一屏会先显示带 ** 标记的原文，
+  // 等解析器加载完才变成排好版的 markdown —— 那一下闪动很明显。
+  // 这里不用 requestIdleCallback：窗口未获得焦点时 rIC 会被节流甚至迟迟不触发，
+  // 预热就失去了意义；而动态 import 的取文件是异步的，不跟首屏渲染抢主线程。
+  useEffect(() => {
+    preloadMarkdown()
   }, [])
 
   // 加载保存的侧边栏锁定状态

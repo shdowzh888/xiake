@@ -20,14 +20,17 @@ export async function connectToServer(): Promise<boolean> {
   log.info('[API] opencode-v2 engine — ensuring SDK host...')
   try {
     const keys = await loadAllApiKeys()
+    const usable: Record<string, string> = {}
     for (const [providerId, apiKey] of Object.entries(keys)) {
       if (!apiKey || !apiKey.trim()) continue
-      try {
-        await getEngine().setAuth(providerId, apiKey)
-        log.info(`[API] Synced key for ${providerId} to opencode config`)
-      } catch (e) {
-        log.warn(`[API] Sync key for ${providerId} failed:`, e)
-      }
+      usable[providerId] = apiKey
+    }
+    if (Object.keys(usable).length > 0) {
+      // 一次 IPC 同步全部 Key：原先逐个 Provider 调 setAuth，
+      // 而每次 setAuth 都要在主进程解密「全部」Key 并重写一遍 opencode.jsonc ——
+      // Provider 越多，启动时白白重复的解密与磁盘写入就越多。
+      await getEngine().syncKeys(usable)
+      log.info(`[API] Synced ${Object.keys(usable).length} provider key(s) to opencode config`)
     }
   } catch (e) {
     log.warn('[API] key sync to opencode config failed:', e)

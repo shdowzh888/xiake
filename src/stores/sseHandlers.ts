@@ -6,9 +6,8 @@ import type {
   MessageWithParts,
   SSEEventPayload,
   Part,
-  TextPart,
-  ToolPart,
 } from '@/lib/xiakeTypes'
+import { partsEqual as partEqual, deepEqual } from '@/lib/engine/partEqual'
 import type { ChatState } from './chatStore'
 import { translateModelError, formatTranslatedError, toErrorInfo } from '@/lib/errorTranslate'
 import { markFreeModelsUnavailable, noteModelFailure, noteProviderFailure } from '@/lib/freeModelState'
@@ -28,18 +27,17 @@ function findMessageIndex(msgs: MessageWithParts[], messageID: string): MessageI
 // ── 等价判定：内容没变就不返回更新 ──
 // 轮询已按指纹过滤过一遍，这里是第二道防线（事件与轮询混用、重开会话回填后都靠它）：
 // 不返回更新 = 不重建数组与对象 = MessageBubble 的 memo 保持生效、markdown 不重解析
-
+//
+// 判定实现在 @/lib/engine/partEqual（与引擎侧指纹共用一套）：
+// 原先这里对 tool state / info 做 JSON.stringify 比较，工具输出几百 KB 时每次判定
+// 要序列化两遍整段内容；改成结构化比较后不再有这份开销，键序差异也不再误判成「变了」。
 function partsEqual(a: Part, b: Part): boolean {
-  if (a === b) return true
-  if (a.type !== b.type || a.id !== b.id) return false
-  if (a.type === 'text' || a.type === 'reasoning') return (a as TextPart).text === (b as TextPart).text
-  if (a.type === 'tool') return JSON.stringify((a as ToolPart).state) === JSON.stringify((b as ToolPart).state)
-  return JSON.stringify(a) === JSON.stringify(b)
+  return partEqual(a, b)
 }
 
 function infosEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true
-  return JSON.stringify(a) === JSON.stringify(b)
+  return deepEqual(a, b)
 }
 
 // ── delta 更新：直接定位 message + part，O(1) 修改 ──

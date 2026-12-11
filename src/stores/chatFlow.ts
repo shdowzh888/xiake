@@ -56,7 +56,9 @@ async function sendViaAgent(
         directory: pickDefaultDirectory(state),
       })
       sessionID = session.id
-      deps.set({ currentSessionID: sessionID })
+      // 走 setCurrentSession 而不是裸 set：它会记一次「显式切换」，
+      // 挂起的 createSession 回来时就不会把这条刚建好的会话抢走
+      deps.get().setCurrentSession(sessionID)
       await deps.trackSession(sessionID)
       deps.loadSessions()
       deps.set((s) => ({ messages: { ...s.messages, [sessionID!]: [] } }))
@@ -168,7 +170,8 @@ async function sendViaDirectChat(
 
   if (!sessionID) {
     sessionID = makeEphemeralSessionId()
-    deps.set({ currentSessionID: sessionID })
+    // 同上：离线兜底建的会话也要算一次「显式切换」
+    deps.get().setCurrentSession(sessionID)
   }
 
   // 创建用户消息

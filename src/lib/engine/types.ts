@@ -107,6 +107,8 @@ export interface EngineClient {
 
   // === Auth API ===
   setAuth(providerID: string, apiKey: string): Promise<void>
+  /** 批量同步全部 Provider 的 Key（启动路径：一次 IPC 抵 N 次） */
+  syncKeys(keys: Record<string, string>): Promise<void>
   removeAuth(providerID: string): Promise<void>
 
   // === Health ===

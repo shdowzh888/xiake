@@ -2,6 +2,10 @@ const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Tray, Menu, n
 const fs = require('fs')
 const path = require('path')
 
+// 渲染层 console 级别映射：Electron 的新事件对象用字符串（info/warning/error/debug），
+// 旧的位置参数用 0..3 数字。两边都留着，按实际拿到的那个算。
+const CONSOLE_LEVEL = { verbose: 0, debug: 0, info: 1, warning: 2, error: 3 }
+
 // ============================================================
 // 文件日志 — 写入 exe 同目录的 xiake-debug.log
 // 打包后用户看不到控制台，有这个文件就能排查问题
@@ -35,7 +39,9 @@ function debugError(...args) {
   console.error(msg)
   if (logStream) {
     logStream.write(`[${new Date().toISOString()}] ERROR ${msg}\n`)
-    try { fs.fsyncSync(logStream.fd) } catch {}
+    // 原来这里还跟了一句 fsyncSync：每次报错都强制把日志刷到磁盘。
+    // 那是同步阻塞调用，一次报错风暴能连带把主进程卡住几百毫秒。
+    // 写流本身是异步落盘的，进程退出前 cleanupAll 会 flush，丢不了关键日志 —— 去掉这次同步刷盘。
   }
 }
 const { initDatabase, getDb, closeDatabase } = require('./services/database.cjs')
@@ -287,9 +293,16 @@ function createWindow() {
   mainWindow.webContents.on('dom-ready', () => {
     debugLog('page dom-ready')
   })
-  // 渲染进程控制台消息转发到日志
-  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
-    debugLog(`[renderer] ${message}`)
+  // 渲染进程控制台消息转发到日志。
+  // 只转发 warning / error 两级：info 级的量很大（流式轮询每次都打），
+  // 全量转发会持续给日志文件灌水、拖慢主进程，而排查问题时真正要看的是报错。
+  mainWindow.webContents.on('console-message', (event, level, message) => {
+    // Electron 35+ 推荐读事件对象（level 是字符串 info/warning/error/debug），
+    // 旧的位置参数（level 是 0..3 数字）仍保留 —— 两边都取，哪个版本都对得上。
+    const num = typeof level === 'number' ? level : CONSOLE_LEVEL[event?.level] ?? 0
+    const msg = typeof message === 'string' ? message : event?.message || ''
+    if (num < 2) return
+    debugLog(`[renderer] ${msg}`)
   })
 
   // 窗口关闭按钮（X）：三选一 —— 退出应用 / 最小化到托盘 / 取消。
@@ -432,14 +445,22 @@ function setupIPC() {
   })
 
   // 项目 = 工作目录：目录被移动/删除后会话绑定的 location 会失效，界面据此标出「目录不存在」
-  ipcMain.handle('native:pathExists', async (_e, target) => {
+  const isExistingDir = (target) => {
     if (typeof target !== 'string' || !target.trim()) return false
     try {
-      const fs = require('fs')
-      return fs.existsSync(target) && fs.statSync(target).isDirectory()
+      // throwIfNoEntry: false 让「路径不存在」返回 undefined 而不是抛 ENOENT：
+      // 一次 stat 就够，原来 existsSync + statSync 是两次系统调用
+      const stat = fs.statSync(target, { throwIfNoEntry: false })
+      return !!stat && stat.isDirectory()
     } catch {
       return false
     }
+  }
+
+  // 批量版：侧栏加载项目时一次 IPC 往返查完所有目录（原来每个项目一次往返，项目多就是 N 次）
+  ipcMain.handle('native:pathExistsMany', async (_e, targets) => {
+    if (!Array.isArray(targets)) return []
+    return targets.map(isExistingDir)
   })
 
   ipcMain.handle('native:openFile', async (event, filters) => {

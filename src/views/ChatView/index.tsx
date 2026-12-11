@@ -1,8 +1,9 @@
 // ChatView 入口 — 基于 OpenCode v2 内核的实时聊天
 // SSE + 连接初始化已移至 App.tsx，此处只读状态
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useChatStore } from '@/stores/chatStore'
+import type { MessageWithParts } from '@/lib/xiakeTypes'
 import ConversationList from './ConversationList'
 import ArchivedSessionsModal from './ArchivedSessionsModal'
 import SessionDiffModal from './SessionDiffModal'
@@ -15,13 +16,15 @@ import PermissionDialog from './PermissionDialog'
 import MessageInput from './MessageInput'
 import EmptyState from './EmptyState'
 
+// 空数组常量：保持引用稳定，避免每次渲染造新数组
+const EMPTY_MESSAGES: MessageWithParts[] = []
+
 export default function ChatView() {
   const currentSessionID = useChatStore((s) => s.currentSessionID)
-  const allMessages = useChatStore((s) => s.messages)
-  const messages = useMemo(
-    () => currentSessionID ? allMessages[currentSessionID] || [] : [],
-    [currentSessionID, allMessages],
-  )
+  // 只订阅当前会话的消息：store 里 messages 是「会话ID → 消息数组」的映射，
+  // 订阅整张表会让别的会话有更新时也把整个聊天视图拖着重渲染。
+  const sessionMessages = useChatStore((s) => (s.currentSessionID ? s.messages[s.currentSessionID] : undefined))
+  const messages = sessionMessages ?? EMPTY_MESSAGES
 
   // 切换 session 时加载消息
   useEffect(() => {

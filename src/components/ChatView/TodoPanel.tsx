@@ -80,19 +80,26 @@ function pickTodos(state: ToolPart['state'] | undefined): TodoItem[] {
   return []
 }
 
-/** 取当前会话里最后一个 todowrite 工具 part 的待办 */
+/**
+ * 取当前会话里最后一个 todowrite 工具 part 的待办。
+ *
+ * 倒着扫并在命中第一个 todowrite 时立刻停：要的是「最后一个」，
+ * 正序扫全量是白费力气 —— 而 messages 的引用每次流式更新都会变，
+ * 这个 useMemo 也就每次都重跑一遍，长会话里等于每拍都全表扫描。
+ * 倒扫命中即停后，平均只看最后一条消息的几个 part。
+ */
 function extractTodos(messages: MessageWithParts[] | undefined): TodoItem[] {
   if (!messages || messages.length === 0) return []
-  let last: ToolPart | null = null
-  for (const msg of messages) {
-    const parts: Part[] = msg.parts ?? []
-    for (const part of parts) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const parts: Part[] = messages[i].parts ?? []
+    for (let j = parts.length - 1; j >= 0; j--) {
+      const part = parts[j]
       if (part.type !== 'tool') continue
       if (!isTodoTool(part.tool)) continue
-      last = part
+      return pickTodos(part.state)
     }
   }
-  return last ? pickTodos(last.state) : []
+  return []
 }
 
 function StatusIcon({ status }: { status: TodoStatus }) {

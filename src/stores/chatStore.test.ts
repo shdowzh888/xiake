@@ -31,7 +31,7 @@ vi.mock('@/lib/ipc', () => ({
     settings: { get: vi.fn(() => Promise.resolve(null)), set: vi.fn(() => Promise.resolve()) },
     secret: { getApiKey: vi.fn(() => Promise.resolve('test-key')), setApiKey: vi.fn(() => Promise.resolve()), deleteApiKey: vi.fn(() => Promise.resolve()), listApiKeyProviders: vi.fn(() => Promise.resolve(['openai'])), isEncryptionAvailable: vi.fn(() => Promise.resolve(true)) },
     files: { readMemory: vi.fn(() => Promise.resolve(null)), writeMemory: vi.fn(), readSkills: vi.fn(() => Promise.resolve([])), readSkill: vi.fn(), writeSkill: vi.fn(), deleteSkill: vi.fn() },
-    native: { openDirectory: vi.fn(), openFile: vi.fn(), showItemInFolder: vi.fn() },
+    native: { openDirectory: vi.fn(), openFile: vi.fn(), showItemInFolder: vi.fn(), pathExistsMany: vi.fn(() => Promise.resolve([])) },
   })),
 }))
 

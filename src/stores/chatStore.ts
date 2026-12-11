@@ -9,6 +9,7 @@ import { pushRecentPrompt } from '@/lib/recentPrompts'
 import { safeJsonParse } from '@/lib/safeJson'
 import type { ChatErrorInfo } from '@/lib/errorTranslate'
 import { SSE_HANDLER_MAP, applyMergedDelta } from './sseHandlers'
+import { buildProjectLookup, findProjectByLookup } from './projectIndex'
 import type {
   SessionInfo,
   MessageWithParts,
@@ -80,6 +81,11 @@ export function pickDefaultDirectory(state: {
 }
 
 let currentAbortController: AbortController | null = null
+
+// 显式「切换当前会话」的计数。
+// createSession 可能要等内核宿主启动（冷启动几秒），期间用户手动切了会话 ——
+// 那就别把当前会话抢回来（不然后台完成的会话会顶掉用户刚点的那个）
+let sessionSwitchSeq = 0
 
 async function getMySessionIds(): Promise<Set<string>> {
   if (!isElectron()) return new Set()
@@ -370,7 +376,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   // === 当前 Session ===
   currentSessionID: null,
-  setCurrentSession: (id) => set({ currentSessionID: id }),
+  setCurrentSession: (id) => {
+    sessionSwitchSeq++
+    set({ currentSessionID: id })
+  },
 
   // === Session 列表 ===
   sessions: [],
@@ -635,6 +644,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   createSession: async (title?: string, directory?: string) => {
+    // 判据：等待期间用户有没有手动切过会话（切换计数变了就说明切过）
+    const seq = sessionSwitchSeq
     try {
       // 目录优先级：显式传入 > 上次用的项目（仍可见）> 第一个可用项目
       const dir = directory || pickDefaultDirectory(get()) || undefined
@@ -643,12 +654,21 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       if (dir) await setLastProjectDir(dir)
       set((state) => ({
         sessions: sortSessions([session, ...state.sessions], state.pinnedSessionIds),
-        currentSessionID: session.id,
+        // 等待期间用户切走了会话：新会话照进列表，但不抢当前会话
+        currentSessionID: sessionSwitchSeq === seq ? session.id : state.currentSessionID,
         lastProjectDirectory: dir ?? state.lastProjectDirectory,
       }))
       return session
     } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
       console.error('createSession error:', err)
+      set((state) => ({
+        // 新建失败必须清掉当前会话：否则用户点「新建对话」后紧接着发消息，
+        // 消息会落进上一条对话（真机 2026-12-11 复现）
+        currentSessionID: sessionSwitchSeq === seq ? null : state.currentSessionID,
+        // 真实原因给出去：原来只写 console，用户只看到「啥都没有」
+        lastError: `新建对话失败：${reason}`,
+      }))
       return null
     }
   },
@@ -711,16 +731,31 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         byDir.set(key, { id: project?.id ?? '', directory: dir, name: display, vcs: project?.vcs })
       }
 
+      // 「这个项目有没有我的会话」：原来对每个项目都全量扫一遍 sessions，
+      // 还会重复做路径归一化 —— 会话上千、项目几十时就是几万次字符串运算。
+      // 现在先把会话的 projectID 与归一化目录各收成一份集合，查询变 O(1)。
+      const sessionProjectIDs = new Set<string>()
+      const sessionDirs = new Set<string>()
+      for (const s of sessions) {
+        if (s.projectID) sessionProjectIDs.add(s.projectID)
+        const d = normalizeDir(s.directory)
+        if (d) sessionDirs.add(d)
+      }
+
       for (const p of kernelProjects) {
-        const hasMine = sessions.some(
-          (s) => s.projectID === p.id || normalizeDir(s.directory) === normalizeDir(p.canonical),
-        )
+        const hasMine =
+          (!!p.id && sessionProjectIDs.has(p.id)) || sessionDirs.has(normalizeDir(p.canonical))
         if (!hasMine) continue
         addEntry(p.canonical, p)
       }
+      // 归一化目录 → 内核项目：同样预先建表，避免每个本地目录都全量找一遍
+      const kernelByDir = new Map<string, KernelProject>()
+      for (const p of kernelProjects) {
+        const key = normalizeDir(p.canonical)
+        if (key && !kernelByDir.has(key)) kernelByDir.set(key, p)
+      }
       for (const dir of paths) {
-        const project = kernelProjects.find((p) => normalizeDir(p.canonical) === normalizeDir(dir))
-        addEntry(dir, project)
+        addEntry(dir, kernelByDir.get(normalizeDir(dir)))
       }
 
       // 内核不可用时别把条目的 id 抹成空串：会话带 projectID，条目没 id 就全部失配，
@@ -734,12 +769,18 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       }
 
       // 有会话但目录没登记的（例如旧版本建的会话）：按目录兜底成项目，避免会话在侧栏里"消失"
+      // 匹配用项目索引（预先算好归一化根目录），不再为每个会话重建一份项目数组去扫
+      const lookup = buildProjectLookup([...byDir.values()])
+      const kernelByID = new Map<string, KernelProject>()
+      for (const p of kernelProjects) {
+        if (p.id && !kernelByID.has(p.id)) kernelByID.set(p.id, p)
+      }
       for (const s of sessions) {
         const dir = s.directory
         if (!dir) continue
-        const known = findProjectForSession(s, [...byDir.values()])
+        const known = findProjectByLookup(s, lookup)
         if (known) continue
-        const project = kernelProjects.find((p) => p.id === s.projectID)
+        const project = kernelByID.get(s.projectID ?? '')
         addEntry(project?.canonical || dir, project)
       }
 
@@ -760,13 +801,18 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       }
 
       // 目录可能被移动 / 删除：标出来，新建对话与项目操作据此提示
-      const checked = await Promise.all(
-        projects.map(async (p) => {
-          if (!isElectron()) return { ...p, exists: true }
-          const exists = await getAPI().native.pathExists(p.directory).catch(() => true)
-          return { ...p, exists }
-        }),
-      )
+      // 批量查：一次 IPC 往返拿到全部结果（原写法每个项目一次往返，项目多就是 N 次）
+      let checked = projects.map((p) => ({ ...p, exists: true }))
+      if (isElectron()) {
+        try {
+          const flags = await getAPI().native.pathExistsMany(projects.map((p) => p.directory))
+          // 只有明确的 false 才算「目录不存在」：结果缺位 / 调用失败都按存在处理，
+          // 误标会让用户以为项目丢了
+          checked = projects.map((p, i) => ({ ...p, exists: flags[i] !== false }))
+        } catch {
+          // 查不到就保持 exists: true（与原来逐个 catch(() => true) 的行为一致）
+        }
+      }
       set({ projects: checked, hiddenProjects: hidden, lastProjectDirectory: lastDir })
     } catch (err) {
       console.error('loadProjects error:', err)

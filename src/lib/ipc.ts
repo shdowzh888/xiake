@@ -84,6 +84,8 @@ export interface ElectronAPI {
     accountLoginCancel: (attemptID: string) => Promise<{ ok: boolean; error?: string }>
     accountLogout: () => Promise<{ ok: boolean; removed?: number; error?: string }>
     setAuth: (providerID: string, apiKey: string) => Promise<{ ok: boolean; error?: string }>
+    /** 批量同步全部 Provider 的 Key：一次解密 + 一次写盘（启动时用） */
+    syncKeys: (keys: Record<string, string>) => Promise<{ ok: boolean; error?: string }>
     // 内核凭据删除：显式摘掉 opencode.jsonc 里该 provider 的 apiKey，并清掉加密存储里的那份
     removeAuth: (providerID: string) => Promise<KernelConfigWriteResult>
     // 内核配置（opencode.jsonc）通用读写：agents / commands / 其它根键
@@ -161,8 +163,8 @@ export interface ElectronAPI {
   // === 原生功能 ===
   native: {
     openDirectory: () => Promise<string | null>
-    /** 目录是否存在且确实是目录（项目目录可能被移动 / 删除） */
-    pathExists: (path: string) => Promise<boolean>
+    /** 批量查目录是否存在且确实是目录（项目目录可能被移动 / 删除）；返回与入参同序的布尔数组 */
+    pathExistsMany: (paths: string[]) => Promise<boolean[]>
     openFile: (filters?: { name: string; extensions: string[] }[]) => Promise<string | null>
     showItemInFolder: (path: string) => Promise<void>
     /** OpenCode Zen 官方模型目录：免费模型的能力（工具 / 推理 / 视觉）与下架判定都靠它 */

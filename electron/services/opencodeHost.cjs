@@ -300,6 +300,32 @@ async function ensureHost() {
   return hostStarting
 }
 
+// 用户动作类 IPC 用它取宿主。
+//
+// 宿主是**异步**启动的：应用一启动界面就能点，而 ensureHost 还在跑 —— 这时直接用
+// host 会抛 'host not running'，新建对话 / 读项目会静默失败
+// （2026-12-11 真机：新建的对话列表里不出现，紧接着发的消息被送进上一条对话）。
+// 这里等宿主起来；起不来就抛错，让渲染层拿到真实原因而不是静默失败。
+//
+// 只给「用户动作」用（新建 / 读列表）；轮询类 handler 不许阻塞在宿主启动上。
+const REQUIRE_HOST_TIMEOUT_MS = 30000
+async function requireHost() {
+  if (host) return host
+  let timer = null
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('内核宿主启动超时，请稍后再试')), REQUIRE_HOST_TIMEOUT_MS)
+  })
+  try {
+    // ensureHost 的失败也要接住：race 被超时抢先后，它再失败就是无人接手的 rejection
+    const r = await Promise.race([ensureHost().catch((e) => ({ ok: false, error: e.message })), guard])
+    if (!r.ok) throw new Error(r.error || '内核宿主未就绪')
+    if (!host) throw new Error('内核宿主启动失败')
+    return host
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 // 内核 dispose（= host.close）要释放 router / Location / fiber / 插件 / MCP 连接，
 // 真机 2026-12-06 复现：dispose **偶发不返回**（事件流已结束、宿主仍占着库）。
 // 不设上限的话：退出被 cleanupAll 拖住（靠外层 3 秒兜底才退），
@@ -375,17 +401,18 @@ function register() {
   ipcMain.handle('engine:session:list', async (_e, opts) => {
     // 宿主没起来 / 查询出错都必须**抛错**，不能返回空数组：
     // 渲染层把 [] 当成「真的没有会话」，会把侧栏清成「暂无对话」（2026-12-06 回归）
-    if (!host) throw new Error('host not running')
+    // 宿主正在启动就等它起来；起不来仍然抛错（渲染层保留上一次的列表）
+    const oc = await requireHost()
     // archived 过滤交给内核；parentID: 'null' 只要根会话（子代理会话不进主列表）。
     // 内核默认只返回最新 50 条，必须按 cursor 翻页，否则项目计数会随新会话漂移。
     // 游标自带上一页的过滤条件，但**不带 limit** —— 每页都要显式传，否则第 2 页起退回 50 条
     try {
-      const first = await host.session.list({ ...(opts || {}), parentID: 'null', limit: 200 })
+      const first = await oc.session.list({ ...(opts || {}), parentID: 'null', limit: 200 })
       const all = [...(first.data ?? first ?? [])]
       let cursor = first.cursor?.next
       let guard = 0
       while (cursor && guard < 50) {
-        const page = await host.session.list({ ...(opts || {}), parentID: 'null', limit: 200, cursor })
+        const page = await oc.session.list({ ...(opts || {}), parentID: 'null', limit: 200, cursor })
         const items = page.data ?? page ?? []
         if (!items.length) break
         all.push(...items)
@@ -444,11 +471,13 @@ function register() {
   })
 
   ipcMain.handle('engine:session:create', async (_e, opts) => {
-    if (!host) throw new Error('host not running')
+    // 宿主是异步启动的：界面能比内核先点到这里，等它起来再建会话，
+    // 否则新建会静默失败（列表里不出现新会话，紧接着的消息被送进上一条对话）
+    const oc = await requireHost()
     // location.directory：项目 = 工作目录。带上它，会话从出生就绑在项目目录上（cwd 决定工具作用域）
     const input = { title: opts?.title, parentID: opts?.parentID }
     if (opts?.directory) input.location = { directory: opts.directory }
-    const r = await host.session.create(input)
+    const r = await oc.session.create(input)
     const s = r.data ?? r
     return s
   })
@@ -469,9 +498,11 @@ function register() {
 
   // 内核项目目录（真实工作区，来源是内核 project 表，不是渲染层自己记的名单）
   ipcMain.handle('engine:project:list', async () => {
-    if (!host) return { ok: false, data: [], error: 'host not running' }
+    // 宿主没起来就在这里抛错，**不**吞成 { ok:false, data:[] }：
+    // 渲染层拿到空数组会当成「真的没有项目」，把侧栏的项目清掉
+    const oc = await requireHost()
     try {
-      const r = await host.project.list({})
+      const r = await oc.project.list({})
       return { ok: true, data: r?.data ?? r ?? [] }
     } catch (e) {
       debugError('[engine] project.list failed:', e.message)
@@ -841,6 +872,29 @@ function register() {
     } catch {}
     if (providerID && apiKey) keys = { ...keys, [providerID]: apiKey }
     // 配置真有变化才重启宿主——重复 setAuth（双连接触发）不再制造重启竞态
+    const r = syncOpenCodeConfig(keys)
+    if (!r.ok) return { ok: false, error: r.error }
+    if (r.changed && host) { await stopHost(); await ensureHost() }
+    return { ok: true }
+  })
+
+  // 批量同步全部 Key：启动时一次写盘即可。
+  // 原先渲染层对每个 Provider 各调一次 setAuth，而 setAuth 每次都要
+  // 解密 secret 里的全部 Key + 读写一遍 opencode.jsonc —— N 个 Provider
+  // 就是 N 轮解密 + N 次文件读写，启动白白多花几百毫秒。
+  ipcMain.handle('engine:syncKeys', async (_e, payload) => {
+    // 与 secret 存量合并：逐个 setAuth 走的也是「存量 + 本次传入」，
+    // known 集合必须一致 —— planConfig 会把「managed 里但不在 known 里」的 provider
+    // 当成已删除而摘掉 apiKey，集合窄了就等于误删用户的配置。
+    let keys = {}
+    try {
+      keys = require('./secret.cjs').getAllApiKeys()
+    } catch {}
+    if (payload && typeof payload === 'object') {
+      for (const [providerID, apiKey] of Object.entries(payload)) {
+        if (typeof apiKey === 'string' && apiKey.trim()) keys[providerID] = apiKey
+      }
+    }
     const r = syncOpenCodeConfig(keys)
     if (!r.ok) return { ok: false, error: r.error }
     if (r.changed && host) { await stopHost(); await ensureHost() }

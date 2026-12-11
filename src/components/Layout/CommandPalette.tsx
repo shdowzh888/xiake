@@ -223,6 +223,8 @@ export default function CommandPalette() {
         run: async () => {
           const s = await useChatStore.getState().createSession('新对话')
           if (s) await useChatStore.getState().loadMessages(s.id)
+          // 失败也要出声：命令面板里静默失败，用户以为命令没生效
+          else toast(useChatStore.getState().lastError || '新建对话失败', 'error')
           goView('chat')
         },
       },
