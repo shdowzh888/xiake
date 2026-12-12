@@ -2011,5 +2011,60 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings（与改动前持平）/ `npm run test` 23 文件 303 passed、2 skipped。
 
+---
+
+## 复核轮：三项修复的独立验证 + 两个尾巴（2026-12-12，v1.8.1）
+
+**背景**：外部评审第二轮 —— A 独立复核上一轮修的三项（不只读自己的提交说明），B 剩两个尾巴，C 收尾。
+
+### A1 归属规则：通过
+
+| 复核点 | 结论 |
+| --- | --- |
+| ① 规则与原始口径逐条对齐 | ✅ `findProjectByLookup` 有 projectID → `return lookup.byID.get(session.projectID)`，命中不了返回 undefined，**不再往下走路径兜底**；无 projectID 才按路径取最深根 |
+| ② byID 首个命中 | ✅ `if (p.id && !byID.has(p.id)) byID.set(p.id, p)` |
+| ③ 规则只实现一份 | ✅ `chatStore.findProjectForSession` 只把项目数组包成索引后委托 `findProjectByLookup` |
+| ④ 两个调用点口径一致 | ✅ `ConversationList.tsx:87` 与 `MessageInput.tsx:289` 最终都落到 `findProjectByLookup` |
+| ⑤ 最小对照实跑 | ✅ 临时单测：`{ projectID: 'p-unknown', directory: 'D:/Projects/alpha/src' }` + 可见父项目 `D:/Projects` → 两个函数都返回 undefined（另加一条：无 projectID 时仍取最深根，规则另一半没丢）。临时文件跑完即删，`git status` 干净 |
+| ⑥ 场景覆盖 | ✅ 真机：被移除的子项目会话留在「对话」区并显示「1 条来自已移除的项目；右键…」，父项目行仍是 `xiake-live-parent | 1`（没被撑大） |
+
+### A2 列表刷新：通过
+
+| 复核点 | 结论 |
+| --- | --- |
+| ① 列表类不主动启动 / 启动中短等 ≤5s / 否则立刻抛 | ✅ `requireHostForList()`；用户动作类 `engine:session:create` 仍是 `requireHost()`（≤30s，抛真实原因） |
+| ② hostStarting 语义 | ✅ `ensureHost()` 里 `hostStarting = createHost()…` 在 await 之前就赋值，`.finally` 置空发生在宿主已就绪之后；列表档**同步取一份引用**（`const starting = hostStarting`），不会误判「没有在启动」 |
+| ③ 轮询类不阻塞 | ✅ `engine:session:messages` 是 `if (!host) return []` |
+| ④ 规则 22 三档表与代码一致 | ✅ `requireHost()` 只剩 `engine:session:create` 在用；两个列表 handler 用 `requireHostForList()` |
+| ⑤ 冷启动不退化 | ✅ 真机启动后 `sessions: 20`（宿主就绪后列表正常加载，不是「永远不加载」）；启动路径是 `connectToServer()` → `connect()` → `engine:ensureHost`，与列表 handler 无关 |
+| ⑥ 宿主停掉后的表现 | ✅ 真机：`stopHost` 后 `loadProjects` **6ms** 返回（不是 30s）；期间「加项目 → 移项目」本地变更照样生效；`ensureHost` 返回 `{ok:true, reused:false}` —— 证明列表刷新没有偷偷把宿主拉起来 |
+
+### A3 回归用例有效性：通过（顺带修正了一处回退基线）
+
+自己实测两处回退，记录**具体**变红的用例：
+
+- 回退 `loadProjects` 的降级 catch → 2 例红：「listProjects 抛异常 → 本地 project-paths 里的项目仍在列表里」「降级时刷新照常进行：列表重新算过，上一次的 id 沿用」。
+- 回退 `projectIndex.ts` 到漂移版 → 5 例红：索引 3 条（命中不了不兜底 / 不被父项目吸收 / 同 id 首个命中）+ 归属 2 条（不归到父项目 / 来源提示前提）。全部是预期的用例，没有「别的用例碰巧变红」。
+- **回退基线的坑**：修复提交之后 `git checkout -- <file>` 恢复的是 **HEAD 的修复版**，不是漂移版 —— 要退到漂移版必须显式给提交号（`git checkout 873eec2 -- src/stores/projectIndex.ts`）。第一遍用 `git checkout --` 时「回退后全绿」，差点误判成用例无效。
+
+### B1 createSession 成功时不清 lastError → 确认缺陷，已修
+
+**现象**：失败分支写 `lastError`，成功分支不清 → 用户失败一次、重试成功，`ChatStatusBar` 仍优先显示那条已经过期的错误（`lastError` 在状态栏优先级最高，只能手动关掉）。
+
+**取舍**：没有在成功分支无条件清空，而是**只清「新建对话失败」这一条**：
+
+- 发送失败等其它错误条**不会被新建成功顺手抹掉**；
+- 发送路径不经过这个 action —— `chatFlow.sendMessage` 自己 `getEngine().createSession()` 建会话，不走 store 的 `createSession`；而且每轮发消息前本来就会清一次 `lastError`（`chatFlow.ts`），所以「发送失败」的提示不会被提前清掉；
+- 判断口径抽成常量 `CREATE_FAILED_PREFIX`（`src/stores/chatStore.ts`），失败分支与成功分支用同一个前缀，不会各写各的。
+
+**回归测试**（`src/stores/chatStore.createSession.test.ts`，7 例）：「新建成功：清掉上次「新建对话失败」的残留错误条」「新建成功：不抹掉发送失败等其他错误条」。回退清错逻辑 → 精确 1 例红。
+
+### B2 .gitignore 没挡 opencode.jsonc / opencode.json → 确认，已加
+
+仓库根目前没有这两个文件（glob 与 `git ls-files` 都为空），应用写的是 home 下那份、不在仓库里 —— 现在无害；但哪天有人在仓库根建一个填了 key 的就会直接进库并推到两个公开平台。已加两行，**根锚定**（`/opencode.jsonc`、`/opencode.json`），只挡仓库根，不误伤 home 那份。
+
+**验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings（与改动前持平）/ `npm run test` 23 文件 305 passed、2 skipped。
+
+
 
 
