@@ -637,9 +637,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   createSession: async (title?: string, directory?: string) => {
     // 判据：等待期间用户有没有手动切过会话（切换计数变了就说明切过）
     const seq = sessionSwitchSeq
-    // 只认这一条前缀：新建成功时清掉「上次新建失败」的残留，
-    // 但发送失败等其它错误条不该被这里顺手抹掉
-    const staleCreateError = get().lastError?.startsWith(CREATE_FAILED_PREFIX)
     try {
       // 目录优先级：显式传入 > 上次用的项目（仍可见）> 第一个可用项目
       const dir = directory || pickDefaultDirectory(get()) || undefined
@@ -654,8 +651,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         // 新建成功：把上次「新建对话失败」那条清掉 —— 否则用户失败一次、重试成功，
         // 状态栏还挂着一条已经过期的错误（ChatStatusBar 里 lastError 优先级最高）。
         // 只清自己那一条：发送失败等提示留着，发送路径不经过这个 action。
-        lastError: staleCreateError ? null : state.lastError,
-        lastErrorInfo: staleCreateError ? null : state.lastErrorInfo,
+        // 判定必须按**写回这一刻**的 state.lastError 现算：await 期间可能又冒出一条
+        // 新的发送失败错误 —— 拿 await 之前的旧值判，会把那条新错误一起清掉。
+        lastError: state.lastError?.startsWith(CREATE_FAILED_PREFIX) ? null : state.lastError,
+        lastErrorInfo: state.lastError?.startsWith(CREATE_FAILED_PREFIX) ? null : state.lastErrorInfo,
       }))
       return session
     } catch (err) {

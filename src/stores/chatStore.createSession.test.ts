@@ -192,6 +192,23 @@ describe('chatStore.createSession', () => {
     expect(useChatStore.getState().lastError).toBe('发送失败：额度用完')
   })
 
+  it('等待期间冒出的发送失败错误不被新建成功清掉', async () => {
+    // 旧的一条「新建对话失败」还在 → 等内核期间又发消息失败了 →
+    // 那条新的发送失败必须留着。判定要按写回那一刻的 lastError 算，
+    // 拿 await 之前的旧值判会把新错误一起清掉。
+    let release: (s: unknown) => void = () => {}
+    engineMock.createSession.mockImplementation(() => new Promise((res) => { release = res }))
+    useChatStore.setState({ lastError: '新建对话失败：host not running' })
+
+    const pending = useChatStore.getState().createSession('新对话')
+    // 等待期间发送失败：lastError 变成新的发送失败
+    useChatStore.setState({ lastError: '发送失败：额度用完' })
+    release(newSession('new-1'))
+    await pending
+
+    expect(useChatStore.getState().lastError).toBe('发送失败：额度用完')
+  })
+
   it('等待期间用户切走会话后新建失败：不动用户刚选的会话', async () => {
     let fail: (e: unknown) => void = () => {}
     engineMock.createSession.mockImplementation(() => new Promise((_res, rej) => { fail = rej }))
