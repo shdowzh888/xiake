@@ -1560,7 +1560,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **本地持久化（settings 表）**
 
-- `project-paths`：用户显式添加过的目录（有会话的目录会自动并入）。
+- `project-paths`：用户显式添加过的目录（**只有显式添加才进这个键** —— v1.8.1 起「有会话的目录」不再自动并入，见「项目自动路径不再落盘」一节）。
 - `project-names`：本地显示名（内核项目名同步写回）。
 - `last-project-directory`：新会话默认目录；目录失效时回退到第一个可用项目。
 - `hidden-projects`：被「从侧栏移除」的目录。内核删不掉项目、项目里还可能挂着会话，所以移除 = 隐藏；会话落到「对话」区并标注来源。
@@ -1880,7 +1880,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **未覆盖**（本轮未做）：右键菜单与 `ProjectPicker` 键盘操作、已归档会话弹层、模型选择器、定时任务的「立即运行 / 恢复 / 编辑」、技能下载与新建；消息是程序化发送，未走输入框手动输入路径。
 
-**发现的一处副作用（产品既有行为，非缺陷）**：把会话移到某个目录后，`loadProjects` 会把「有会话的目录」自动并入本地 `project-paths`（代码注释写明：会话删光后项目也留在侧栏，可作为「移到项目」目标）。因此测试目录进了 `project-paths`，侧栏多出一条 —— 已把 `project-paths` / `hidden-projects` / `last-project-directory` 还原为原值，侧栏恢复为只剩 `xiake` 一个项目；内核项目表里留一行空项目记录（该表本就有若干用户没用的目录，如 D:\Xiake、D:\Projects），不影响侧栏。
+**发现的一处副作用（当时判为产品既有行为；2026-12-11 后续认定为缺陷并已修，见下一节）**：把会话移到某个目录后，`loadProjects` 会把「有会话的目录」自动并入本地 `project-paths`（代码注释写明：会话删光后项目也留在侧栏，可作为「移到项目」目标）。因此测试目录进了 `project-paths`，侧栏多出一条 —— 已把 `project-paths` / `hidden-projects` / `last-project-directory` 还原为原值，侧栏恢复为只剩 `xiake` 一个项目；内核项目表里留一行空项目记录（该表本就有若干用户没用的目录，如 D:\Xiake、D:\Projects），不影响侧栏。
 
 **验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings / `npm run test` 23 文件 287 passed / 2 skipped。冒烟结束后退出应用：electron 进程 0、5173/9222/9229 全释放、残留 vite/node 0、临时脚本与临时项目目录已清理。
 
@@ -1900,4 +1900,31 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 **真机验收**（Electron dev + CDP，两轮）：① 建临时目录会话 → 侧栏出现该项目，而 `project-paths` 仍是 `["D:/Projects/xiake"]` → 删会话 → 项目从侧栏消失、`project-paths` 依旧没动。② **「移到项目」这条真正触发过问题的路径**：把会话移到临时目录 → 会话 `directory` 真的切过去、`project-paths` **仍没被写入**（修复前这里会被写进去）→ 移回原目录 → 临时目录自动从侧栏消失。收尾：还原 `last-project-directory`（`createSession` / `moveSessionToProject` 会顺带改它）、会话数回 20、侧栏回只剩 `xiake`、临时目录已删、electron 进程 0、5173/9222/9229 全释放、渲染层 0 error。
 
 **验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings（与改动前持平）/ `npm run test` 23 文件 293 passed / 2 skipped。
+
+
+---
+
+## v1.8.1 发版（2026-12-12）
+
+**内容**：性能优化三线 + 新建对话静默失败修复 + 项目自动路径不再落盘 + 全量功能冒烟验收。
+
+**发版动作**：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 版本号 1.8.0 → 1.8.1 | `package.json` / `package-lock.json`（只动根版本两处，依赖里同名的 1.8.0 不动）；`__APP_VERSION__` 由 vite 从 package.json 注入，产物名 `Xiake-Setup-${version}-…` 自动跟随 |
+| README | 徽章 → v1.8.1；新增「V1.8.1」版本历史；下载表 5 行链接改指 v1.8.1；码云说明改为指向 GitHub Release |
+| PROJECT.md | 本轮四节（性能优化三线 / 新建对话修复 / 功能冒烟验收 / 项目自动路径不再落盘）打上 v1.8.1 标记 |
+| 质量门（本地 + CI） | typecheck 0 错 / lint 0 error、136 warnings / test 23 文件 293 passed、2 skipped / build 通过（主 chunk 427.01 kB、gzip 128.98 kB） |
+| 推 tag | `git tag -a v1.8.1` + `git push github v1.8.1` → 同时触发 `release.yml`（质量门 + 三平台构建 + GitHub Release）与 `gitee-release.yml`（码云发布页 + 源码归档） |
+
+**踩坑：码云建标签接口只认完整 ref** —— 首次触发时 `gitee-release.yml` 在第一步就挂了：Gitee 的 `POST /repos/{owner}/{repo}/tags` 的 `ref` 字段传短分支名 `main` 会被拒（`{"messages":["refs is missing"]}`），标签没建出来，码云发布页没同步。修法：`ref` 改成 `refs/heads/main`（`.github/workflows/gitee-release.yml`），并手动 `git push origin v1.8.1` 把标签补上码云，再 `gh workflow run gitee-release.yml -f tag=v1.8.1` 补跑 —— 已存在的标签会走「已存在」分支跳过创建。
+
+**发布结果核对**（远端实测，不是看 CI 自说自话）：
+
+- GitHub Release v1.8.1：`draft=false` / `prerelease=false`，9 个资产全部 `state=uploaded`；逐个做 Range 下载探测，返回的 `content-range` 与 API 报告的大小一致（安装包 `bytes 0-0/108909875`）
+- 安装包头部字节实拉为 `MZ`（合法 PE 头，不是错误页）；`latest.yml` 内容 `version: 1.8.1` / `size: 108909875` 与 API 资产大小一致，自动更新链路（`build.publish` → `github/shdowzh888/xiake` → `latest.yml`）对得上
+- 码云：标签 `v1.8.1` → `0e518d0`；发布页「暇客 1.8.1」已建，正文含 GitHub Release 链接，资产只有两个 0KB 源码归档，没有二进制混进去
+
+**未验证**：Windows 安装包没在本机安装启动过；整包 sha512 没独立复算（下载速率约 28KB/s，改用头尾字节 + Range 范围 + GitHub 侧 sha256 摘要代替）。
 

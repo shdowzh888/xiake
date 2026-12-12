@@ -169,6 +169,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 - 发版 CI（`release.yml`）先过质量门（lint / typecheck / test），不过不建包、不发布。
 - **码云不上传二进制制品**（v1.8.0 起）：码云 release 只同步「发布页 + 源码归档」，正文指向 GitHub Release。实测 GitHub runner → 码云上传 80–90MB 文件会挂满 job 超时（v1.7.2 / v1.8.0 两次发版都卡在第一个大文件，v1.8.0 挂 59 分钟后被取消、码云 release 零附件）；码云单文件另有 100MB 硬上限（Windows 包 ~104MB 本来就传不上去）。
 - 码云发布页由独立工作流 `.github/workflows/gitee-release.yml` 负责（tag 推送自动触发；补跑 `gh workflow run gitee-release.yml -f tag=vX.X.X`）；`release.yml` 只管质量门 + 三平台构建 + GitHub Release。**不再删旧码云 release**（没有附件就没有 1GB 配额压力）。
+- **码云建标签要传完整 ref** —— Gitee 的 `POST /repos/{owner}/{repo}/tags` 的 `ref` 字段只认完整 ref 路径（`refs/heads/main`），传短分支名 `main` 会被拒 `{"messages":["refs is missing"]}`（v1.8.1 发版实测踩到：标签没建出来，gitee-release workflow 挂在第一步，码云发布页没同步）。已改 `.github/workflows/gitee-release.yml`；标签已存在时 workflow 走「已存在」分支跳过创建，事后可手动 `git push origin vX.Y.Z` 补标签 + `gh workflow run gitee-release.yml -f tag=vX.Y.Z` 补跑。
 - 所有 electron-builder 命令加 `--publish never`，发布走 CI 脚本而非自动 publish。
 - 发版后更新 `README.md` 的下载链接和 badge 版本号。
 
