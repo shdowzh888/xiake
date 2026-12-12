@@ -2085,11 +2085,29 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 | 质量门（本地 + CI） | typecheck 0 错 / lint 0 error、136 warnings / test 23 文件 306 passed、2 skipped |
 | 推 tag | `git tag -a v1.8.2` + `git push origin v1.8.2`（先把标签补到码云，workflow 走「已存在」分支跳过创建）+ `git push github v1.8.2` → 触发 `release.yml`（质量门 + 三平台构建 + GitHub Release）与 `gitee-release.yml`（码云发布页 + 源码归档） |
 
-**发版后待核对**（与 v1.8.1 同口径，发布完成后按远端实测补写）：
+**发布结果核对**（2026-12-13 00:00 起，远端实测，不是看 CI 自说自话）：
 
-- GitHub Release v1.8.2：`draft=false` / `prerelease=false`，9 个资产全部 `state=uploaded`
-- `latest.yml` 的 `version: 1.8.2` 与安装包大小一致（自动更新链路 `build.publish` → `github/shdowzh888/xiake`）
-- 码云：标签 `v1.8.2` 已存在（推送时一并补上）、发布页「暇客 1.8.2」已建且正文指向 GitHub Release、资产只有源码归档
+- **CI 全绿**：`Build & Release` 六个 job 全部 success（quality / windows / macos(x64) / macos(arm64) / linux / github-release）；`Gitee Release` success
+- **GitHub Release v1.8.2**：`draft=false` / `prerelease=false`，`publishedAt 2026-12-12T16:00:23Z`，9 个资产全部 `state=uploaded`：
+
+| 资产 | 字节 | ≈ |
+| --- | --- | --- |
+| Xiake-Setup-1.8.2-win-x64.exe | 108910234 | 104MB |
+| Xiake-1.8.2-linux-amd64.deb | 105408488 | 101MB |
+| Xiake-1.8.2-linux-x64.tar.xz | 92044708 | 88MB |
+| Xiake-1.8.2-linux-x86_64.AppImage | 129975603 | 124MB |
+| Xiake-1.8.2-mac-arm64.dmg | 123990887 | 118MB |
+| Xiake-1.8.2-mac-arm64.tar.xz | 83833412 | 80MB |
+| Xiake-1.8.2-mac-x64.dmg | 128199644 | 122MB |
+| Xiake-1.8.2-mac-x64.tar.xz | 91212724 | 87MB |
+| latest.yml | 355 | — |
+
+- **自动更新链路对得上**：`latest.yml` 的 `version: 1.8.2` / `size: 108910234` 与 API 报告的安装包大小**完全一致**，`path` / `url` 也指向 `Xiake-Setup-1.8.2-win-x64.exe`
+- **安装包确实是二进制**：经 API Range 探测得 `206 Partial Content`、`Content-Range: bytes 0-1/108910234`、`Content-Disposition` 文件名正确，首 2 字节为 `4D 5A`（`MZ`，合法 PE 头，不是错误页）；GitHub 侧摘要 `sha256:d0c78f70470934bb39cf29315dd61a81c6e39d8a4cd99def8722bc9082db2ce1`
+- **README 下载表与资产一一对应**：5 行链接里的 8 个文件名与实际资产名全部相同，标注体积（104 / 101 / 88 / 124 / 118 / 80 / 122 / 87 MB）与实测一致
+- **码云**：标签 `v1.8.2` → `53bcabc`（与 GitHub 同一个 commit）；发布页 id `1443602`「暇客 1.8.2」已建，正文含 GitHub Release 链接，附件只有 `v1.8.2.zip` / `v1.8.2.tar.gz` 两个源码归档，**没有二进制混进去**
+
+**未验证**：Windows 安装包没在本机安装启动过；整包 sha512 没独立复算（改用 GitHub 侧 sha256 摘要 + `latest.yml` / API 大小三方一致 + Range 首字节探测代替）；macOS 包未签名，没在 macOS 上装过。
 
 
 
