@@ -321,3 +321,91 @@ describe('两份 normalizeDir 实现的归一化口径一致', () => {
   })
 })
 
+
+// 内核没就绪 + 本地没有显式项目目录（loadProjects 的提前返回那一支）时，
+// 本地变更必须照样生效：移除（hidden-projects）与改名（project-names）都写在本地设置里，
+// 整段放弃会让用户看到「点了没反应」—— 设置其实已经保存，要等内核恢复才生效。
+describe('内核不可用且没有显式项目目录时，本地变更照样生效', () => {
+  const AUTO = 'D:/work/auto'
+  const KEEP = 'D:/work/keep'
+  const dirs = () => useChatStore.getState().projects.map((p) => p.directory)
+  const nameOf = (dir: string) => useChatStore.getState().projects.find((p) => p.directory === dir)?.name
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    engineMock.listProjects.mockRejectedValue(new Error('内核宿主未就绪'))
+    ipcMock.settingsGet.mockImplementation((key: string) => {
+      // project-paths 为空 → 命中「本地没有项目清单」的提前返回那一支
+      if (key === 'hidden-projects') return Promise.resolve(JSON.stringify([AUTO]))
+      if (key === 'project-names') return Promise.resolve(JSON.stringify({ [normalizeDirStore(KEEP)]: '新名字' }))
+      return Promise.resolve(null)
+    })
+    ipcMock.settingsSet.mockResolvedValue(undefined)
+    ipcMock.pathExistsMany.mockResolvedValue([true])
+    useChatStore.setState({
+      sessions: [],
+      projects: [
+        { id: 'p-auto', directory: AUTO, name: 'auto' },
+        { id: 'p-keep', directory: KEEP, name: '旧名字' },
+      ],
+      hiddenProjects: [],
+      lastProjectDirectory: null,
+    })
+  })
+
+  it('被移除的目录消失、改名同步、hiddenProjects 写回', async () => {
+    await useChatStore.getState().loadProjects()
+    const state = useChatStore.getState()
+    // 被移除的目录不再显示为项目
+    expect(dirs()).not.toContain(AUTO)
+    // 没被移除的仍在（内核没就绪也不闪没）
+    expect(dirs()).toContain(KEEP)
+    // 改名同步到界面
+    expect(nameOf(KEEP)).toBe('新名字')
+    // hiddenProjects 写回内存（侧栏「N 条来自已移除的项目」提示靠它）
+    expect(state.hiddenProjects.map(normalizeDirStore)).toContain(normalizeDirStore(AUTO))
+  })
+})
+
+
+// 内核不可用时，自动发现的项目（只有会话、不在 project-paths 里）也要沿用上一次的 id。
+// 沿用逻辑跑在自动项目补建之前就会漏掉它：id 留空 → 会话按 projectID 命中不了 →
+// 失去项目归属、掉进「对话」区，项目计数也不对。
+describe('内核不可用时，自动发现的项目沿用上一次的 id', () => {
+  const EXP = 'D:/work/exp'
+  const AUTO = 'D:/work/auto'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    engineMock.listProjects.mockRejectedValue(new Error('内核宿主未就绪'))
+    ipcMock.settingsGet.mockImplementation((key: string) => {
+      // 有一条显式项目 → 不走提前返回那一支，自动项目才会进补建循环
+      if (key === 'project-paths') return Promise.resolve(JSON.stringify([EXP]))
+      return Promise.resolve(null)
+    })
+    ipcMock.settingsSet.mockResolvedValue(undefined)
+    ipcMock.pathExistsMany.mockResolvedValue([true, true])
+    useChatStore.setState({
+      sessions: [makeSession({ id: 's-auto', title: 'a', directory: AUTO, projectID: 'p-auto' })],
+      projects: [
+        { id: 'p-exp', directory: EXP, name: 'exp' },
+        { id: 'p-auto', directory: AUTO, name: 'auto' },
+      ],
+      hiddenProjects: [],
+      lastProjectDirectory: null,
+    })
+  })
+
+  it('自动项目沿用旧 id，会话归属不丢', async () => {
+    await useChatStore.getState().loadProjects()
+    const state = useChatStore.getState()
+    expect(state.projects.find((p) => p.directory === AUTO)?.id).toBe('p-auto')
+    expect(state.projects.find((p) => p.directory === EXP)?.id).toBe('p-exp')
+    // 补建 + 沿用两轮下来不能多出重复条目
+    expect(state.projects).toHaveLength(2)
+    // 会话仍归属自动项目（projectID 精确命中）
+    const s = state.sessions.find((x) => x.id === 's-auto')!
+    expect(findProjectForSession(s, state.projects)?.id).toBe('p-auto')
+  })
+})
+

@@ -65,6 +65,7 @@ vi.mock('@/lib/secret', () => ({
 }))
 
 import { useChatStore } from '@/stores/chatStore'
+import { needsModelSetup } from '@/lib/errorTranslate'
 
 // 主进程 IPC 拒绝时的真实报文（Electron 会把 invoke 的错误包成这句）
 const HOST_ERR = "Error invoking remote method 'engine:session:create': Error: host not running"
@@ -221,5 +222,33 @@ describe('chatStore.createSession', () => {
 
     expect(useChatStore.getState().currentSessionID).toBe('other-session')
     expect(useChatStore.getState().lastError).toContain('host not running')
+  })
+
+  it('新建失败：按本次错误重新分类，不留上一条发送失败的额度分类', async () => {
+    // 上一条是发送失败（额度用完）→ 状态栏已经在给「去配置 / 换个模型」按钮。
+    // 这次是新建失败（内核没运行）→ 按钮必须跟着换，否则排查方向被带偏
+    // （ChatStatusBar 只看 lastErrorInfo 决定给不给按钮，与错误文本无关）。
+    engineMock.createSession.mockRejectedValue(new Error(HOST_ERR))
+    useChatStore.setState({
+      lastError: '发送失败：免费额度已用完',
+      lastErrorInfo: {
+        category: 'quota-exhausted',
+        friendly: '免费额度已用完',
+        raw: 'FreeUsageLimitError',
+        sessionID: 'old-session',
+        at: Date.now(),
+      },
+    })
+
+    await useChatStore.getState().createSession('新对话')
+
+    const state = useChatStore.getState()
+    expect(state.lastError).toContain('新建对话失败')
+    // 不再挂着上一条的额度分类
+    expect(state.lastErrorInfo?.category).not.toBe('quota-exhausted')
+    // 按本次错误重新分类：host not running 属于 unknown
+    expect(state.lastErrorInfo?.category).toBe('unknown')
+    // unknown 不需要「去配置 / 换模型」，状态栏不会给出误导性按钮
+    expect(needsModelSetup(state.lastErrorInfo!.category)).toBe(false)
   })
 })

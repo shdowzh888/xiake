@@ -7,7 +7,7 @@ import { isElectron, getAPI } from '@/lib/ipc'
 import { sendMessageFlow } from './chatFlow'
 import { pushRecentPrompt } from '@/lib/recentPrompts'
 import { safeJsonParse } from '@/lib/safeJson'
-import type { ChatErrorInfo } from '@/lib/errorTranslate'
+import { translateModelError, toErrorInfo, type ChatErrorInfo } from '@/lib/errorTranslate'
 import { SSE_HANDLER_MAP, applyMergedDelta } from './sseHandlers'
 import { buildProjectLookup, findProjectByLookup } from './projectIndex'
 import type {
@@ -660,12 +660,23 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
       console.error('createSession error:', err)
+      // 失败也要给「这条错误属于哪一类」：上一条发送失败留下的额度分类还挂着时，
+      // 状态栏文本说「内核未运行」、按钮却还在催你去充额度（ChatStatusBar 只看
+      // lastErrorInfo 决定给不给「去配置 / 换个模型」），排查方向直接被带偏。
+      // 按本次错误重新分类；分类不了就置 null，绝不留着上一条的分类。
+      let info: ChatErrorInfo | null = null
+      try {
+        info = toErrorInfo(translateModelError(reason))
+      } catch {
+        info = null
+      }
       set((state) => ({
         // 新建失败必须清掉当前会话：否则用户点「新建对话」后紧接着发消息，
         // 消息会落进上一条对话（真机 2026-12-11 复现）
         currentSessionID: sessionSwitchSeq === seq ? null : state.currentSessionID,
         // 真实原因给出去：原来只写 console，用户只看到「啥都没有」
         lastError: `${CREATE_FAILED_PREFIX}${reason}`,
+        lastErrorInfo: info,
       }))
       return null
     }
@@ -723,8 +734,22 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       ])
       const kernelProjects: KernelProject[] = kernel.ok ? kernel.data : []
       const sessions = get().sessions
-      // 内核没就绪且本地也没有项目清单时，保留上一次的项目，避免视图切换闪没
-      if (!kernel.ok && paths.length === 0 && get().projects.length > 0) return
+      // 内核没就绪且本地也没有项目清单时，保留上一次的项目，避免视图切换闪没。
+      // 但**本地变更必须照样生效**：移除（写 hidden-projects）与改名（写 project-names）
+      // 都落在本地设置里，整段放弃会让用户看到「点了没反应」——
+      // 设置其实已经保存，要等内核恢复才生效，表现为「这次点击丢了」。
+      if (!kernel.ok && paths.length === 0 && get().projects.length > 0) {
+        const hiddenDirs = new Set(hidden.map(normalizeDir))
+        set({
+          // 被移除的目录从列表里去掉；内核独有（本地没有清单）的项目原样保留，避免闪没
+          projects: get()
+            .projects.filter((p) => !hiddenDirs.has(normalizeDir(p.directory)))
+            .map((p) => ({ ...p, name: names[normalizeDir(p.directory)] || p.name })),
+          hiddenProjects: hidden,
+          lastProjectDirectory: lastDir,
+        })
+        return
+      }
       const hiddenSet = new Set(hidden.map(normalizeDir))
 
       // 候选目录 = 用户显式添加的 + 内核里「确实有我会话」的目录（过滤掉 home / 安装目录一类噪声）
@@ -763,16 +788,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         addEntry(dir, kernelByDir.get(normalizeDir(dir)))
       }
 
-      // 内核不可用时别把条目的 id 抹成空串：会话带 projectID，条目没 id 就全部失配，
-      // 会话会整片掉进「对话」区、项目计数归零（宿主重启那几秒特别明显）
-      if (!kernel.ok) {
-        const prevByDir = new Map(get().projects.map((p) => [normalizeDir(p.directory), p]))
-        for (const entry of byDir.values()) {
-          const prev = prevByDir.get(normalizeDir(entry.directory))
-          if (prev?.id && !entry.id) entry.id = prev.id
-        }
-      }
-
       // 有会话但目录没登记的（例如旧版本建的会话）：按目录兜底成项目，避免会话在侧栏里"消失"
       // 匹配用项目索引（预先算好归一化根目录），不再为每个会话重建一份项目数组去扫
       const lookup = buildProjectLookup([...byDir.values()])
@@ -787,6 +802,19 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         if (known) continue
         const project = kernelByID.get(s.projectID ?? '')
         addEntry(project?.canonical || dir, project)
+      }
+
+      // 内核不可用时别把条目的 id 抹成空串：会话带 projectID，条目没 id 就全部失配，
+      // 会话会整片掉进「对话」区、项目计数归零（宿主重启那几秒特别明显）。
+      // 顺序有讲究：必须放在**自动项目补建之后** —— 自动发现的项目（只有会话、
+      // 不在 project-paths 里）正是在上面那个循环里才进 byDir 的，放前面沿用不到它，
+      // id 留空 → 会话失去项目归属（findProjectByLookup 命中不了 projectID）。
+      if (!kernel.ok) {
+        const prevByDir = new Map(get().projects.map((p) => [normalizeDir(p.directory), p]))
+        for (const entry of byDir.values()) {
+          const prev = prevByDir.get(normalizeDir(entry.directory))
+          if (prev?.id && !entry.id) entry.id = prev.id
+        }
       }
 
       const projects = [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
