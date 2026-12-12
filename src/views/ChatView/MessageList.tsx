@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import MessageBubble from './MessageBubble'
+import { groupTurns } from './toolMeta'
 import type { MessageWithParts } from '@/lib/xiakeTypes'
 
 // 空数组常量：selector 返回值必须保持引用稳定，否则每次渲染都会造新数组
@@ -48,26 +49,33 @@ export default function MessageList() {
     setChatScrolled(el.scrollTop > 4)
   }
 
-  // 最后一条助手消息的 id：整轮只扫一次，交给每个气泡当 prop。
-  // 原先每个气泡各自订阅 store 并倒序扫全表 —— N 条消息时是 O(N²) 次比较，
-  // 且每次流式更新都要重扫一遍。
-  const lastAssistantID = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].info.role === 'assistant') return messages[i].info.id
+  // 轮次分组：连续的助手消息合成一轮（v2 内核一轮 = N 条助手消息，
+  // 每条带自己那几轮工具；不合成的话一轮会摊成 N 个模型头 + N 行活动行）
+  // 分组只重算结构，不重算内容：part 与工具卡都是按引用 memo 的，
+  // 流式更新时只有变了的那一轮会真的重渲染
+  // （靠 MessageBubble 的 memo 比较器按消息对象判重，组对象换了引用也不怕）。
+  const turns = useMemo(() => groupTurns(messages), [messages])
+
+  // 最后一轮助手消息（轮次级）：失败卡片 /「本轮没有输出内容」只挂在这一轮上。
+  // 整轮只扫一次，交给每个气泡当 prop —— 原先每个气泡各自订阅 store 并倒序扫全表，
+  // N 条消息时是 O(N²) 次比较，且每次流式更新都要重扫一遍。
+  const lastAssistantKey = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].messages[0].info.role === 'assistant') return turns[i].key
     }
     return null
-  }, [messages])
+  }, [turns])
 
   return (
     <div className="relative flex-1 overflow-hidden" style={{ minHeight: 0 }}>
       {/* pt-11 给浮在上面的顶栏让位：滚到顶时第一条消息正好贴着顶栏下沿 */}
       <div ref={scrollRef} onScroll={handleScroll} className="h-full overflow-y-auto">
         <div className="mc-reading-col px-5 pt-11 pb-6">
-          {messages.map((msg) => (
+          {turns.map((turn) => (
             <MessageBubble
-              key={msg.info.id}
-              message={msg}
-              isLastAssistant={msg.info.id === lastAssistantID}
+              key={turn.key}
+              turn={turn}
+              isLastAssistant={turn.key === lastAssistantKey}
             />
           ))}
 

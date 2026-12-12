@@ -3,7 +3,7 @@
 //
 // 折叠态单行：图标 工具名 · 摘要 · 状态徽标 · 耗时；详情用 grid 行高过渡展开
 
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import type { ToolPart } from '@/lib/xiakeTypes'
 import { formatToolName, getInputSummary } from './toolMeta'
 import { ChevronRight, Wrench, FileText, Terminal, FolderOpen, CheckCircle2, XCircle } from 'lucide-react'
@@ -40,7 +40,9 @@ function toText(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
-export default function ToolCallCard({ part }: ToolCallCardProps) {
+// memo：整轮折叠成一行活动行后，一轮可能有二十来个工具卡，
+// 不 memo 的话每帧（流式更新）都要把这一轮的全部卡片重渲染一遍
+export default memo(function ToolCallCard({ part }: ToolCallCardProps) {
   const [expanded, setExpanded] = useState(false)
   const Icon = getToolIcon(part.tool)
   const tint = getToolTint(part.tool)
@@ -134,4 +136,4 @@ export default function ToolCallCard({ part }: ToolCallCardProps) {
       </Disclosure>
     </div>
   )
-}
+})

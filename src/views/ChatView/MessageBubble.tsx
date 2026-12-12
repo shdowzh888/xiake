@@ -3,13 +3,13 @@
 // 气泡靠「朝向对方的那一角收小」暗示来向，头像用中性底色，把品牌色留给用户气泡
 // 助手消息不套气泡：最终回答直接落在纸上；中间工作（工具 / 思考 / 中间文本）收进一整行活动行
 
-import type { MessageWithParts, Part, TextPart, FilePart } from '@/lib/xiakeTypes'
+import type { Part, TextPart, FilePart } from '@/lib/xiakeTypes'
 import { User, Bot, FileText, Image as ImageIcon } from 'lucide-react'
 import { memo, useMemo } from 'react'
 import { useChatStore } from '@/stores/chatStore'
 import { formatMessageTime } from '@/lib/formatTime'
 import { renderPart } from './messageParts'
-import { splitTurnParts } from './toolMeta'
+import { splitTurnParts, isEmptyTurnEnd, isSameTurn, type TurnGroup } from './toolMeta'
 import TurnActivity from './TurnActivity'
 import { useAppearanceStore } from '@/stores/appearanceStore'
 import ModelTroubleCard from './ModelTroubleCard'
@@ -56,9 +56,14 @@ function UserFileChip({ part }: { part: FilePart }) {
 // ============================================================
 
 interface MessageBubbleProps {
-  message: MessageWithParts
   /**
-   * 自己是不是「最后一条助手消息」（由父组件一次算好传下来）。
+   * 一轮 = 一条或多条连续助手消息（用户消息自己一轮）。
+   * v2 内核一轮里每跑一次工具就落一条助手消息，不合成的话一轮会摊成
+   * N 个模型头 + N 行活动行 —— 合成后整轮只出一个模型头 + 一行活动行。
+   */
+  turn: TurnGroup
+  /**
+   * 自己是不是「最后一轮助手消息」（由父组件一次算好传下来）。
    * 原先每个气泡都自己在 store 里倒序全表扫一遍找它 —— N 条消息就是 O(N²) 次比较，
    * 且每次 store 更新都要重扫。改成父组件扫一次传布尔值后：
    * 只有「新的最后一条」和「原来的最后一条」两个气泡会因 prop 变化而重渲染。
@@ -66,15 +71,20 @@ interface MessageBubbleProps {
   isLastAssistant: boolean
 }
 
-export default memo(function MessageBubble({ message, isLastAssistant }: MessageBubbleProps) {
-  const isUser = message.info.role === 'user'
+function MessageBubbleImpl({ turn, isLastAssistant }: MessageBubbleProps) {
+  // 首条决定这一轮的头（模型名 / 起始时间），末条决定收尾（失败卡 / 空轮）
+  const first = turn.messages[0]
+  const isUser = first.info.role === 'user'
   // 本轮失败（地区限制 / 额度用完等）时内核会留下一条没有任何 part 的助手消息：
   // 只有会话仍在忙时才显示「工作中」，否则它会永远转下去
-  const isBusy = useChatStore((s) => s.sessionStatus[message.info.sessionID]?.type === 'busy')
+  const isBusy = useChatStore((s) => s.sessionStatus[first.info.sessionID]?.type === 'busy')
   // 本轮失败时内核会留下一条没有任何 part 的助手消息：靠会话级错误记录渲染引导卡
-  const errorInfo = useChatStore((s) => s.sessionErrors[message.info.sessionID])
+  const errorInfo = useChatStore((s) => s.sessionErrors[first.info.sessionID])
 
-  const parts = message.parts
+  // 整轮 parts 拼接：工具 / 思考 / 中间文本一起折进一行活动行
+  const parts = turn.parts
+  // 这一轮是不是以一条空消息收尾（内核失败时会留一条没有 part 的助手消息）
+  const emptyEnd = isEmptyTurnEnd(turn)
   // 只有带工具的一轮才折成活动行：纯文本回答保持原样
   const hasTools = useMemo(() => parts.some((p) => p.type === 'tool'), [parts])
   const { work, final } = useMemo(
@@ -83,16 +93,16 @@ export default memo(function MessageBubble({ message, isLastAssistant }: Message
   )
   // 显示开关：关掉活动行就只剩最终回答（中间工作整块不渲染）
   const showActivity = useAppearanceStore((s) => s.showActivity)
-  const timestamp = formatMessageTime(message.info.time.created)
-  // 只显示模型名：provider 前缀对用户没有信息量
-  const assistantName = message.info.model ? message.info.model.modelID || 'auto' : '暇客'
+  const timestamp = formatMessageTime(first.info.time.created)
+  // 只显示模型名：provider 前缀对用户没有信息量（整轮只出一次）
+  const assistantName = first.info.model ? first.info.model.modelID || 'auto' : '暇客'
 
   if (isUser) {
-    const textContent = parts
+    const textContent = first.parts
       .filter((p): p is TextPart => p.type === 'text')
       .map((p) => p.text)
       .join('\n')
-    const fileParts = parts.filter((p): p is FilePart => p.type === 'file')
+    const fileParts = first.parts.filter((p): p is FilePart => p.type === 'file')
 
     return (
       <div className="flex flex-row-reverse gap-3 mb-5 animate-fade-in">
@@ -128,20 +138,27 @@ export default memo(function MessageBubble({ message, isLastAssistant }: Message
           {work.length > 0 && showActivity && <TurnActivity parts={work} isBusy={streaming} />}
           {final.map((part) => renderPart(part, streaming))}
 
-          {parts.length === 0 && isBusy && (
+          {emptyEnd && isBusy && (
             <div className="flex items-center gap-1.5 text-xs text-mc-text-muted">
               <Spinner size={12} tone="muted" />
               <span>Agent 工作中…</span>
             </div>
           )}
 
-          {parts.length === 0 && !isBusy && isLastAssistant && errorInfo && <ModelTroubleCard info={errorInfo} />}
+          {emptyEnd && !isBusy && isLastAssistant && errorInfo && <ModelTroubleCard info={errorInfo} />}
 
-          {parts.length === 0 && !isBusy && isLastAssistant && !errorInfo && (
+          {emptyEnd && !isBusy && isLastAssistant && !errorInfo && (
             <p className="text-xs text-mc-text-muted">本轮没有输出内容</p>
           )}
         </div>
       </div>
     </div>
   )
-})
+}
+
+// memo 比较器：分组每次都造新的 TurnGroup 对象，直接比引用会把 memo 全部打掉 ——
+// 每拍所有轮次都重渲染，工具卡与 markdown 跟着重解析（陷阱 11 说的就是这件事）。
+// 改比消息对象：store 只重建真正变了的那条消息，未变的轮次判为「没变」直接跳过。
+export default memo(MessageBubbleImpl, (prev, next) =>
+  prev.isLastAssistant === next.isLastAssistant && isSameTurn(prev.turn, next.turn)
+)

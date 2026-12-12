@@ -1,7 +1,7 @@
 // 工具与整轮活动的纯计算：名称美化、输入摘要、整轮拆分与摘要
 // 纯函数、无 React 依赖，方便单测
 
-import type { Part, ToolPart, ToolState } from '@/lib/xiakeTypes'
+import type { MessageWithParts, Part, ToolPart, ToolState } from '@/lib/xiakeTypes'
 
 /** 工具名称美化：read_file → Read File */
 export function formatToolName(toolName?: string): string {
@@ -107,6 +107,68 @@ export function summarizeTurn(parts: Part[]): TurnSummary {
     tokens: hasTokens ? tokens : null,
     cost: hasCost ? cost : null,
   }
+}
+
+// ───────────────────────── 轮次分组 ─────────────────────────
+
+/**
+ * 一轮 = 连续的多条助手消息。
+ *
+ * v2 内核每跑一次工具就落一条助手消息（最后一轮带最终回答），
+ * 所以一轮 20 个工具 = 20 条助手消息。界面若按消息逐条渲染，
+ * 一轮会摊成 20 个「模型头 + 活动行」，高度和阅读成本都失控。
+ * 连续（中间没有用户消息）的助手消息合成一轮：整轮只出一个模型头 + 一行活动行。
+ */
+export interface TurnGroup {
+  /** 稳定 key：首条消息 id（轮次长大也不换，React key 不会跳） */
+  key: string
+  messages: MessageWithParts[]
+  /** 整轮 parts 拼接（按时间顺序） */
+  parts: Part[]
+}
+
+export function groupTurns(messages: MessageWithParts[]): TurnGroup[] {
+  const groups: TurnGroup[] = []
+  for (const msg of messages) {
+    const last = groups[groups.length - 1]
+    // 只合并助手消息：用户消息自己一轮，同时把两侧的助手消息隔开
+    if (msg.info.role === 'assistant' && last && last.messages[0].info.role === 'assistant') {
+      last.messages.push(msg)
+      last.parts.push(...msg.parts)
+      continue
+    }
+    groups.push({ key: msg.info.id, messages: [msg], parts: [...msg.parts] })
+  }
+  return groups
+}
+
+/**
+ * 这一轮是不是「以一条空消息收尾」。
+ *
+ * 内核在本轮失败时会留下一条没有任何 part 的助手消息 —— 失败卡片就挂在这条空消息上。
+ * 不能按整轮判空：前面几轮跑过工具时整轮并不空，但最后那条空消息才是失败现场。
+ */
+export function isEmptyTurnEnd(turn: TurnGroup): boolean {
+  const last = turn.messages[turn.messages.length - 1]
+  return !last || last.parts.length === 0
+}
+
+/**
+ * 两轮是不是同一轮（消息对象逐个同引用）。
+ *
+ * 分组每次都造新的 TurnGroup 对象，直接拿它当 memo 的 prop 会把
+ * MessageBubble 的 memo 全部打掉 —— 每拍所有轮次都重渲染，工具卡与
+ * markdown 跟着重解析（陷阱 11 说的就是这件事）。
+ * store 只重建真正变了的那条消息（未变的消息保持同一引用），
+ * 比消息对象就能判出「这一轮没变」。
+ */
+export function isSameTurn(a: TurnGroup, b: TurnGroup): boolean {
+  if (a === b) return true
+  if (a.messages.length !== b.messages.length) return false
+  for (let i = 0; i < a.messages.length; i++) {
+    if (a.messages[i] !== b.messages[i]) return false
+  }
+  return true
 }
 
 /** 耗时文案：10 秒内保留一位小数（否则秒级以内的命令只会显示 0s） */

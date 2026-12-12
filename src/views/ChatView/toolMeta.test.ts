@@ -1,8 +1,17 @@
 // 整轮活动行的纯计算单测：拆分「中间工作 / 最终回答」与摘要统计
 
 import { describe, it, expect } from 'vitest'
-import { formatDuration, formatToolName, getInputSummary, splitTurnParts, summarizeTurn } from './toolMeta'
-import type { Part, ToolPart } from '@/lib/xiakeTypes'
+import {
+  formatDuration,
+  formatToolName,
+  getInputSummary,
+  groupTurns,
+  isEmptyTurnEnd,
+  isSameTurn,
+  splitTurnParts,
+  summarizeTurn,
+} from './toolMeta'
+import type { MessageWithParts, Part, ToolPart } from '@/lib/xiakeTypes'
 
 const tool = (id: string, state: Record<string, unknown>, name = 'read_file'): ToolPart =>
   ({ type: 'tool', id, sessionID: 's', messageID: 'm', callID: id, tool: name, state } as unknown as ToolPart)
@@ -73,6 +82,140 @@ describe('summarizeTurn', () => {
     const s = summarizeTurn(parts)
     expect(s.tokens).toBe(150)
     expect(s.cost).toBeCloseTo(0.005)
+  })
+})
+
+// v2 内核一轮 = N 条助手消息（每跑一次工具落一条），界面必须把它们合成一轮，
+// 否则一轮 20 个工具会摊成 20 个「模型头 + 活动行」。
+describe('groupTurns（助手消息按轮分组）', () => {
+  const msg = (id: string, role: 'user' | 'assistant', parts: Part[] = []): MessageWithParts =>
+    ({
+      info: { id, sessionID: 's', role, time: { created: 0 }, model: { providerID: 'opencode', modelID: 'm' } },
+      parts,
+    }) as unknown as MessageWithParts
+
+  it('连续的助手消息合成一轮，parts 按时间顺序拼接', () => {
+    const turns = groupTurns([
+      msg('u1', 'user'),
+      msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })]),
+      msg('a2', 'assistant', [tool('c2', { status: 'completed', input: {} })]),
+      msg('a3', 'assistant', [text('t1', '结论')]),
+    ])
+    expect(turns.length).toBe(2)
+    // 用户消息自己一轮
+    expect(turns[0].messages.map((m) => m.info.id)).toEqual(['u1'])
+    expect(turns[0].messages[0].info.role).toBe('user')
+    // 三条助手消息合成一轮
+    expect(turns[1].messages.map((m) => m.info.id)).toEqual(['a1', 'a2', 'a3'])
+    expect(turns[1].parts.map((p) => p.id)).toEqual(['c1', 'c2', 't1'])
+    // key 取首条消息 id：轮次长大也不换
+    expect(turns[1].key).toBe('a1')
+  })
+
+  it('用户消息把两侧的助手消息隔开', () => {
+    const turns = groupTurns([
+      msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })]),
+      msg('u1', 'user'),
+      msg('a2', 'assistant', [tool('c2', { status: 'completed', input: {} })]),
+    ])
+    expect(turns.length).toBe(3)
+    expect(turns.map((g) => g.messages.map((m) => m.info.id))).toEqual([['a1'], ['u1'], ['a2']])
+  })
+
+  it('整轮只有一个模型头 + 一行活动行：工具数是整轮汇总', () => {
+    const turns = groupTurns([
+      msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })]),
+      msg('a2', 'assistant', [tool('c2', { status: 'completed', input: {} }), tool('c3', { status: 'completed', input: {} })]),
+      msg('a3', 'assistant', [text('t1', '好了')]),
+    ])
+    expect(turns.length).toBe(1)
+    // 活动行统计的是整轮：3 个工具，而不是每条消息各 1–2 个
+    expect(summarizeTurn(turns[0].parts).toolCount).toBe(3)
+    // 最后一个工具之后的文本才是最终回答
+    expect(splitTurnParts(turns[0].parts).final.map((p) => p.id)).toEqual(['t1'])
+  })
+
+  it('空消息列表 → 没有轮次', () => {
+    expect(groupTurns([])).toEqual([])
+  })
+})
+
+// 失败卡片挂在「以空消息收尾的那一轮」上：内核失败时会留一条没有 part 的助手消息。
+// 不能按整轮判空 —— 前面几轮跑过工具时整轮并不空，但末条空消息才是失败现场。
+describe('isEmptyTurnEnd（这一轮是不是以空消息收尾）', () => {
+  const msg = (id: string, role: 'user' | 'assistant', parts: Part[] = []): MessageWithParts =>
+    ({
+      info: { id, sessionID: 's', role, time: { created: 0 }, model: { providerID: 'opencode', modelID: 'm' } },
+      parts,
+    }) as unknown as MessageWithParts
+
+  it('末条为空消息（内核失败现场）→ 空轮', () => {
+    const turns = groupTurns([
+      msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })]),
+      msg('a2', 'assistant', []),
+    ])
+    expect(turns.length).toBe(1)
+    expect(isEmptyTurnEnd(turns[0])).toBe(true)
+  })
+
+  it('末条带最终回答 → 不是空轮（不挂失败卡片）', () => {
+    const turns = groupTurns([
+      msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })]),
+      msg('a2', 'assistant', [text('t1', '好了')]),
+    ])
+    expect(isEmptyTurnEnd(turns[0])).toBe(false)
+  })
+})
+
+// 合成一轮后，中间那条消息里的文本归到「中间工作」：
+// 只有最后一个工具之后的文本才是最终回答（原来按消息拆时它可能是那条消息的最终回答）。
+describe('合成一轮后的文本归属', () => {
+  const msg = (id: string, role: 'user' | 'assistant', parts: Part[] = []): MessageWithParts =>
+    ({
+      info: { id, sessionID: 's', role, time: { created: 0 }, model: { providerID: 'opencode', modelID: 'm' } },
+      parts,
+    }) as unknown as MessageWithParts
+
+  it('中间消息里的文本算中间工作，最后一个工具之后的文本才是最终回答', () => {
+    const turns = groupTurns([
+      msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} }), text('t1', '先说结论')]),
+      msg('a2', 'assistant', [tool('c2', { status: 'completed', input: {} })]),
+      msg('a3', 'assistant', [text('t2', '最终回答')]),
+    ])
+    const { work, final } = splitTurnParts(turns[0].parts)
+    expect(final.map((p) => p.id)).toEqual(['t2'])
+    expect(work.map((p) => p.id)).toEqual(['c1', 't1', 'c2'])
+  })
+})
+
+// memo 保活：分组每次都造新的 TurnGroup 对象，靠比消息对象才能判出「这一轮没变」。
+// 打掉 memo 就会每拍全量重渲染 + 重解析 markdown（陷阱 11）。
+describe('isSameTurn（这一轮有没有变）', () => {
+  const msg = (id: string, role: 'user' | 'assistant', parts: Part[] = []): MessageWithParts =>
+    ({
+      info: { id, sessionID: 's', role, time: { created: 0 }, model: { providerID: 'opencode', modelID: 'm' } },
+      parts,
+    }) as unknown as MessageWithParts
+
+  it('消息对象同引用 → 同一轮（memo 可以跳过重渲染）', () => {
+    const a1 = msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })])
+    const t1 = groupTurns([a1])[0]
+    const t2 = groupTurns([a1])[0]
+    // 重新分组 → 轮次对象换了引用
+    expect(t1).not.toBe(t2)
+    expect(isSameTurn(t1, t2)).toBe(true)
+  })
+
+  it('消息内容变了（换成新对象）→ 不是同一轮', () => {
+    const a1 = msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })])
+    const a1b = msg('a1', 'assistant', [tool('c1', { status: 'error', input: {} })])
+    expect(isSameTurn(groupTurns([a1])[0], groupTurns([a1b])[0])).toBe(false)
+  })
+
+  it('这一轮又长了一条助手消息 → 不是同一轮', () => {
+    const a1 = msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })])
+    const a2 = msg('a2', 'assistant', [tool('c2', { status: 'completed', input: {} })])
+    expect(isSameTurn(groupTurns([a1])[0], groupTurns([a1, a2])[0])).toBe(false)
   })
 })
 
