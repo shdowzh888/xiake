@@ -19,6 +19,8 @@
 10. [操作手册](#10-操作手册)
 11. [开发指南](#11-开发指南)
 
+> ⚠️ **第 1–9 章是旧 fork 内核时代（v1.7 之前）的架构存档** —— 里面的「旧 fork 内核」「终端 spawn」「`terminal:*` IPC」「`opencode:build` 脚本」等描述**都已不存在**，别照着改代码。当前架构与约定看 `CLAUDE.md`（陷阱清单）、本文件第 10 章往后、以及各版本章节。
+
 ---
 
 ## 1. 项目概述
@@ -79,6 +81,8 @@ Message
 ---
 
 ## 3. 系统架构
+
+> 存档章：以下架构图是旧 fork 内核时代的，**已不适用** —— 终端与旧内核都已下线（见 v1.7.1 / v1.7.2 章节）。
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -1164,14 +1168,14 @@ window.__ZUSTAND__ = useChatStore.getState()
 ### 11.5 技术债务（截至 2026-12-05）
 
 - **安装包仍超码云单文件上限 3.9MB**：v1.7.2 瘦身后 Windows 包 108.7MB（上限 104.9MB）。余下几乎全是 Electron 自身载荷 —— NSIS 压缩级别调到 maximum 体积不变；内核 bundle 压缩后只占约 3MB（minify 也只再省 0.75MB，不值得冒反射 / 可读性的风险）。还能动的只有裁剪 Electron 可选 DLL（`dxcompiler.dll` / `vk_swiftshader.dll` / `d3dcompiler_47.dll` / `ffmpeg.dll`，压缩后合计约 10MB，需 `afterPack` 钩子，有渲染降级风险）或分卷 / 直链分发，待定（v1.8.0 起码云不再上传二进制，该上限不再阻塞发版）
-- **lint warning 128 条**（2026-12-06 实测，多为 `any` + react-hooks 规则）：按「宽松模式、逐步收紧」策略处理（eslint.config.js 注释），warning 清零另开议题
+- **lint warning 136 条**（2026-12-12 实测，0 error / 136 warning，多为 `any` + react-hooks 规则）：按「宽松模式、逐步收紧」策略处理（eslint.config.js 注释），warning 清零另开议题
 - **无入库的 e2e/集成测试**：打包后行为（协议加载、事件流、更新器）依赖手动验证。v1.7.2 的单测（`opencodev2.test.ts` / `opencodeConfig.test.cjs` / `opencodeEvents.test.cjs`）都 mock 了内核；真机回归靠一次性 CDP 脚本驱动打包版（多轮对话 / 工具 / 权限 / 停止），脚本未入库
 - **会话持久化已修、兜底未做**：`opencodeHost.cjs` 现在带 `database: { path }` 调用 `OpenCode.create()`，内核库落 `~/.xiake/opencode/opencode.db`（本条原描述「内存库 / 会话不跨重启保留」已过时）。仍缺「打开失败回退内存库」的兜底与重启回归，待补
 - **权限弹窗遮挡输入区（已修，2026-12-06）**：`PermissionDialog` 原先固定在右下角、盖住模型选择与停止按钮；现改挂到消息区容器（空态也能弹出），不再遮挡输入区
-- **文本非逐字流式**：回复由 `message.list` 轮询回放（1.5s 一拍整段刷新）。接上流式需要让轮询跳过已有流式 part 的消息，见 v1.7.2 小节
+- **文本非逐字流式**：回复由 `message.list` 轮询回放。**轮询节奏 v1.8.0 起已变**（首拍立即 + 300/600/1000/1500ms 退避、每拍只取尾部 30 条、按内容指纹去重），但仍是「一拍整段刷新」而非逐字流式。要接上流式仍需让轮询跳过已有流式 part 的消息，见 v1.7.2 小节
 - **正文同步滞后**：第 1–9 章仍是旧 fork 时代架构存档（文首已标注），改动信息以 changelog 为准
 - **安全取舍**：`webSecurity:false` 为已知取舍。当前真正依赖它的是渲染层 directChat（fallback 直连各 Provider API）的跨域请求，SSE 时代的理由已失效；把 directChat 迁到主进程（`net.fetch`）后即可恢复并收紧 `connect-src`，待做
-- **宿主未就绪时的发送**：`sendMessageFlow` 会落到不入库的 `ephemeral-` 直连会话（刷新即丢），输入框未按就绪状态拦截
+- **宿主未就绪时的发送**：~~`sendMessageFlow` 会落到不入库的 `ephemeral-` 直连会话（刷新即丢）~~（**已修（v1.8.1）**：引擎层 `ensureReady()` 在新建会话前确认宿主在线，主进程 `requireHost()` 让用户动作类 IPC 等宿主就绪，首条消息不再被当成「内核离线」走 directChat）。仍缺：输入框未按就绪状态禁用发送（`canSend` 只看文本与附件）
 - **零散残留**：~~输入框 `@` 按钮无 onClick~~（已过时：工具栏现在是 `SkillMentionMenu` 的 @ 提及技能入口，没有死按钮）；`files.cjs` 预置技能已改名「Xiake Workflow」；开发态下宿主日志写在 `node_modules/electron/dist/xiake-debug.log`（与主日志不在一处）
 - **已收口（v1.7.2）**：无用依赖（`react-virtuoso` / `react-router-dom` / `@types/better-sqlite3` / `@types/dompurify`）已删；旧链路脚本 `build-opencode.cjs` 与一次性补丁脚本 `patch-builtin-shim.cjs` 已删；`build-sdk-bundle.cjs` 的死垫片插件与过时注释已清；孤儿设置键 `mcpServers` 已由 migration 3 → 4 清理
 
@@ -1570,7 +1574,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - `engine:session:create` 接受 `directory` → `location.directory`。
 - `engine:session:move`（`opencodeHost.cjs`）。
 - `engine:project:list` / `engine:project:update`（`opencodeHost.cjs`）。
-- `native:pathExists`（`main.cjs`）：项目目录是否还在，界面据此标「目录缺失」并禁用新建。
+- `native:pathExists`（`main.cjs`）：项目目录是否还在，界面据此标「目录缺失」并禁用新建。**（v1.8.1 改名 `native:pathExistsMany` 并改批量：一次 IPC 往返拿全部项目目录的结果。）**
 
 **本轮修掉的缺陷**
 
@@ -1601,7 +1605,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **涉及文件**
 
-- 主进程：`electron/main.cjs`（pathExists）、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`
+- 主进程：`electron/main.cjs`（pathExistsMany）、`electron/preload.cjs`、`electron/services/opencodeHost.cjs`
 - 内核适配：`src/lib/engine/{types.ts,opencodev2.ts}`、`src/lib/ipc.ts`、`src/lib/xiakeTypes.ts`
 - 状态与业务：`src/stores/{chatStore.ts,chatFlow.ts,uiStore.ts}`
 - 界面：`src/components/Sidebar/index.tsx`（52px 轨道）、`src/views/ChatView/{ConversationList.tsx,MessageInput.tsx}`、`src/components/ui/ProjectPicker.tsx`（新增）、`src/components/ui/ContextMenu.tsx`、`src/lib/guides.ts`
@@ -1760,7 +1764,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **包体积 / 启动**
 
-- **marked + DOMPurify 拆出主 chunk**（新增 `src/lib/markdown.ts`）：原先两个库（约 178 KB 原始体积）被 ChatView 静态导入拖进主 chunk，而首屏往往还没有任何消息。改成动态导入 + 并发共用同一个 Promise，渲染路径仍保持同步，**首帧直接取已就绪的解析器**（详见下节「真机验收」）。**主 chunk 492 kB（gzip 151 kB）→ 426.50 kB（gzip 128.85 kB）**，marked / purify 各自成为独立 chunk。
+- **marked + DOMPurify 拆出主 chunk**（新增 `src/lib/markdown.ts`）：原先两个库（约 178 KB 原始体积）被 ChatView 静态导入拖进主 chunk，而首屏往往还没有任何消息。改成动态导入 + 并发共用同一个 Promise，渲染路径仍保持同步，**首帧直接取已就绪的解析器**（详见下节「真机验收」）。**主 chunk 492 kB（gzip 151 kB）→ 426.50 kB（gzip 128.85 kB）**，marked / purify 各自成为独立 chunk（v1.8.1 发布构建实测 **427.01 kB / gzip 128.98 kB**）。
 - **启动时一次同步全部 Key**（新增 `engine:syncKeys`）：原先对每个 Provider 各调一次 `setAuth`，而每次 `setAuth` 都要解密 secret 里的**全部** Key 并重写一遍 `opencode.jsonc` —— N 个 Provider 就是 N 轮解密 + N 次文件读写。现在一次 IPC 传全部 Key，主进程一次解密一次写盘。
 
 **主进程 / IPC**

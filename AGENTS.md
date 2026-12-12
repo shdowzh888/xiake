@@ -75,7 +75,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 - 助手消息不套气泡：最终回答直接落在纸上；带工具的一轮把「中间工作」（工具 / 思考 / 中间文本）折成一行活动行（`TurnActivity`，可展开看时间线，失败数在折叠态也标红），纯文本回答不折叠。
 - 外观设置（设置 → 外观）：主题、界面字号、整页缩放（`native:setZoomFactor`，走 `webContents.setZoomFactor` 而不是 CSS zoom）、图标轨 / 对话栏开关与宽度、活动行 / 工具调用 / 思考过程显示开关。状态统一在 `src/stores/appearanceStore.ts`（落本地 settings，启动时 `load()` 应用）。**字号以前只在设置页拖动时写 `<html>`，重启就丢** —— 现在由 store 统一应用，别再在组件里直接改 `documentElement.style.fontSize`。
 
-### 项目 = 工作目录（v1.8.0）
+### 项目 = 工作目录（v1.8.1）
 
 - 项目不是本地假分组：数据来自内核 `project` 表，每个会话带 `projectID` 与 `location.directory`。
 - 新建会话带 `location.directory`（`engine:session:create` 的 `directory`），从出生就绑定项目目录。
