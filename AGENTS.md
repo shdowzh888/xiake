@@ -187,6 +187,8 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 27. **错误分类要跟着本次错误走** — `lastError`（文本）与 `lastErrorInfo`（分类）是两套状态，状态栏的「去配置 / 登录」「换个模型」按钮**只看 `lastErrorInfo.category`**（`needsModelSetup`），跟错误文本无关。`createSession` 成功时清 `lastErrorInfo`，**失败分支原来只改 `lastError`** —— 上一条发送失败（额度用完）的分类还挂着，文本写「内核未运行」、按钮却催你去充额度，排查方向直接被带偏（2026-12-13 复核发现）。现在失败分支用 `toErrorInfo(translateModelError(reason))` 重建，分类不了就置 `null`，**绝不留着上一条的分类**；别的地方改 `lastError` 时同理想一遍 `lastErrorInfo`。用例在 `src/stores/chatStore.createSession.test.ts`（回退该修复 → 精确 1 例红）。
 
+28. **一轮 = N 条助手消息，折叠要按轮不按消息** — v2 内核每跑一次工具就落一条助手消息（一轮十几条、二十来个工具是常见量级，真机实测一轮 19 个工具）。`splitTurnParts` / `TurnActivity` 原本按**单条消息**折叠，`MessageList` 也是逐条消息渲染 —— 一轮会摊成 N 个「模型头 + 活动行」，每行只写「2 个工具」，高度和阅读成本都失控（v1.8.0 的「整轮活动行」是照 v1 的 step 分块做的，v2 迁移后消息粒度变了，折叠的单位对不上）。现在 `toolMeta.ts` 的 `groupTurns()` 把连续（中间没有用户消息）的助手消息合成一轮，`MessageList` 按轮渲染 `MessageBubble`：整轮一个模型头 + 一行活动行（工具数整轮汇总）+ 最终回答。失败卡片挂在**末条空消息**上（`isEmptyTurnEnd`）：内核失败会留一条没有 part 的助手消息，不能按整轮判空 —— 前面几轮跑过工具时整轮并不空，按整轮判会把失败卡丢掉。另外 `ToolCallCard` 必须 memo：一轮二十来个工具卡，不 memo 每帧都要全量重渲染。**`MessageBubble` 的 memo 也要保住**：分组每次都造新的 `TurnGroup` 对象，直接拿它当 prop 会把 memo 全部打掉 —— 每拍全量重渲染 + 重解析 markdown（陷阱 11 说的就是这件事）；现在用自定义比较器按**消息对象**判重（`toolMeta.isSameTurn`），store 只重建真正变了的那条消息，比消息对象才准。用例在 `src/views/ChatView/toolMeta.test.ts`（回退该修复 → 精确 3 例红：关掉合并 3 例、把「轮末为空」退回「整轮为空」1 例；把 `isSameTurn` 改成恒真 → 精确 2 例红）。
+
 ## 发布（详见记忆 `release-workflow`）
 
 - 推 `v*` tag 触发 CI：`git tag -a vX.X.X -m "..." && git push github vX.X.X`
