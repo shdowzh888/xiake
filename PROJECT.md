@@ -2057,7 +2057,9 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - 发送路径不经过这个 action —— `chatFlow.sendMessage` 自己 `getEngine().createSession()` 建会话，不走 store 的 `createSession`；而且每轮发消息前本来就会清一次 `lastError`（`chatFlow.ts`），所以「发送失败」的提示不会被提前清掉；
 - 判断口径抽成常量 `CREATE_FAILED_PREFIX`（`src/stores/chatStore.ts`），失败分支与成功分支用同一个前缀，不会各写各的。
 
-**回归测试**（`src/stores/chatStore.createSession.test.ts`，7 例）：「新建成功：清掉上次「新建对话失败」的残留错误条」「新建成功：不抹掉发送失败等其他错误条」。回退清错逻辑 → 精确 1 例红。
+**回归测试**（`src/stores/chatStore.createSession.test.ts`，8 例）：「新建成功：清掉上次「新建对话失败」的残留错误条」「新建成功：不抹掉发送失败等其他错误条」「等待期间冒出的发送失败错误不被新建成功清掉」。回退清错逻辑 → 精确 1 例红。
+
+**后续修正（评审 nit）**：判定「这条错误是不是新建对话留下的」原先在 await **之前**取值、await **之后**使用 —— 等待期间恰好又冒出一条发送失败时，那条新错误会被一起清掉（错误条凭空消失）。改成在 `set` 回调里按**写回那一刻**的 `state.lastError` 现算，窄条件消除（回退该写法 → 精确 1 例红）。
 
 ### B2 .gitignore 没挡 opencode.jsonc / opencode.json → 确认，已加
 
