@@ -181,6 +181,12 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 24. **清 `lastError` 别拿 await 之前的旧值** — `createSession` 成功时只清「新建对话失败」那一条（前缀常量 `CREATE_FAILED_PREFIX = '新建对话失败：'`，`src/stores/chatStore.ts`），发送失败等其它错误条要留着（状态栏里 `lastError` 优先级最高，留着会一直挂在那儿）。判定必须在 `set` 回调里按**写回那一刻**的 `state.lastError` 现算 —— 拿 await 之前取的旧值判，等内核期间恰好冒出的那条新发送失败会被一起清掉（错误条凭空消失）。两条路径互不影响：发送路径不走这个 action（`chatFlow` 自己 `getEngine().createSession()`），且每轮发消息前本来就会清一次 `lastError`。用例在 `src/stores/chatStore.createSession.test.ts`（回退该判定 → 精确 1 例红）。
 
+25. **内核不可用时，本地变更必须照样生效** — `loadProjects` 在 `!kernel.ok && paths.length === 0 && get().projects.length > 0` 时会**提前 return**（内核没就绪且本地没有显式项目清单，保留上一次的列表防闪没）。那一支原本整段跳过末尾的 `set({ projects, hiddenProjects, lastProjectDirectory })` —— 移除项目（写 `hidden-projects`）与改名（写 `project-names`）都写进了设置，store 却没更新，用户看到「点了没反应」，得等内核恢复才生效（2026-12-13 复核发现）。现在这一支自己写回：按 `hidden-projects` 把目录剔出列表、按 `project-names` 同步名字、`hiddenProjects` / `lastProjectDirectory` 一并写回；内核独有（本地没清单）的项目原样保留，防闪没。`pickDefaultDirectory` 本来就有兜底（last 目录不可见就退回第一个可见项目），被移除的目录不会被当成新会话默认目录。用例在 `src/stores/chatStore.projects.test.ts`（回退该修复 → 精确 1 例红）。
+
+26. **旧 ID 沿用要放在「自动项目补建」之后** — 内核不可用时要沿用上一次的 id（`prevByDir`），否则会话带 `projectID` 会全部失配、整片掉进「对话」区。顺序错了照样失配：自动发现的项目（只有会话、不在 `project-paths` 里）是在「有会话但目录没登记」的补建循环里才进 `byDir` 的，沿用循环跑在它前面就够不着 —— id 留空 → `findProjectByLookup` 命中不了 `projectID` → 会话失去归属、项目计数偏小。`2edbee3` 取消自动目录写回 `project-paths` 之后这个场景更容易出现。现在沿用整块挪到补建之后（`src/stores/chatStore.ts`）。用例在 `src/stores/chatStore.projects.test.ts`（回退该修复 → 精确 1 例红）。
+
+27. **错误分类要跟着本次错误走** — `lastError`（文本）与 `lastErrorInfo`（分类）是两套状态，状态栏的「去配置 / 登录」「换个模型」按钮**只看 `lastErrorInfo.category`**（`needsModelSetup`），跟错误文本无关。`createSession` 成功时清 `lastErrorInfo`，**失败分支原来只改 `lastError`** —— 上一条发送失败（额度用完）的分类还挂着，文本写「内核未运行」、按钮却催你去充额度，排查方向直接被带偏（2026-12-13 复核发现）。现在失败分支用 `toErrorInfo(translateModelError(reason))` 重建，分类不了就置 `null`，**绝不留着上一条的分类**；别的地方改 `lastError` 时同理想一遍 `lastErrorInfo`。用例在 `src/stores/chatStore.createSession.test.ts`（回退该修复 → 精确 1 例红）。
+
 ## 发布（详见记忆 `release-workflow`）
 
 - 推 `v*` tag 触发 CI：`git tag -a vX.X.X -m "..." && git push github vX.X.X`
