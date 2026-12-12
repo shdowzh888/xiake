@@ -1934,7 +1934,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 ---
 
-## 项目归属规则漂移修正（2026-12-12，v1.8.1）
+## 项目归属规则漂移修正（2026-12-12，v1.8.2）
 
 **问题**：v1.8.1 性能优化新增的 `src/stores/projectIndex.ts`，`findProjectByLookup` 写成「projectID 命中不了就继续走路径兜底」；而**原实现**（`git show 561f71e:src/stores/chatStore.ts`）是 `projects.find(p => p.id && p.id === session.projectID)` —— `find` 命中不了返回 `undefined`，原规则是「有 projectID 就只认 projectID，命中不了**不猜**」。
 
@@ -1973,7 +1973,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 ---
 
-## 列表刷新不阻塞宿主启动 + 项目刷新降级（2026-12-12，v1.8.1）
+## 列表刷新不阻塞宿主启动 + 项目刷新降级（2026-12-12，v1.8.2）
 
 **背景**：外部评审的「事项 2」与「事项 3」，与上一节的「事项 1」同属 ffb226d 引入的改动。核查后两条都成立，已修。
 
@@ -2013,7 +2013,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 ---
 
-## 复核轮：三项修复的独立验证 + 两个尾巴（2026-12-12，v1.8.1）
+## 复核轮：三项修复的独立验证 + 两个尾巴（2026-12-12，v1.8.2）
 
 **背景**：外部评审第二轮 —— A 独立复核上一轮修的三项（不只读自己的提交说明），B 剩两个尾巴，C 收尾。
 
@@ -2066,6 +2066,30 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 仓库根目前没有这两个文件（glob 与 `git ls-files` 都为空），应用写的是 home 下那份、不在仓库里 —— 现在无害；但哪天有人在仓库根建一个填了 key 的就会直接进库并推到两个公开平台。已加两行，**根锚定**（`/opencode.jsonc`、`/opencode.json`），只挡仓库根，不误伤 home 那份。
 
 **验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings（与改动前持平）/ `npm run test` 23 文件 305 passed、2 skipped。
+
+---
+
+## v1.8.2 发版（2026-12-12）
+
+**内容**：项目归属规则漂移修正 + 列表刷新不阻塞宿主启动 + 项目刷新降级 + 新建对话残留错误条清理 + `.gitignore` 补 opencode 配置。
+
+**为什么单独发一版**：v1.8.1 标签指向 `0e518d0`，本轮三处修复（归属规则、列表刷新、降级）都在标签之后 —— v1.8.1 的安装包仍带归属漂移与 30 秒阻塞，要拿到修复必须发新版。
+
+**发版动作**：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 版本号 1.8.1 → 1.8.2 | `package.json` / `package-lock.json`（只动根版本两处，依赖里同名的 1.8.0 / 1.8.4 不动） |
+| README | 徽章 → v1.8.2；新增「V1.8.2」版本历史；下载表 5 行链接改指 v1.8.2；GitHub Release 提示链接改指 v1.8.2 |
+| PROJECT.md | 归属规则漂移修正 / 列表刷新不阻塞 / 复核轮三节的版本标记由 v1.8.1 改为 v1.8.2 —— 这三节描述的是标签之后的改动，原标记不准 |
+| 质量门（本地 + CI） | typecheck 0 错 / lint 0 error、136 warnings / test 23 文件 306 passed、2 skipped |
+| 推 tag | `git tag -a v1.8.2` + `git push origin v1.8.2`（先把标签补到码云，workflow 走「已存在」分支跳过创建）+ `git push github v1.8.2` → 触发 `release.yml`（质量门 + 三平台构建 + GitHub Release）与 `gitee-release.yml`（码云发布页 + 源码归档） |
+
+**发版后待核对**（与 v1.8.1 同口径，发布完成后按远端实测补写）：
+
+- GitHub Release v1.8.2：`draft=false` / `prerelease=false`，9 个资产全部 `state=uploaded`
+- `latest.yml` 的 `version: 1.8.2` 与安装包大小一致（自动更新链路 `build.publish` → `github/shdowzh888/xiake`）
+- 码云：标签 `v1.8.2` 已存在（推送时一并补上）、发布页「暇客 1.8.2」已建且正文指向 GitHub Release、资产只有源码归档
 
 
 
