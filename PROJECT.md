@@ -1771,7 +1771,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 - **目录存在性改批量查**（`native:pathExists` → `native:pathExistsMany`）：侧栏加载项目时原先每个项目一次 IPC 往返（N 个项目 = N 次），现在一次往返拿全部结果；主进程侧顺带把 `existsSync + statSync` 两次系统调用压成一次（`statSync(..., { throwIfNoEntry: false })`）。语义保持：**只有明确的 `false` 才标「目录不存在」**，查询失败 / 结果缺位一律按存在处理 —— 误标会让用户以为项目丢了。
 - **主进程日志不再同步刷盘**（`main.cjs`）：`debugError` 里的 `fs.fsyncSync` 去掉（同步阻塞调用，报错风暴能把主进程卡住几百毫秒）；渲染层 console 转发只保留 warning / error 两级，info 级量太大（流式轮询每次都打）。
-- **项目匹配改索引查找**（新增 `src/stores/projectIndex.ts`）：`loadProjects` 与侧栏原先都是「每个会话 × 每个项目」两重循环，循环里还反复做路径归一化（正则 + 替换 + 小写化）—— 会话上千、项目几十时几十万次字符串分配。现在预建索引（projectID → 条目 + 按根目录长度降序的根数组），查询变查表。**匹配规则一字未改**：projectID 精确优先、路径取最深根、前缀相同归父项目。
+- **项目匹配改索引查找**（新增 `src/stores/projectIndex.ts`）：`loadProjects` 与侧栏原先都是「每个会话 × 每个项目」两重循环，循环里还反复做路径归一化（正则 + 替换 + 小写化）—— 会话上千、项目几十时几十万次字符串分配。现在预建索引（projectID → 条目 + 按根目录长度降序的根数组），查询变查表。匹配口径：**projectID 精确优先**（命中不了也不按路径猜）、无 projectID 才按路径取最深根、前缀相同归父项目。（首版实现把「projectID 命中不了」也接到了路径兜底，与原规则有出入 —— 见「项目归属规则漂移修正」一节。）
 
 **核实后未改动**
 
@@ -1931,4 +1931,85 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - 码云：标签 `v1.8.1` → `0e518d0`；发布页「暇客 1.8.1」已建，正文含 GitHub Release 链接，资产只有两个 0KB 源码归档，没有二进制混进去
 
 **未验证**：Windows 安装包没在本机安装启动过；整包 sha512 没独立复算（下载速率约 28KB/s，改用头尾字节 + Range 范围 + GitHub 侧 sha256 摘要代替）。
+
+---
+
+## 项目归属规则漂移修正（2026-12-12，v1.8.1）
+
+**问题**：v1.8.1 性能优化新增的 `src/stores/projectIndex.ts`，`findProjectByLookup` 写成「projectID 命中不了就继续走路径兜底」；而**原实现**（`git show 561f71e:src/stores/chatStore.ts`）是 `projects.find(p => p.id && p.id === session.projectID)` —— `find` 命中不了返回 `undefined`，原规则是「有 projectID 就只认 projectID，命中不了**不猜**」。
+
+**判定：漂移，不是有意的规则变更。** 依据五条：
+
+1. 旧实现（`561f71e`）命中不了即 `undefined`，代码与注释一致；
+2. `projectIndex.ts` 自己的注释写「规则与原先一致：1. projectID 精确命中优先；2. 没有 projectID 的旧会话按目录路径兜底」—— 注释描述原规则，代码是另一套，两者打架；
+3. `chatStore.ts` 当时保留的 `findProjectForSession` 注释明写「内核已经给出 projectID 但不在可见项目里 → 不猜，交给『未归入项目』」；
+4. `CLAUDE.md` / `AGENTS.md` 的「会话归属」条目与本文「项目 = 工作目录」节第 5 条写的是同一条规则，都要求命中不了时不猜；
+5. 本文「性能优化三线」节里那句「**匹配规则一字未改**」是假描述，已一并改掉。
+
+**影响链**：侧栏 `ConversationList.projectOfSession` 用 `findProjectByLookup` → 被移除的子项目会话被父目录项目按路径吸收 → 会话从「对话」区消失、「N 条来自已移除的项目」提示也没了；`chatStore.loadProjects` 的会话兜底循环是同一支；输入框项目 chip 走的是另一份实现（`chatStore.findProjectForSession`），两边口径不一致时同一会话在侧栏和输入框会显示成不同项目。
+
+**改法**（只动这条规则相关的一支）：
+
+- `findProjectByLookup`：`if (session.projectID) { return lookup.byID.get(session.projectID) }` —— 有 projectID 就只认 projectID，命中不了返回 undefined，不按路径猜；
+- `buildProjectLookup` 的 `byID` 改成「同 id 取先出现的那个」：旧实现是 `projects.find`（首个命中），索引原本是后者覆盖前者，委托过去后会漂 —— 一并对齐；
+- `chatStore.findProjectForSession` 不再自己抄一份规则，改为委托 `findProjectByLookup`（只把项目数组包成索引）。**这是「规则只实现一份」的必要改动，不是无关重构** —— 两份实现正是这次漂移的成因；
+- 索引化的性能目标保留，不退回两重循环：`loadProjects` 与 `ConversationList` 本来就是建一次索引、循环里查表；`findProjectForSession` 只有输入框一处按单会话调用。
+
+**回归测试**（`src/stores/projectIndex.test.ts`，15 例）：
+
+- 「projectID 没有对应项目时退回路径匹配」→ 改成「projectID 命中不了时返回 undefined，不按路径兜底」（这条用例原来锁的就是错行为）；
+- 新增「被移除的子项目会话不会被父目录项目吸收」；
+- 新增「同 id 出现多次时取先出现的那个」；
+- **把 `projectIndex.ts` 回退到修复前，3 例变红**（上面前三条），恢复后 15 例全绿。
+
+**真机验收**（Electron dev + CDP，造父子目录 `%TEMP%\xiake-smoke-parent` + `...\sub`，把子项目移除后观察侧栏）：
+
+- **漂移版**：侧栏「对话」区没有来源提示（`orphanHint: null`），父项目行显示 `xiake-smoke-parent | 2 | 冒烟-子项目 | …` —— 子会话被父项目吸收；
+- **修复版**：侧栏「对话」区出现 `1 条来自已移除的项目；右键…`，父项目行仍是 `xiake-smoke-parent | 1` —— 子会话留在「对话」区并带来源提示，父项目计数没被撑大；
+- 模块级对照（同一批活数据上量两条分支）：`findProjectByLookup` 返回 `undefined`，旧漂移逻辑的路径兜底会返回父项目 `7e734335…`（`xiake-smoke-parent`）—— 差的就是被吃掉的那个会话；
+- 收尾：还原 `project-paths` / `hidden-projects` / `last-project-directory`，删两个冒烟会话，会话数回 20，侧栏回只剩 `xiake`，渲染层 0 error。
+
+**验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings（与改动前持平）/ `npm run test` 23 文件 295 passed、2 skipped。
+
+---
+
+## 列表刷新不阻塞宿主启动 + 项目刷新降级（2026-12-12，v1.8.1）
+
+**背景**：外部评审的「事项 2」与「事项 3」，与上一节的「事项 1」同属 ffb226d 引入的改动。核查后两条都成立，已修。
+
+**事项 2 的事实核对（逐条对上号）**
+
+| 指控 | 核实结果 |
+| --- | --- |
+| `engine:session:list` / `engine:project:list` 走 `requireHost()`，上限 30s | ✅ `opencodeHost.cjs:401` / `:500` → `requireHost()`，`REQUIRE_HOST_TIMEOUT_MS = 30000`（:311） |
+| 改动前不阻塞 | ✅ `git show 561f71e`：`session:list` 是 `if (!host) throw new Error('host not running')`，`project:list` 是 `if (!host) return { ok:false, data:[], error:'host not running' }` —— **都不等** |
+| `listProjects` 一抛 → `Promise.all` 整段 reject → `set({projects})` 不执行 | ✅ `loadProjects` 用 `Promise.all` 收 `getEngine().listProjects()`；`opencodev2.ts:269` 直接 `await this.api().projectList()`，IPC 拒绝就往上抛 |
+| `loadSessions` 有 try/catch、保留旧列表 | ✅ 但会等满 `requireHost` 的 30s 才失败 |
+| 「冷启动不存在 30 秒阻塞」 | ✅ `loadSessions` 开头 `if (!getEngine().isConnected) return`；启动路径是 `connectToServer()` → `connect()` → `engine:ensureHost`，宿主就绪后才 `loadSessions()` |
+
+**判定：确认是缺陷。** 两个具体后果：① 一次列表刷新失败会把界面钉住最多 30 秒，而它要的只是「刷新一下」；② 宿主不可用时 `loadProjects` 整段放弃 → 本地 `project-paths` / `hidden-projects` 的变更不生效（例：宿主挂掉期间「移除项目」→ 隐藏已写、侧栏没移除）。
+
+**改法**
+
+- **主进程**：新增 `requireHostForList()` —— 列表刷新类**不主动启动宿主**（启动由 `engine:ensureHost` 负责，渲染层 `connect()` 走那条路）；宿主已在就查，正在启动 / 自愈重建就短等 ≤5s，没有就立刻抛错。`engine:session:list` / `engine:project:list` 改用它。
+- **渲染层**：`loadProjects` 单独 catch `listProjects`，视作 `kernel.ok=false` 走已有的降级分支（本地清单生效、上一次的 id 沿用），不再整段放弃。
+- **规则**：CLAUDE.md / AGENTS.md 规则 22 改成三档清单（用户动作类等 / 列表刷新类不等 / 轮询类绝不），把「哪些 handler 允许阻塞在宿主启动上」写死。
+
+**回归测试**（`src/stores/chatStore.projects.test.ts`，18 例）
+
+- 「listProjects 抛异常 → 本地 project-paths 里的项目仍在列表里」
+- 「降级时刷新照常进行：列表重新算过，上一次的 id 沿用」（用一条已不该在的旧目录区分「重新算过」和「原地不动」）
+- 「降级期间不写 project-paths」
+- **把降级逻辑回退后 2 例变红**，恢复后全绿。
+
+**事项 3：补上「项目被移除 + 父目录可见」这一支**
+
+- 场景：可见项目 `D:/Projects`（父）+ 会话 projectID 指向已移除的 `D:/Projects/xiake`。
+- 断言：已移除的子项目不会被加回项目列表；会话**不归到父项目**（归属为空即留在「对话」区）；来源提示的两个前提都成立（归属为空 + 目录在 `hidden-projects` 之下）；这一支没被写进 `project-paths`。
+- 另加一条：`chatStore.ts` 与 `projectIndex.ts` 两份 `normalizeDir` 的归一化口径完全一致（归属实现合并成一份后钉死它）。
+- **把 `projectIndex.ts` 回退到漂移版 → 5 例红**（3 条在 `projectIndex.test.ts` + 2 条在这里），恢复后 33/33 绿。
+
+**验证**：`npm run typecheck` 0 错 / `npm run lint` 0 error、136 warnings（与改动前持平）/ `npm run test` 23 文件 303 passed、2 skipped。
+
+
 

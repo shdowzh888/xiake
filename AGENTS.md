@@ -82,7 +82,7 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 - 「移到项目」调内核 `session.move`，会真正切换会话 cwd 并落一条 location-switched；不是本地记归属。
 - 项目移除是**隐藏**（settings `hidden-projects`）：内核没有 `project.delete`，会话不删，落到侧栏「对话」区（有来源提示）。
 - 本地 settings 只存三样：`project-paths`（显式添加过的目录）、`project-names`（本地显示名）、`last-project-directory`（新会话默认目录）；`hidden-projects` 记录被移除的目录。
-- 会话归属：`findProjectForSession` **projectID 精确匹配优先**；只有没有 projectID 的旧会话才按路径兜底取最深的根。别改成按路径优先 —— `D:/Projects` 这类父目录会把 `D:/Projects/xxx` 的会话全部吞掉。
+- 会话归属：**projectID 精确匹配优先**；内核给了 projectID 但命中不了（那个项目已被移除）→ **不按路径猜**，落回「对话」区并提示来源；只有没有 projectID 的旧会话才按路径兜底取最深的根。别改成按路径优先 —— `D:/Projects` 这类父目录会把 `D:/Projects/xxx` 的会话全部吞掉。规则只实现一份在 `src/stores/projectIndex.ts` 的 `findProjectByLookup` —— 别在别处再抄一份（抄歪过一次：`chatStore.findProjectForSession` 与它曾各写一份、行为不一致，v1.8.1 已合并）。
 
 ### 两条发送路径（`src/stores/chatFlow.ts`）
 
@@ -159,7 +159,21 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 21. **免费模型的挑选与失效兜底** — 缺省模型不再是「目录里第一个免费的」：`src/lib/freeModelState.ts` 的 `rankFreeModels` 先按能力过滤（**不支持工具调用的免费模型直接淘汰**，如 `jev-1.13-free`），再按偏好名单（DeepSeek V4.1 Flash → MiMo V2.6 Flash，家族正则不绑版本号）→ 能力分 → 上下文长度排序。失败记录**落盘**在 settings 键 `free-model-failures`（模型 / Provider 失败记 24 小时、额度用完记 1 小时，重启不再重试坏模型），设置 → Provider → 「免费模型」可查看与清除。内核 `model.list` **不带能力字段**，能力与「是否已下架」来自主进程 `native:zenCatalog`（抓 `https://opencode.ai/zen/v1/models`，缓存 10 分钟）—— 渲染层别自己 fetch 官方目录（打包后 CORS / 代理都不稳）。用户手动选过的模型被自动换掉时走 `setModel`（保持「用户显式选过」），否则走 `applyDefaultModel`（它在 `modelPickedByUser` 为真时是空操作）。**并发加载有守卫**：`loadModels` 会随 `serverStatus` / `lastError` 重跑，晚完成的旧请求会覆盖新结果（启动时第一轮走兜底目录慢、第二轮拿到内核目录并选好模型，第一轮的兜底结果后到会把选项盖回模板模型 → 界面显示「选择模型」、弹层只剩模板模型）。现在只有最后一次加载能写状态 / 挑缺省（`loadSeqRef`），且兜底目录不许盖掉已拿到的内核目录（`kernelOptionsRef` + `modelOptions.pickAppliedOptions`）。改这段时别把这两道去掉。
 
-22. **界面能比内核先点：用户动作类 IPC 必须等宿主就绪** — 内核宿主是**异步**启动的（`initSSE` → `connect` → `ensureHost`），应用一启动界面就能点，这时 `host` 还是 null —— 直接用会抛 `host not running`。渲染层 `createSession` 原来只 `console.error` 吞掉，于是「新建对话」静默失败：侧栏不出现新会话，`currentSessionID` 还指着上一条对话，紧接着发的消息被送进上一条对话（真机 2026-12-11 复现）。现在：主进程加 `requireHost()`（`engine:session:create` / `engine:session:list` / `engine:project:list` 用它等宿主就绪，上限 30s，失败抛真实原因）；渲染层 `createSession` 失败时清掉 `currentSessionID` 并把真实原因写进 `lastError`；引擎层 `createSession` 之前先 `ensureReady()`（顺带把 `isConnected` 置上，否则首条消息被判成「内核离线」走 directChat、不进内核库）。**`requireHost` 只给用户动作类 handler 用，轮询类 `engine:session:messages` 不许阻塞在宿主启动上**；别把这两道去掉。
+22. **界面能比内核先点：等不等宿主，按 handler 分三档** — 内核宿主是**异步**启动的（`initSSE` → `connect` → `ensureHost`），应用一启动界面就能点，这时 `host` 还是 null —— 直接用会抛 `host not running`。渲染层 `createSession` 原来只 `console.error` 吞掉，于是「新建对话」静默失败：侧栏不出现新会话，`currentSessionID` 还指着上一条对话，紧接着发的消息被送进上一条对话（真机 2026-12-11 复现）。现在渲染层 `createSession` 失败时清掉 `currentSessionID` 并把真实原因写进 `lastError`；引擎层 `createSession` 之前先 `ensureReady()`（顺带把 `isConnected` 置上，否则首条消息被判成「内核离线」走 directChat、不进内核库）。
+
+**三档清单**（主进程 `electron/services/opencodeHost.cjs`）—— 「等不等宿主启动」按 handler 语义分档，别混用：
+
+| 档 | 语义 | 等不等宿主启动 | 现在谁在用 |
+| --- | --- | --- | --- |
+| 用户动作类 | 用户点一下就要立刻看到结果 | **等** —— `requireHost()`：必要时启动宿主、等它就绪，上限 30s，失败抛真实原因 | `engine:session:create` |
+| 列表刷新类 | 后台刷新，界面可以先用旧数据 | **不等** —— `requireHostForList()`：**不主动启动宿主**（启动由 `engine:ensureHost` 负责，渲染层 `connect()` 走那条路）；宿主已在就查，正在启动就短等 ≤5s（覆盖启动与自愈窗口），没有就立刻抛错 | `engine:session:list` / `engine:project:list` |
+| 轮询类 | 每拍都要回来的数据 | **绝不** —— 宿主没就绪就抛/返空，调用方自己降级 | `engine:session:messages` 等 |
+
+**别把这两道去掉**：用户动作类必须拿到真实原因；列表类不许把界面钉住 30 秒 —— 改动前 `engine:session:list` 是「host 不在就立刻抛」、`engine:project:list` 是「host 不在就返回 `{ok:false}`」，都不等；被换成 `requireHost()` 后一次刷新失败会把界面卡半分钟，而它要的只是「刷新一下」。
+
+**列表类失败时渲染层必须能降级**：`loadProjects` 单独 catch `listProjects`，视作 `kernel.ok=false` 走已有的降级分支（本地 `project-paths` / `hidden-projects` 的变更照样生效，上一次的 id 沿用）—— 以前这里是裸调 `listProjects()`，它一抛整个 `Promise.all` 就 reject、`set({projects})` 不执行，宿主挂着时「移除项目」这类本地变更全都不生效；`loadSessions` 保留上一次的列表。
+
+**其余用户动作类 handler 还没进第一档**：`engine:session:move` / `update` / `delete`、`engine:project:update`、`engine:permission:reply` 等目前是「host 不在就返回 `{ok:false, error:'host not running'}`」，**不**等宿主 —— 它们是否该等要逐个确认语义，不在这一轮改动范围。
 
 23. **别把「有会话的目录」自动写回 `project-paths`** — `project-paths` 的语义是「**用户显式添加过的目录**」，不是「出现过会话的目录」。`loadProjects` 原来会把有会话的目录并进去并**落盘**，代价有三：读路径（它被 `loadSessions` 调用）偷偷改用户设置；用户再也分不清哪些是自己加的、哪些是它自作主张加的；想撤销只能走 `removeProject`，而那条路是塞进 `hidden-projects`（隐藏 ≠ 取消添加）。真机 2026-12-11 复现：把会话「移到项目」到一个临时目录，那个目录立刻成了永久项目，还得手工还原三个设置键才抹掉。现在自动项**只在内存里当项目**：会话还在就显示、会话删光就消失；要长期保留的目录让用户自己添加一次。回归测试在 `src/stores/chatStore.projects.test.ts`（把修复回退会红 3 例）。
 
