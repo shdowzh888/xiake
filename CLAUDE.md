@@ -112,6 +112,8 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 - **catch 空块允许**（`no-empty: ['error', { allowEmptyCatch: true }]`）—— 主进程清理逻辑常用，别自作主张往里塞 console。
 - **类型定义放 `src/lib/xiakeTypes.ts`**（基于上游 OpenCode 的 Zod schema），`types.ts` 只是重导出 + 少量本地类型。新类型优先进 `xiakeTypes.ts`。
 - 注释用中文（与现有代码一致），密度跟周围代码匹配。
+- **验证回归用例有效性时，回退要显式给提交号** —— `git checkout -- <file>` 恢复的是 **HEAD**，不是修复前的版本：修复已经提交之后这么退，拿到的是修复版 → 跑出来「回退后全绿」，会误判成用例没锁住行为。要退到修复前必须写 `git checkout <修复前提交> -- <file>`（如 `git checkout 873eec2 -- src/stores/projectIndex.ts`）。**改前先备份文件**（`git checkout` 会丢未提交改动），改完还原并复跑。
+- **工作区外的临时目录删不掉** —— 回收站启动器只放行工作区内的目标（`rm -- "<工作区外目录>"` 报 `Windows trash execution rejected a target outside the workspace`），`Remove-Item` 被本机硬安全策略直接拦（PowerShell 永久删除不走回收站，且策略明令禁止用脚本 / 文件系统 API 绕过）。能做的只有把目录里的**文件**删掉（走回收站、可恢复），剩下的空目录壳子得让用户自己 `Remove-Item -Recurse -Force` 清 —— 收尾汇报里写清楚，别让用户以为已经清干净。
 
 ## 关键陷阱（踩过的坑，别再踩）
 
@@ -176,6 +178,8 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 **其余用户动作类 handler 还没进第一档**：`engine:session:move` / `update` / `delete`、`engine:project:update`、`engine:permission:reply` 等目前是「host 不在就返回 `{ok:false, error:'host not running'}`」，**不**等宿主 —— 它们是否该等要逐个确认语义，不在这一轮改动范围。
 
 23. **别把「有会话的目录」自动写回 `project-paths`** — `project-paths` 的语义是「**用户显式添加过的目录**」，不是「出现过会话的目录」。`loadProjects` 原来会把有会话的目录并进去并**落盘**，代价有三：读路径（它被 `loadSessions` 调用）偷偷改用户设置；用户再也分不清哪些是自己加的、哪些是它自作主张加的；想撤销只能走 `removeProject`，而那条路是塞进 `hidden-projects`（隐藏 ≠ 取消添加）。真机 2026-12-11 复现：把会话「移到项目」到一个临时目录，那个目录立刻成了永久项目，还得手工还原三个设置键才抹掉。现在自动项**只在内存里当项目**：会话还在就显示、会话删光就消失；要长期保留的目录让用户自己添加一次。回归测试在 `src/stores/chatStore.projects.test.ts`（把修复回退会红 3 例）。
+
+24. **清 `lastError` 别拿 await 之前的旧值** — `createSession` 成功时只清「新建对话失败」那一条（前缀常量 `CREATE_FAILED_PREFIX = '新建对话失败：'`，`src/stores/chatStore.ts`），发送失败等其它错误条要留着（状态栏里 `lastError` 优先级最高，留着会一直挂在那儿）。判定必须在 `set` 回调里按**写回那一刻**的 `state.lastError` 现算 —— 拿 await 之前取的旧值判，等内核期间恰好冒出的那条新发送失败会被一起清掉（错误条凭空消失）。两条路径互不影响：发送路径不走这个 action（`chatFlow` 自己 `getEngine().createSession()`），且每轮发消息前本来就会清一次 `lastError`。用例在 `src/stores/chatStore.createSession.test.ts`（回退该判定 → 精确 1 例红）。
 
 ## 发布（详见记忆 `release-workflow`）
 
