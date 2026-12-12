@@ -9,6 +9,10 @@ Thumbs.db
 *.local
 .env
 .env.*
+
+# 内核配置（可能含 API Key）：只挡仓库根的相对路径，home 那份在仓库外不受影响
+/opencode.jsonc
+/opencode.json
 .idea/
 .npmrc
 

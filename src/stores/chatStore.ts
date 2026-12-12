@@ -32,6 +32,10 @@ const LAST_PROJECT_DIR_KEY = 'last-project-directory'
 // 隐藏后不再显示为项目，其中的会话回到「对话」区
 const HIDDEN_PROJECTS_KEY = 'hidden-projects'
 
+// 「新建对话失败」错误条的前缀：失败时写进 lastError，成功时要认出来并清掉。
+// 单独提出来是为了用同一个口径判断「这是不是新建对话留下的错误」。
+const CREATE_FAILED_PREFIX = '新建对话失败：'
+
 /** 侧栏项目条目：内核项目优先，本地新增的目录在内核登记前也能显示 */
 export interface KernelProjectEntry {
   /** 内核 project id；本地新增、还没有会话的目录为空串 */
@@ -633,6 +637,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   createSession: async (title?: string, directory?: string) => {
     // 判据：等待期间用户有没有手动切过会话（切换计数变了就说明切过）
     const seq = sessionSwitchSeq
+    // 只认这一条前缀：新建成功时清掉「上次新建失败」的残留，
+    // 但发送失败等其它错误条不该被这里顺手抹掉
+    const staleCreateError = get().lastError?.startsWith(CREATE_FAILED_PREFIX)
     try {
       // 目录优先级：显式传入 > 上次用的项目（仍可见）> 第一个可用项目
       const dir = directory || pickDefaultDirectory(get()) || undefined
@@ -644,6 +651,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         // 等待期间用户切走了会话：新会话照进列表，但不抢当前会话
         currentSessionID: sessionSwitchSeq === seq ? session.id : state.currentSessionID,
         lastProjectDirectory: dir ?? state.lastProjectDirectory,
+        // 新建成功：把上次「新建对话失败」那条清掉 —— 否则用户失败一次、重试成功，
+        // 状态栏还挂着一条已经过期的错误（ChatStatusBar 里 lastError 优先级最高）。
+        // 只清自己那一条：发送失败等提示留着，发送路径不经过这个 action。
+        lastError: staleCreateError ? null : state.lastError,
+        lastErrorInfo: staleCreateError ? null : state.lastErrorInfo,
       }))
       return session
     } catch (err) {
@@ -654,7 +666,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         // 消息会落进上一条对话（真机 2026-12-11 复现）
         currentSessionID: sessionSwitchSeq === seq ? null : state.currentSessionID,
         // 真实原因给出去：原来只写 console，用户只看到「啥都没有」
-        lastError: `新建对话失败：${reason}`,
+        lastError: `${CREATE_FAILED_PREFIX}${reason}`,
       }))
       return null
     }
