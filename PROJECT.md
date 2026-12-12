@@ -2107,7 +2107,27 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - **README 下载表与资产一一对应**：5 行链接里的 8 个文件名与实际资产名全部相同，标注体积（104 / 101 / 88 / 124 / 118 / 80 / 122 / 87 MB）与实测一致
 - **码云**：标签 `v1.8.2` → `53bcabc`（与 GitHub 同一个 commit）；发布页 id `1443602`「暇客 1.8.2」已建，正文含 GitHub Release 链接，附件只有 `v1.8.2.zip` / `v1.8.2.tar.gz` 两个源码归档，**没有二进制混进去**
 
-**未验证**：Windows 安装包没在本机安装启动过；整包 sha512 没独立复算（改用 GitHub 侧 sha256 摘要 + `latest.yml` / API 大小三方一致 + Range 首字节探测代替）；macOS 包未签名，没在 macOS 上装过。
+**本机安装与启动验证**（2026-12-13 00:27–00:34，Windows 真机；线上发布包 + 本地编译包各一轮）：
+
+| 环节 | 结果 |
+| --- | --- |
+| 本地编译 | `npm run electron:build:win` → exit 0；产出 `Xiake-Setup-1.8.2-win-x64.exe`（108922664 字节）+ blockmap + `latest.yml`（`version: 1.8.2`，size 与包一致） |
+| 线上包取回 | GitHub Release 资产经 API 分段下载（52 × 2MB；本机到 GitHub 单连接只有 ~25KB/s，走了并发分块）—— 拼完校验：size 108910234 一致、sha256 `d0c78f70470934bb39cf29315dd61a81c6e39d8a4cd99def8722bc9082db2ce1` 与 GitHub 侧摘要**完全相同**、首 2 字节 `MZ` |
+| 静默安装 | `/S /D=D:\Xiake`（NSIS assisted 模式支持静默），安装器 exit 0；**原地覆盖 1.8.0** → 注册表 `暇客 1.8.2` / `DisplayVersion 1.8.2`；`xiake.exe` ProductVersion **1.8.2.0**、FileVersion 1.8.2、ProductName 暇客；安装目录文件时间戳全部刷新；卸载器路径不变（`D:\Xiake\Uninstall xiake.exe`） |
+| 启动 | 4 个进程起来；日志 `packaged: true, electron 45.5.0, node 24.22.3`；`page did-finish-load` + `window ready-to-show`（**无白屏**）；托盘图标从 `resources/icon.ico` 取到；**marked / purify 动态 chunk 打包后按需加载正常**；内核宿主 **453ms** 起来，复用 `~/.xiake/opencode/opencode.db`（会话库原样延续）；官方目录 118 个模型、11 个零价 |
+| 界面 | AX 树读出完整 UI：图标轨（聊天/定时任务/记忆/技能/MCP/设置）、对话栏、**1 个项目（D:\Projects\xiake，该组 20 条会话）**、输入框项目 chip、模型默认落在 `DeepSeek V4.1 Flash Free` |
+| 退出 | 关闭 → 三选一确认框（退出应用 / 最小化到托盘 / 取消）→ 选「退出应用」→ `cleanupAll 完成，总耗时 208ms` → 全部进程退干净 |
+| 强杀后恢复 | 强杀进程后再启动，仍是干净的启动日志、宿主 443ms 起来、同一份 DB —— SQLite WAL 崩溃安全生效 |
+
+**这轮在真机上直接撞见了本轮改的降级路径**（启动日志原文）：
+
+```
+[renderer] loadProjects: 内核项目表不可用: Error: Error invoking remote method 'engine:project:list': Error: 内核宿主未就绪
+```
+
+启动瞬间宿主还没起来，列表类 IPC 立刻抛错、渲染层降级用本地清单继续 —— 改动前这里会把整段刷新丢掉、侧栏项目全没；现在侧栏照常显示项目（AX 树读到 1 个项目）。这段日志是「列表刷新不阻塞 + 降级不丢本地变更」的真机证据。
+
+**未验证**：线上发布包在本机验到「安装 + 启动 + 强杀后恢复」，**退出确认框与优雅退出是在同一代码的本地编译包上验的**（线上包那轮收尾是强杀进程）；整包 sha512 没独立复算（改用 GitHub 侧 sha256 摘要 + `latest.yml` / API 大小三方一致 + Range 首字节探测代替）；macOS 包未签名，没在 macOS 上装过。
 
 
 
