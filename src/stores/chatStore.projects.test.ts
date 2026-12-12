@@ -42,7 +42,8 @@ vi.mock('@/lib/secret', () => ({
   isEncryptionAvailable: vi.fn(() => Promise.resolve(true)),
 }))
 
-import { useChatStore } from '@/stores/chatStore'
+import { useChatStore, findProjectForSession, normalizeDir as normalizeDirStore } from '@/stores/chatStore'
+import { normalizeDir as normalizeDirIndex } from '@/stores/projectIndex'
 import type { SessionInfo } from '@/lib/xiakeTypes'
 
 const ALPHA = 'D:/work/alpha'
@@ -193,3 +194,130 @@ describe('自动项目路径不落盘（project-paths 只装用户显式添加�
     expect(JSON.parse(pathWrites()[0][1] as string)).toEqual([])
   })
 })
+
+// 内核项目表拿不到时，刷新不能整段放弃 —— 本地 project-paths / hidden-projects
+// 的变更必须照样生效（宿主挂着时「移除项目」这类本地变更全都不生效，是当时的缺陷）。
+describe('内核项目表不可用时降级（不整段放弃刷新）', () => {
+  const pathWrites = () => ipcMock.settingsSet.mock.calls.filter((c) => c[0] === 'project-paths')
+  const dirs = () => useChatStore.getState().projects.map((p) => p.directory)
+  // 上一次列表里有一条已经不该在的目录 —— 用它区分「重新算过」和「原地不动」
+  const STALE = 'D:/work/stale'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    engineMock.listProjects.mockRejectedValue(new Error('内核宿主未就绪'))
+    ipcMock.settingsGet.mockImplementation((key: string) => {
+      if (key === 'project-paths') return Promise.resolve(JSON.stringify([ALPHA, BETA]))
+      return Promise.resolve(null)
+    })
+    ipcMock.settingsSet.mockResolvedValue(undefined)
+    ipcMock.pathExistsMany.mockResolvedValue([true, true, true])
+    useChatStore.setState({
+      sessions: [],
+      projects: [
+        { id: 'p1', directory: ALPHA, name: 'alpha' },
+        { id: 'p0', directory: STALE, name: 'stale' },
+      ],
+      hiddenProjects: [],
+      lastProjectDirectory: null,
+    })
+  })
+
+  it('listProjects 抛异常 → 本地 project-paths 里的项目仍在列表里', async () => {
+    await useChatStore.getState().loadProjects()
+    expect(dirs()).toContain(ALPHA)
+    expect(dirs()).toContain(BETA)
+  })
+
+  it('降级时刷新照常进行：列表重新算过，上一次的 id 沿用', async () => {
+    await useChatStore.getState().loadProjects()
+    const state = useChatStore.getState()
+    // 列表是**重新算出来的**，不是上次那份原地不动 —— 否则本地变更永远不生效
+    expect(state.projects.map((p) => p.directory)).not.toContain(STALE)
+    // 上一次的 id 沿用（会话带 projectID 不会整片失配）
+    expect(state.projects.find((p) => p.directory === ALPHA)?.id).toBe('p1')
+  })
+
+  it('降级期间不写 project-paths', async () => {
+    await useChatStore.getState().loadProjects()
+    expect(pathWrites()).toHaveLength(0)
+  })
+})
+
+
+// 子项目被移除（进 hidden-projects）+ 父目录项目仍可见 —— 这一支以前没有用例，
+// 规则漂移（projectID 命中不了就按路径兜底）就是从这里漏出去的：
+// 被移除的子项目会话会被父项目吸收，会话从「对话」区凭空消失。
+describe('子项目被移除、父项目仍可见（会话归属不猜）', () => {
+  const PARENT = 'D:/Projects'
+  const CHILD = 'D:/Projects/xiake'
+  const pathWrites = () => ipcMock.settingsSet.mock.calls.filter((c) => c[0] === 'project-paths')
+  const dirs = () => useChatStore.getState().projects.map((p) => p.directory)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    engineMock.listProjects.mockResolvedValue({
+      ok: true,
+      data: [
+        { id: 'p-parent', canonical: PARENT, name: 'Projects' },
+        { id: 'p-child', canonical: CHILD, name: 'xiake' },
+      ],
+    })
+    ipcMock.settingsGet.mockImplementation((key: string) => {
+      if (key === 'project-paths') return Promise.resolve(JSON.stringify([PARENT]))
+      if (key === 'hidden-projects') return Promise.resolve(JSON.stringify([CHILD]))
+      return Promise.resolve(null)
+    })
+    ipcMock.settingsSet.mockResolvedValue(undefined)
+    ipcMock.pathExistsMany.mockResolvedValue([true])
+    useChatStore.setState({
+      sessions: [makeSession({ id: 's1', title: 'x', directory: CHILD, projectID: 'p-child' })],
+      projects: [],
+      hiddenProjects: [CHILD],
+      lastProjectDirectory: null,
+    })
+  })
+
+  it('已移除的子项目不会被加回项目列表，父项目仍在', async () => {
+    await useChatStore.getState().loadProjects()
+    expect(dirs()).toContain(PARENT)
+    expect(dirs()).not.toContain(CHILD)
+  })
+
+  it('会话不归到父项目 —— 归属为空即留在「对话」区', async () => {
+    await useChatStore.getState().loadProjects()
+    const state = useChatStore.getState()
+    const session = state.sessions.find((s) => s.id === 's1')!
+    expect(findProjectForSession(session, state.projects)).toBeUndefined()
+  })
+
+  it('来源提示的两个前提都成立：归属为空 + 目录在 hidden-projects 之下', async () => {
+    await useChatStore.getState().loadProjects()
+    const state = useChatStore.getState()
+    const session = state.sessions.find((s) => s.id === 's1')!
+    // 侧栏「对话」区 = 不属于任何项目的会话（归属为空就是它进对话区的条件）
+    expect(findProjectForSession(session, state.projects)).toBeUndefined()
+    // 「N 条来自已移除的项目」提示 = 上面这些会话里，目录落在 hidden-projects 之下
+    const hidden = state.hiddenProjects.map(normalizeDirStore)
+    const dir = normalizeDirStore(session.directory)
+    expect(hidden.some((h) => dir === h || dir.startsWith(h + '/'))).toBe(true)
+  })
+
+  it('这一支没被写进 project-paths', async () => {
+    await useChatStore.getState().loadProjects()
+    expect(pathWrites()).toHaveLength(0)
+  })
+})
+
+
+// normalizeDir 目前有两份实现（chatStore.ts 与 projectIndex.ts）。归属实现合并成一份后，
+// 两处归一化口径必须仍然完全一致 —— 这里钉死它，别让它们悄悄分叉。
+describe('两份 normalizeDir 实现的归一化口径一致', () => {
+  it('同一批路径在两处得到完全相同的结果', () => {
+    const samples = ['D:\\Projects\\app\\', 'D:/Projects/App', '/home/user/', 'C:\\', '', 'd:/a/b/c/']
+    for (const s of samples) {
+      expect(normalizeDirStore(s)).toBe(normalizeDirIndex(s))
+    }
+  })
+})
+

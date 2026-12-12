@@ -175,24 +175,11 @@ export function findProjectForSession(
   session: SessionInfo,
   projects: KernelProjectEntry[],
 ): KernelProjectEntry | undefined {
-  if (session.projectID) {
-    return projects.find((p) => p.id && p.id === session.projectID)
-  }
-  const dir = normalizeDir(session.directory)
-  if (!dir) return undefined
-  let best: KernelProjectEntry | undefined
-  let bestLen = -1
-  for (const p of projects) {
-    const root = normalizeDir(p.directory)
-    if (!root) continue
-    if (dir === root || dir.startsWith(root + '/')) {
-      if (root.length > bestLen) {
-        best = p
-        bestLen = root.length
-      }
-    }
-  }
-  return best
+  // 规则只实现一份（projectIndex.ts 的 findProjectByLookup）：这里仅把项目数组包成索引。
+  // 早先这里另写了一份同样的规则，与 projectIndex 那份出现过分歧
+  // （projectID 命中不了时，一份返回 undefined、另一份按路径兜底）——
+  // 侧栏归属与输入框项目 chip 因此可能显示不同项目。
+  return findProjectByLookup(session, buildProjectLookup(projects))
 }
 
 function sortSessions(sessions: SessionInfo[], pinnedIds: string[]) {
@@ -714,7 +701,14 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         getProjectNames(),
         getLastProjectDir(),
         getHiddenProjects(),
-        getEngine().listProjects(),
+        // 内核项目表拿不到 ≠ 整个刷新放弃：降级成 kernel.ok=false，
+        // 本地 project-paths / hidden-projects 的变更照样生效（沿用上一次的 id）。
+        // 以前这里是裸调 listProjects()，它一抛（宿主没就绪）整个 Promise.all 就 reject，
+        // set({ projects }) 不执行 —— 宿主挂着时「移除项目」这类本地变更全都不生效。
+        getEngine().listProjects().catch((err) => {
+          console.error('loadProjects: 内核项目表不可用:', err)
+          return { ok: false, data: [] as KernelProject[], error: String((err as Error)?.message || err) }
+        }),
       ])
       const kernelProjects: KernelProject[] = kernel.ok ? kernel.data : []
       const sessions = get().sessions

@@ -326,6 +326,39 @@ async function requireHost() {
   }
 }
 
+// 列表刷新类 IPC 用它取宿主 —— 与 requireHost 的区别是**不主动启动宿主**。
+//
+// 界面可以先用旧数据，刷新失败不该把界面卡住。改动前 session:list / project:list
+// 都是「host 不在就立刻抛」，被 ffb226d 换成 requireHost 后最多要等 30 秒 ——
+// 一次刷新失败就把界面钉住半分钟，而它拿到的数据本来只是「刷新一下」。
+//
+// 三种情况：
+//   宿主已在              → 直接查
+//   宿主正在启动 / 自愈重建 → 等它，但上限 5 秒（覆盖启动窗口与自愈窗口）
+//   都没有                → 立刻抛错：渲染层保留上一次的列表 / 降级到本地清单
+//
+// 启动路径不靠这里：渲染层 connect() → engine:ensureHost → ensureHost()，
+// 列表 handler 不负责把宿主拉起来。
+const REQUIRE_HOST_LIST_TIMEOUT_MS = 5000
+async function requireHostForList() {
+  if (host) return host
+  // 同步取一份引用：hostStarting 会在 finally 里被置空
+  const starting = hostStarting
+  if (!starting) throw new Error('内核宿主未就绪')
+  let timer = null
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('内核宿主未就绪')), REQUIRE_HOST_LIST_TIMEOUT_MS)
+  })
+  try {
+    const r = await Promise.race([starting.catch((e) => ({ ok: false, error: e.message })), guard])
+    if (!r || !r.ok) throw new Error((r && r.error) || '内核宿主未就绪')
+    if (!host) throw new Error('内核宿主未就绪')
+    return host
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 // 内核 dispose（= host.close）要释放 router / Location / fiber / 插件 / MCP 连接，
 // 真机 2026-12-06 复现：dispose **偶发不返回**（事件流已结束、宿主仍占着库）。
 // 不设上限的话：退出被 cleanupAll 拖住（靠外层 3 秒兜底才退），
@@ -401,8 +434,9 @@ function register() {
   ipcMain.handle('engine:session:list', async (_e, opts) => {
     // 宿主没起来 / 查询出错都必须**抛错**，不能返回空数组：
     // 渲染层把 [] 当成「真的没有会话」，会把侧栏清成「暂无对话」（2026-12-06 回归）
-    // 宿主正在启动就等它起来；起不来仍然抛错（渲染层保留上一次的列表）
-    const oc = await requireHost()
+    // 列表刷新类：不主动启动宿主（启动由 engine:ensureHost 负责），
+    // 宿主正在启动就短等它（≤5s），没有就立刻抛错 —— 渲染层保留上一次的列表
+    const oc = await requireHostForList()
     // archived 过滤交给内核；parentID: 'null' 只要根会话（子代理会话不进主列表）。
     // 内核默认只返回最新 50 条，必须按 cursor 翻页，否则项目计数会随新会话漂移。
     // 游标自带上一页的过滤条件，但**不带 limit** —— 每页都要显式传，否则第 2 页起退回 50 条
@@ -499,8 +533,9 @@ function register() {
   // 内核项目目录（真实工作区，来源是内核 project 表，不是渲染层自己记的名单）
   ipcMain.handle('engine:project:list', async () => {
     // 宿主没起来就在这里抛错，**不**吞成 { ok:false, data:[] }：
-    // 渲染层拿到空数组会当成「真的没有项目」，把侧栏的项目清掉
-    const oc = await requireHost()
+    // 渲染层拿到空数组会当成「真的没有项目」，把侧栏的项目清掉。
+    // 列表刷新类：不主动启动宿主，宿主没在启动就立刻抛错（渲染层降级到本地清单）
+    const oc = await requireHostForList()
     try {
       const r = await oc.project.list({})
       return { ok: true, data: r?.data ?? r ?? [] }

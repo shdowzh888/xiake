@@ -1,8 +1,9 @@
 // 项目索引单测
 //
-// 索引只是把「每个会话 × 每个项目」的两重循环换成查表，
-// 匹配规则必须与原先完全一致：projectID 精确命中优先，
-// 否则按目录路径取最深的根（D:/Projects/xxx 要赢过 D:/Projects）。
+// 索引只是把「每个会话 × 每个项目」的两重循环换成查表，**匹配规则不许变**：
+//   1. projectID 精确命中优先；
+//   2. projectID 命中不了（那个项目已被从侧栏移除）→ 返回 undefined，**不按路径猜**；
+//   3. 没有 projectID 的旧会话才按目录路径取最深的根（D:/Projects/xxx 要赢过 D:/Projects）。
 
 import { describe, it, expect } from 'vitest'
 import { buildProjectLookup, findProjectByLookup, normalizeDir } from './projectIndex'
@@ -54,9 +55,19 @@ describe('findProjectByLookup', () => {
     expect(findProjectByLookup(s, lookup)?.id).toBe('p1')
   })
 
-  it('projectID 没有对应项目时退回路径匹配', () => {
+  it('projectID 命中不了时返回 undefined，不按路径兜底', () => {
+    // 规则：内核给了 projectID 就只认 projectID。命中不了说明那个项目已被
+    // 从侧栏移除 —— 这时若按路径兜底，父目录项目会把它吸收，会话凭空消失。
     const s = { projectID: 'p-unknown', directory: 'D:/Projects/alpha/src' }
-    expect(findProjectByLookup(s, lookup)?.id).toBe('p2')
+    expect(findProjectByLookup(s, lookup)).toBeUndefined()
+  })
+
+  it('被移除的子项目会话不会被父目录项目吸收', () => {
+    // 场景：子项目 alpha 已从侧栏移除（不再可见），父项目 D:/Projects 仍可见。
+    // 会话带着 alpha 的 projectID —— 必须落回「未归入项目」，不能被父项目吃掉。
+    const visible = [P('p1', 'D:/Projects')]
+    const s = { projectID: 'p2', directory: 'D:/Projects/alpha/src' }
+    expect(findProjectByLookup(s, buildProjectLookup(visible))).toBeUndefined()
   })
 
   it('前缀相同但不是子目录时，归到父项目（与原实现语义一致）', () => {
@@ -82,5 +93,10 @@ describe('buildProjectLookup', () => {
   it('根目录按长度降序排列（先命中者即最深）', () => {
     const lookup = buildProjectLookup([P('p1', 'D:/Projects'), P('p2', 'D:/Projects/alpha')])
     expect(lookup.roots[0].root.length).toBeGreaterThan(lookup.roots[1].root.length)
+  })
+
+  it('同 id 出现多次时取先出现的那个（与旧实现首个命中一致）', () => {
+    const lookup = buildProjectLookup([P('p1', 'D:/Projects/a'), P('p1', 'D:/Projects/b')])
+    expect(lookup.byID.get('p1')?.directory).toBe('D:/Projects/a')
   })
 })
