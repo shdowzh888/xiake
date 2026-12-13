@@ -2155,6 +2155,28 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 解法是绕开卸载步骤：旧版卸载器**不带 `--updated`** 跑一遍（走 `RMDir /r` 而不是 `atomicRMDir`，能清掉目录与注册表项，被占用的 asar 留着不碍事），随后安装器读不到 `UninstallString`、跳过卸载直接覆盖安装，exit 0；`CopyFiles` 能**原位覆盖**被占用的文件，装完的 asar 哈希与构建产物完全一致。陷阱 31 已按此更正（两种文件同时改，仍是同一 blob）。
 
+**发布结果核对**（2026-12-13 13:53–14:01，远端实测，不看 CI 自说自话）：
+
+- **CI 全绿**：`Build & Release` 六个 job 全部 success（quality / windows / macos(x64) / macos(arm64) / linux / github-release）；`Gitee Release` success；main 上的 `CI` success
+- **GitHub Release v1.8.3**：`draft=false` / `prerelease=false`，`publishedAt 2026-12-13T06:00:32Z`，9 个资产全部 `state=uploaded`：
+
+| 资产 | 字节 | ≈ |
+| --- | --- | --- |
+| Xiake-Setup-1.8.3-win-x64.exe | 108911044 | 104MB |
+| Xiake-1.8.3-linux-amd64.deb | 105409044 | 101MB |
+| Xiake-1.8.3-linux-x64.tar.xz | 92027208 | 88MB |
+| Xiake-1.8.3-linux-x86_64.AppImage | 129975604 | 124MB |
+| Xiake-1.8.3-mac-arm64.dmg | 123991975 | 118MB |
+| Xiake-1.8.3-mac-arm64.tar.xz | 83838292 | 80MB |
+| Xiake-1.8.3-mac-x64.dmg | 128200898 | 122MB |
+| Xiake-1.8.3-mac-x64.tar.xz | 91365172 | 87MB |
+| latest.yml | 355 | — |
+
+- **自动更新链路对得上**：GitHub 上的 `latest.yml` 是 `version: 1.8.3` / `size: 108911044`，与 API 报告的安装包大小**完全一致**，`path` / `url` 都指向 `Xiake-Setup-1.8.3-win-x64.exe`（本地编译包大小 108,923,643 与线上不同属正常 —— 签名与时间戳会变，线上以 GitHub 资产为准）
+- **码云**：标签 `v1.8.3` → `5b3f93e`（与 GitHub 同一个 commit）；发布页 id `1445685`「暇客 1.8.3」已建，正文含 GitHub Release 链接，附件只有 `v1.8.3.zip` / `v1.8.3.tar.gz` 两个源码归档，**没有二进制混进去**
+- **README 下载表与资产一一对应**：5 行链接里的 8 个文件名与实际资产名全部相同
+- **本机安装版**：装在 `D:\Xiake`（注册表「暇客 1.8.3」），启动正常、无白屏；跑完后已关掉测试实例
+
 
 
 
