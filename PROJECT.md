@@ -2232,6 +2232,26 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **还没钉死的一条**：06:12:59 闲客被拒、06:14:22 客户端成功（83 秒），最合理的解释是**网关放行有抖动 / 账号池小幅回补**（12-05 同模型报错 18 秒后也成功过），但为什么那一次放行给了客户端、没给闲客，抓不到服务端依据；`retry-after` 47523 秒与「83 秒后就能用」并存，说明限流检查不是严格串行的。
 
+---
+
+## v1.8.4 本机打包与安装（2026-12-13）
+
+**内容**：相对 v1.8.3 的 4 个提交 —— `5110f3b`（免费额度失败记在实际失败的那个模型上）、`629a0f6`（额度冷却固定 2 分钟、不再照 `retryAfterMs` 拉黑到第二天）、`012766a` / `0cff991`（文档：陷阱清单与本章实测记录）。
+
+**这次只打包 + 本机安装，不发版**：没打 tag，`release.yml` / `gitee-release.yml` 都不触发；README 徽章与下载表仍指 v1.8.3（线上最新 Release），V1.8.4 只写进 README「版本历史」。
+
+| 步骤 | 结果 |
+| --- | --- |
+| 版本号 1.8.3 → 1.8.4 | `package.json` / `package-lock.json` 根版本两处（依赖里的同名版本不动） |
+| 打包 | `npm run electron:build:win` → **exit 0**；产出 `release\Xiake-Setup-1.8.4-win-x64.exe`（108,923,518 字节）+ blockmap（116,409）；`release\win-unpacked\xiake.exe` ProductVersion **1.8.4.0** |
+| 卸载旧版 | 按陷阱 31 的做法先跑**旧卸载器**（`Uninstall xiake.exe /S`，**不带 `--updated`**）→ exit 0，注册表项移除，目录只剩被占用的 `resources` |
+| 本机安装 | 安装器 `/S /D=D:\Xiake` → **exit 0**，耗时 4.9s；`xiake.exe` ProductVersion **1.8.4.0**；注册表「暇客 1.8.4」；`resources\app.asar` SHA256 = 构建产物（`FF4643658FA1…`）**完全一致** |
+| 真机验证 | 启动 4 进程、窗口标题「暇客」、`page did-finish-load` + `window ready-to-show`（无白屏）、内核宿主 437ms 起来、官方目录 119 个模型（零价 11 个）；截图人工确认侧栏 / 欢迎页 / 项目列表渲染正常 |
+
+**质量门沿用上一轮**：本次只改版本号与 README，源码零改动，沿用 `629a0f6` 的 typecheck 0 错 / lint 0 error（135 warnings）/ test 23 文件 340 passed、2 skipped；这一轮**没有重跑**。
+
+**顺带查清（用户问「装完为什么开始菜单里没有」）**：开始菜单与桌面快捷方式其实都建了 —— `%APPDATA%\Microsoft\Windows\Start Menu\Programs\暇客.lnk` 与 `C:\Users\ascoo\Desktop\暇客.lnk`，目标都是 `D:\Xiake\xiake.exe`。`build.nsis` 没显式写 `createStartMenuShortcut` / `createDesktopShortcut`，electron-builder 默认都为 `true`；`perMachine: false` 所以写的是**用户级**开始菜单，不在 `%ProgramData%` 那份。Win11 不会把新装程序自动固定到首屏，且显示名是中文「暇客」（「所有应用」里按拼音 xia 排），搜英文 `xiake` 未必命中 —— 这才是「找不到」的原因，不是没建。
+
 
 
 
