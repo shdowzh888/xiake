@@ -2188,7 +2188,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 | 证据 | 内容 |
 | --- | --- |
 | 闲客内核库 | 2026-12-13T06:12:59Z 那轮实际模型是 `opencode/mimo-v2.6-flash-free`，`finish: error`，`error.type=provider.free-limit`、`status=429`、**`retryAfterMs=64020000`**（≈17.8 小时） |
-| opencode 客户端库 | 06:14:22Z 用**同一个** mimo 成功、06:14:56Z 用 `deepseek-v4.1-flash-free` 成功 —— 客户端撞 429 会自动换模型，所以「看起来一直有额度」 |
+| opencode 客户端库 | 06:14:22Z 用**同一个** mimo 成功、06:14:56Z 用 `deepseek-v4.1-flash-free` 成功；两次之间那条 `model-switched` 是**用户手动切**的（发生在上一轮 idle 之后、下一条用户消息之前），客户端今天 0 条错误、没触发过任何自动重试 |
 | 闲客落盘记录 | 明明失败的是 mimo，却记到了 `deepseek/deepseek-flash`（用户自己的 DeepSeek Key 模型）名下 |
 | opencode CLI 日志 | 12-05 同类错误的 `retryAfterMs` 在 27–30M ms（7.5–8.5 小时）之间，两档都是免费额度重置窗口 |
 
@@ -2196,18 +2196,41 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 1. **归属错** —— 记账用界面当前选中的模型（`state.currentProvider/currentModel`），不是内核实际失败的模型 → 用户的付费模型被「免费额度用完」误伤
 2. **闸门过重** —— 任何额度类错误都调 `markFreeModelsUnavailable()` 把**所有**免费模型全局拉黑 1 小时；TTL 自己拍 1 小时，**没用内核给的 `retryAfterMs`**
-3. **文案误导** —— 提示「免费额度已用完 / 额度每日重置」，把人引去充值；正确动作是「换个免费模型」（客户端就是这么兜底的）
+3. **文案误导** —— 提示「免费额度已用完 / 额度每日重置」，把人引去充值
 
 **修复**：
 
 - `mapV2Message` 把内核失败消息的 `error`（type / message / status / retryAfterMs）映射进 `info`
 - 记账挪到 `handleMessageUpdated`：用**消息自带的 model** + `error`，只认 5 分钟内的新失败（回填历史不重新拉黑）；provider 不是 `opencode` 的额度类错误不记模型黑名单
-- `freeModelState.quotaFailureTtl(retryAfterMs)`：TTL 用内核的恢复时间（裁剪 [5 分钟, 24 小时]）；全局闸门 `markFreeModelsUnavailable()` 缩到 1 分钟短冷却
-- `errorTranslate` 的 quota 文案改成「这个免费模型当前超出限额 / 换个免费模型通常就能继续」
+- `freeModelState.quotaFailureTtl()`：额度类固定 **2 分钟**冷却、不看 `retryAfterMs`（它是账号日额度的重置点，见下方复核）；全局闸门 `markFreeModelsUnavailable()` 缩到 1 分钟短冷却
+- `errorTranslate` 的 quota 文案改成「免费额度暂时用完 / 稍后重试」
 
-**验证**：typecheck 0 错 / lint 0 error、135 warnings（与改动前持平）/ test 23 文件 342 passed、2 skipped（新增 8 例）。真机（dev 源码模式）发一条消息真撞 429 → 记账落到 `opencode/mimo-v2.6-flash-free`、TTL 17.56 小时（= 内核给的 retryAfterMs）、全局闸门 1 分钟、**用户自己的 deepseek 模型没有被拉黑**，界面文案与引导按钮同步更新。
+**验证**：typecheck 0 错 / lint 0 error、135 warnings（与改动前持平）/ test 23 文件 342 passed、2 skipped（新增 8 例）。真机（dev 源码模式）发一条消息真撞 429 → 记账落到 `opencode/mimo-v2.6-flash-free`、全局闸门 1 分钟、**用户自己的 deepseek 模型没有被拉黑**，界面文案与引导按钮同步更新。
 
-**还没钉死的一条**：opencode 客户端与闲客此刻用的凭据不同（客户端用 `auth.json` 里的 `sk-` API Key，闲客内核里是 OAuth 设备码登录态），83 秒内同模型一成一败可能与此有关。额度到底按账号还是按凭据/模型计，需要用同一把 key 直接打一次 Zen 才能定 —— 会消耗额度，本轮没做。
+### 复核（同日第二轮）：两条旧结论被推翻
+
+用户质疑「一成一败你测错了吧，两个模型都不一样，触发了自动兜底吧」。把两个库的完整消息序列逐条核对后：
+
+| 质疑 | 核对结果 |
+| --- | --- |
+| 两个模型不一样 | **半对**：客户端**第一次成功用的就是 mimo**（06:14:22Z，与闲客失败的是同一个模型，83 秒后）；第二次才是 V4.1。闲客这边在失败前确实换过一次模型：06:11:58Z `deepseek-v4.1-flash-free` 先撞 429（落盘记录），06:12:58Z 会话切到 mimo，06:12:59Z 用户消息 → mimo 又 429 |
+| 触发了自动兜底 | **客户端没有**：客户端今天 0 条错误记录；12-05 的 7 条 `model-switched` 都发生在「上一轮已 idle」与「下一条用户消息」之间，且 12-05 两次错误（16:26:55、16:30:52）之间内核也没换模型重试 → 是手动切。闲客 06:12:58 那条 `model-switched` **没有 `previous` 字段**（= 模型赋值）；当时旧的全局闸门还开着 1 小时，那条自动路径只会退到 Go 套餐 / 有 Key 的 Provider，不会选免费模型 → 那次「换成 mimo」更像手动选 |
+| 换免费模型能不能绕开 | **绕不开**（推翻旧结论）：12-05 客户端记录里，用户 16:39:03Z 从 `deepseek-v4.1-flash-free` 切到 `hy4-flash-free`，**照样 429** |
+| `retryAfterMs` 是不是权威恢复时间 | **不是**（推翻旧结论）：12-05 全部 7 条报错（6 条 V4.1 + 1 条 hy4）挤在 16:12–16:43 的忙碌窗口内，中间**同一个模型反复成功**（16:13:17Z 报错后 18 秒就成功）；12-13 直连 Zen 实测 `retry-after` ≈ 47523 秒 = 次日 00:00 UTC（北京 08:00）= **账号日额度的重置点** |
+
+结论：额度是**账号级共享的日额度**（次日 00:00 UTC = 北京 08:00 重置），`retryAfterMs` 就是这个重置点、不是模型恢复时间；额度类失败只做 **2 分钟冷却**（原实现照抄 → 把 mimo 拉黑 17.8 小时，而实测 83 秒后就能用）。文案也不再引导「换个免费模型通常就能继续」—— 换免费模型绕不开。
+
+### 直连 Zen 实测（2026-12-13 18:47，各一条 `max_tokens=1` 的最小请求）
+
+| 凭据 | 结果 |
+| --- | --- |
+| 客户端 `auth.json` 的 `sk-` key | **401 `api_key_expired`**（"Signing in again will not renew this key"） |
+| 闲客内核 OAuth | **429 FreeUsageLimitError**，`retry-after: 47523` 秒 |
+| 客户端库 OAuth | **429 FreeUsageLimitError**，`retry-after: 47514` 秒 |
+
+→ 同一账号的两份 OAuth 凭据同时被拒 = **额度是账号级共享的**（不是「按凭据分」，那条假设已撤回）；47523 秒后正好是次日 00:00 UTC（北京 08:00），即**日额度重置点**。三次请求两次 429、一次 401，**没消耗任何额度**。顺带确认：客户端那把 `sk-` key 已过期，客户端实际走的是 OAuth。
+
+**还没钉死的一条**：06:12:59 闲客被拒、06:14:22 客户端成功（83 秒），最合理的解释是**网关放行有抖动 / 账号池小幅回补**（12-05 同模型报错 18 秒后也成功过），但为什么那一次放行给了客户端、没给闲客，抓不到服务端依据；`retry-after` 47523 秒与「83 秒后就能用」并存，说明限流检查不是严格串行的。
 
 
 
