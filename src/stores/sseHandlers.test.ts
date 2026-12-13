@@ -259,7 +259,7 @@ describe('permission.*', () => {
 })
 
 // 失败记账：模型以内核失败消息自带的 model 为准（不是界面当前选中的模型）；
-// 额度类（429 / provider.free-limit）用内核给的 retryAfterMs 当 TTL，只拉黑实际失败的那个模型
+// 额度类（429 / provider.free-limit）只做 2 分钟冷却（不看 retryAfterMs），只拉黑实际失败的那个模型
 describe('失败记账（内核失败消息自带 model）', () => {
   afterEach(() => clearFreeFailures())
 
@@ -290,11 +290,11 @@ describe('失败记账（内核失败消息自带 model）', () => {
     expect(recs[0].key).toBe('opencode/mimo-v2.6-flash-free')
   })
 
-  it('额度类用内核给的 retryAfterMs 当 TTL（17.8 小时）', () => {
+  it('额度类只做 2 分钟冷却（不看 retryAfterMs）', () => {
     const state = makeState({})
     handleMessageUpdated(state, payload({ sessionID: SID, info: failedInfo() }))
     const rec = listFreeFailures().find((r) => r.kind === 'model')
-    expect(rec!.until - rec!.at).toBe(64020000)
+    expect(rec!.until - rec!.at).toBe(2 * 60 * 1000)
   })
 
   it('额度类不再全局拉黑所有免费模型（只做 1 分钟短冷却）', () => {

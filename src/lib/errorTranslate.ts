@@ -94,13 +94,13 @@ export function translateModelError(raw: string, ctx: MatchContext = {}): Transl
     const resetTime = extractResetTime(text)
     return {
       category: 'quota-exhausted',
-      // 这是 Zen 对「这个免费模型当前超出限额」的回应（HTTP 429 + retryAfterMs），
-      // 不是「账号被封顶」：换个免费模型通常就能继续（opencode 客户端就是这么兜底的），
-      // 所以引导给「换模型」，别一上来就让人去充值。
-      friendly: '这个免费模型当前超出限额',
+      // 这是 Zen 对「免费额度暂时用完」的回应（HTTP 429 + retryAfterMs），不是账号被封：
+      // 换另一个免费模型也绕不开（12-05 实测同样 429），而内核给的 retryAfterMs 只是估计值
+      // （同一个模型几十秒后就能再用）。所以引导给「稍后重试」，别一上来就让人去充值。
+      friendly: '免费额度暂时用完',
       suggestion: resetTime
-        ? `预计 ${resetTime} 恢复；现在换个免费模型通常就能继续，也可在「设置 → Provider」配置 API Key`
-        : '换个免费模型通常就能继续；也可以在「设置 → Provider」配置 API Key',
+        ? `预计 ${resetTime} 恢复；也可以在「设置 → Provider」配置 API Key`
+        : '稍后重试；也可以在「设置 → Provider」配置 API Key',
       raw,
     }
   }

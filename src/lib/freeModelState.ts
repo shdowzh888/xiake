@@ -18,41 +18,35 @@ import { translateModelError } from './errorTranslate'
 const STORAGE_KEY = 'free-model-failures'
 /** 单个模型 / 整个 Provider 的失败记忆保留 24 小时 */
 const FAILURE_TTL_MS = 24 * 60 * 60 * 1000
-/** 额度用完是所有免费模型共享的：接下来一段时间内不再自动挑免费模型（1 小时后重新试探，跨天自然恢复） */
-const FREE_RETRY_MS = 60 * 60 * 1000
-
 /**
  * 「免费模型整体先别用」的短冷却（默认 1 分钟）。
  *
- * 它**不是**「今日额度用完」闸门：Zen 的额度是按模型 / 凭据限的，撞了 429 换一个免费模型
- * 通常就能继续（opencode 客户端实测：撞完自动换模型立刻跑通）。这个闸门只防
- * 「内核还没回放出失败消息、缺省模型又立刻选中同一个刚失败的模型」这种瞬时重复。
+ * 它**不是**「今日额度用完」闸门：撞了 429 换另一个免费模型一样撞
+ * （2026-12-05 实测：切到 hy4-flash-free 仍然 429）—— 免费模型之间换不开。
+ * 这个闸门只防「内核还没回放出失败消息、缺省模型又立刻选中同一个刚失败的模型」
+ * 这种瞬时重复。
  */
 const FREE_GLOBAL_COOLDOWN_MS = 60 * 1000
 
 /**
- * 额度用完的失败记忆只留 1 小时。
+ * 额度类失败的冷却：2 分钟。
  *
- * 额度是所有免费模型共享的，模型本身没坏 —— 记 24 小时等于把当天剩下的
- * 时间都拉黑：额度早就重置了也不让再试，用户以为「免费模型被下架了」。
+ * 2026-12-13 直连 Zen 实测（各发一条 max_tokens=1 的最小请求）：同一个账号的两份 OAuth
+ * 凭据**都被拒**，响应头 `retry-after` ≈ 47523 秒 → 次日 00:00 UTC（北京时间 08:00）。
+ * 也就是说内核给的 `retryAfterMs` 是「**整个账号**的免费日额度何时重置」，不是「这个模型
+ * 多久能再用」—— 额度是账号级共享的、并且会小幅回补：2026-12-05 报错 18 秒后、12-13
+ * 闲客被拒 83 秒后，同一个模型都成功过。
+ * 所以只做 2 分钟冷却：够避开瞬时重复，又不至于把还能用的模型拦半小时。
  */
-export const QUOTA_FAILURE_TTL_MS = FREE_RETRY_MS
-
-/** 额度类失败记录的上下限：低于 5 分钟没意义（马上就恢复），高于 24 小时不如删掉重来 */
-const QUOTA_MIN_TTL_MS = 5 * 60 * 1000
-const QUOTA_MAX_TTL_MS = 24 * 60 * 60 * 1000
+export const QUOTA_FAILURE_TTL_MS = 2 * 60 * 1000
 
 /**
  * 撞到额度 / 限流（429）后，这个模型要避开多久。
  *
- * 内核在 provider.free-limit 错误里带 `retryAfterMs` —— 那是 Zen 给的「多久后恢复」
- * （本机实测两档：17.8 小时、7.5–8.5 小时，都是免费额度重置窗口）。用内核的值最准；
- * 取不到就用 1 小时兜底，并裁剪到 [5 分钟, 24 小时]。
+ * 固定 2 分钟，**不看** `retryAfterMs`：那个值是账号日额度的重置时间（次日 00:00 UTC），
+ * 拿它当模型冷却会把模型拦到第二天。
  */
-export function quotaFailureTtl(retryAfterMs?: number): number {
-  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
-    return Math.min(Math.max(retryAfterMs, QUOTA_MIN_TTL_MS), QUOTA_MAX_TTL_MS)
-  }
+export function quotaFailureTtl(): number {
   return QUOTA_FAILURE_TTL_MS
 }
 
@@ -177,7 +171,7 @@ export function isFreeCost(providerID: string | undefined, cost: unknown): boole
 /**
  * 记一次失败（原始错误一并留着，便于排查）。
  *
- * ttlMs 默认 24 小时；额度用完要传 QUOTA_FAILURE_TTL_MS（1 小时）——
+ * ttlMs 默认 24 小时；额度用完要传 QUOTA_FAILURE_TTL_MS（2 分钟）——
  * 额度是共享的，模型没坏，不该按「模型坏了」记一整天。
  */
 export function noteModelFailure(providerID: string, modelID: string, raw = '', ttlMs: number = FAILURE_TTL_MS): void {

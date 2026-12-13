@@ -204,9 +204,11 @@ interface FailedMessageInfo {
  * `deepseek/deepseek-flash` 名下（付费模型被「免费额度用完」误伤）。
  *
  * 额度类（429 / provider.free-limit）的处理：
- * - TTL 用内核给的 `retryAfterMs`（Zen 告诉客户端多久后恢复），没有就 1 小时兜底；
- * - 只拉黑**实际失败的那个模型**，不再全局拉黑所有免费模型 —— Zen 的额度按模型 / 凭据限，
- *   换个免费模型通常就能继续（opencode 客户端实测：撞完自动换模型立刻跑通）；
+ * - 冷却固定 2 分钟，**不看** `retryAfterMs` —— 那个值是账号日额度的重置时间
+ *   （2026-12-13 实测 retry-after ≈ 47523 秒 → 次日 00:00 UTC），不是模型恢复时间；
+ * - 只拉黑**实际失败的那个模型**，不再全局拉黑所有免费模型；
+ * - 换另一个免费模型也绕不开（12-05 实测：切到 hy4-flash-free 同样 429），所以额度类失败
+ *   别指望「换个免费模型就能继续」，文案也别这么引导；
  * - 非 opencode provider（用户自己的 Key）撞到同名文案时不记模型黑名单，别误伤付费模型。
  */
 function recordModelFailure(info: FailedMessageInfo): void {
@@ -217,11 +219,9 @@ function recordModelFailure(info: FailedMessageInfo): void {
   const errMsg = typeof info?.error?.message === 'string' ? info.error.message : ''
   const raw = `[${errName}] ${errMsg}`.trim()
   const status = typeof info?.error?.data?.status === 'number' ? info.error.data.status : undefined
-  const retryAfterMs =
-    typeof info?.error?.data?.retryAfterMs === 'number' ? info.error.data.retryAfterMs : undefined
   const quota = status === 429 || /free-limit|freeusage|usage limit|quota/i.test(raw)
   if (quota && providerID !== 'opencode') return
-  noteModelFailure(providerID, modelID, raw, quota ? quotaFailureTtl(retryAfterMs) : undefined)
+  noteModelFailure(providerID, modelID, raw, quota ? quotaFailureTtl() : undefined)
   if (quota) {
     // 短冷却：只防「内核还没回放出失败消息、缺省模型又立刻选中同一个」这种瞬时重复
     markFreeModelsUnavailable()

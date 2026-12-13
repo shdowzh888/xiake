@@ -139,7 +139,7 @@ describe('rankFreeModels', () => {
   })
 })
 
-// 老版本把额度用完也记 24 小时：读回时按报错纠正成 1 小时（过期即丢弃）
+// 老版本把额度用完也记 24 小时：读回时按报错纠正成 2 分钟（过期即丢弃）
 describe('启动时读回落盘的失败记录', () => {
   const stubWindow = (payload: string) => {
     const g = globalThis as unknown as { window?: { electronAPI?: unknown } }
@@ -149,9 +149,9 @@ describe('启动时读回落盘的失败记录', () => {
     delete (globalThis as unknown as { window?: unknown }).window
   }
 
-  it('额度类记录按 1 小时纠正', async () => {
+  it('额度类记录按 2 分钟纠正', async () => {
     vi.resetModules()
-    const at = Date.now() - 30 * 60 * 1000
+    const at = Date.now() - 30 * 1000
     stubWindow(
       JSON.stringify({
         v: 1,
@@ -174,7 +174,7 @@ describe('启动时读回落盘的失败记录', () => {
     clearWindow()
   })
 
-  it('早就过期 1 小时的额度记录直接丢弃（额度重置了就不该再拉黑）', async () => {
+  it('早就过期的额度记录直接丢弃（额度重置了就不该再拉黑）', async () => {
     vi.resetModules()
     const at = Date.now() - 2 * 60 * 60 * 1000
     stubWindow(
@@ -221,7 +221,7 @@ describe('失败记忆', () => {
   })
 
   // 额度用完不等于「模型坏了」：模型没坏，记 24 小时等于当天剩下的时间全拉黑
-  it('额度用完只记 1 小时，不按 24 小时拉黑', () => {
+  it('额度用完只记 2 分钟，不按 24 小时拉黑', () => {
     noteModelFailure('opencode', 'deepseek-v4.1-flash-free', 'Free usage limit reached', QUOTA_FAILURE_TTL_MS)
     const rec = listFreeFailures().find((r) => r.kind === 'model')
     expect(rec).toBeTruthy()
@@ -240,19 +240,10 @@ describe('失败记忆', () => {
     expect(isQuotaFailure('')).toBe(false)
   })
 
-  it('quotaFailureTtl 用内核给的 retryAfterMs（17.8 小时）', () => {
-    expect(quotaFailureTtl(64020000)).toBe(64020000)
-  })
-
-  it('quotaFailureTtl 裁剪到 [5 分钟, 24 小时]', () => {
-    expect(quotaFailureTtl(1000)).toBe(5 * 60 * 1000)
-    expect(quotaFailureTtl(48 * 3600 * 1000)).toBe(24 * 3600 * 1000)
-  })
-
-  it('quotaFailureTtl 取不到 retryAfterMs 时兜底 1 小时', () => {
-    expect(quotaFailureTtl(undefined)).toBe(QUOTA_FAILURE_TTL_MS)
-    expect(quotaFailureTtl(0)).toBe(QUOTA_FAILURE_TTL_MS)
-    expect(quotaFailureTtl(Number.NaN)).toBe(QUOTA_FAILURE_TTL_MS)
+  it('额度类冷却固定 2 分钟（不看 retryAfterMs 的日重置时间）', () => {
+    // 内核给的 retryAfterMs 是「账号日额度次日 00:00 UTC 重置」，拿它当模型冷却会拦到第二天
+    expect(quotaFailureTtl()).toBe(2 * 60 * 1000)
+    expect(QUOTA_FAILURE_TTL_MS).toBe(2 * 60 * 1000)
   })
 
   it('listFreeFailures 列出记录（带原因与过期时间），清除后为空', () => {
