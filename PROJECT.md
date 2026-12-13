@@ -2277,7 +2277,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 ---
 
-## 消息排队：忙碌时发送走内核 session.inbox（2026-12-13，未发布）
+## 消息排队：忙碌时发送走内核 session.inbox（2026-12-13，随 v1.9.0 发布）
 
 **背景**：内核 v2 早就带了 `session.inbox`（`prompt` 的 `delivery`、`inbox.list/cancel`、`session.inbox.*` 事件），界面这边一直没接：忙碌时 `MessageInput` 的提交守卫直接 `return`、textarea 还带 `disabled`，用户要么干等、要么按停止 —— 消息就丢了。本轮按「内核已有、界面缺」的薄接入原则补上。
 
@@ -2305,7 +2305,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **下一项**：检查点回滚（`session.revert.stage/commit/clear`）见下一节。
 
-## 检查点回滚 + 停止后排队文案（2026-12-13，未发布）
+## 检查点回滚 + 停止后排队文案（2026-12-13，随 v1.9.0 发布）
 
 **背景**：内核 v2 有 `session.revert.stage/clear/commit`（回滚到某条用户消息之前：先标记回滚点，确认后删掉这条及之后的对话，可选连带恢复文件），界面完全没有入口。另一处是上一轮遗留的文案 bug —— 排队消息在用户点「停止」后不会立刻发（内核只在正常收尾时排空 inbox），排队条却仍写「当前回答结束后自动发送」。
 
@@ -2333,6 +2333,43 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 自检：typecheck 0 错、lint 0 error / 151 warnings、vitest 380 passed / 2 skipped（25 文件，较改动前 +17 例）、`npm run build` 通过。
 
 **验证方法上的两个坑（下次别重复）**：① 这台机器上真实光标到不了窗口右侧 / 底部（窗口 1602×1202、屏幕 1920×1080），`SetCursorPos` 会被裁进屏幕内；点不到的元素改用无障碍树拿 `element_token` 直接点 —— 合成点击下 CSS `group-hover` 不会亮，靠 hover 找按钮会一直「看不见」。② 窗口比屏幕高时，底部那排（停止键）在屏幕外，先把窗口上移再点。
+
+---
+
+## v1.9.0 发布（2026-12-13）
+
+**内容**：相对 v1.8.4 的 5 个提交 —— `9bb5bff` / `5947d59`（消息排队走内核 `session.inbox`）、`476f597` / `855d5bd`（检查点回滚 + 停止后排队文案）、`3662371`（表单方案 `FORM-PLAN.md`）。
+
+**发版方式与 v1.8.4 不同**：v1.8.4 是本机打包 + 安装 + 事后核对；这次直接走 CI 构建发版，本机没有重装线上包。`chore: 发布 v1.9.0`（`7d8d689`）只动 `package.json` / `package-lock.json` 根版本两处（`npm version 1.9.0 --no-git-tag-version`），tag 注解写明三块功能，先推码云再推 GitHub。
+
+| 步骤 | 结果 |
+| --- | --- |
+| 版本号 1.8.4 → 1.9.0 | 只改两个版本文件的根版本两处（依赖里的同名版本不动） |
+| 推 main | 码云一次成功；GitHub 前两次 `Recv failure: Connection was reset`，第三次带 `-c http.postBuffer=524288000` 成功（本机网络抖动，不是仓库问题） |
+| CI 质量门 | `CI` / `49118314291`（main）✅ |
+| 三平台构建 | `Build & Release` / `49118322223`（tag）✅：quality / windows / macos(arm64) / macos(x64) / linux 五个作业全绿，`publishedAt 2026-12-13T14:06:01Z` |
+| 码云发布页 | `Gitee Release` / `49118322112` ✅（沿用「只同步发布页与源码归档」口径，不含二进制） |
+
+**GitHub Release v1.9.0**：`draft=false` / `prerelease=false`，9 个资产全部 `state=uploaded`：
+
+| 资产 | 字节 | 约 |
+| --- | --- | --- |
+| Xiake-Setup-1.9.0-win-x64.exe | 108913856 | 104MB |
+| Xiake-1.9.0-linux-amd64.deb | 105416928 | 101MB |
+| Xiake-1.9.0-linux-x64.tar.xz | 92029608 | 88MB |
+| Xiake-1.9.0-linux-x86_64.AppImage | 129979612 | 124MB |
+| Xiake-1.9.0-mac-arm64.dmg | 123998345 | 118MB |
+| Xiake-1.9.0-mac-arm64.tar.xz | 83837400 | 80MB |
+| Xiake-1.9.0-mac-x64.dmg | 128203540 | 122MB |
+| Xiake-1.9.0-mac-x64.tar.xz | 91213332 | 87MB |
+| latest.yml | 355 | 自动更新清单 |
+
+- **自动更新链路对得上**：`latest.yml` 是 `version: 1.9.0` / `size: 108913856`，与安装包资产**完全一致**，`path` / `url` 都指向 `Xiake-Setup-1.9.0-win-x64.exe`
+- **体积与 v1.8.4 持平**：各平台差在 ±0.1MB 内，依赖分区没动
+- **README 下载表**：徽章、版本历史、制品表 4 行、码云说明共 6 处 `1.8.4` 在发布后补的 docs 提交里改指 v1.9.0，文件名与实际资产一一对应
+
+**没验的**：macOS / Linux 制品没在本机装过（沿用历史口径）；线上 Windows 包也没在本机重装 —— 本轮只核到「构建绿 + 资产齐全 + `latest.yml` 对得上」，真机验收用的是 dev 实例（见上一节两张表）。
+
 
 
 
