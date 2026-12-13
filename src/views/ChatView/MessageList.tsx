@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import MessageBubble from './MessageBubble'
-import { groupTurns } from './toolMeta'
+import { groupTurns, assignTurnErrors } from './toolMeta'
 import type { MessageWithParts } from '@/lib/xiakeTypes'
 
 // 空数组常量：selector 返回值必须保持引用稳定，否则每次渲染都会造新数组
@@ -18,6 +18,8 @@ export default function MessageList() {
   const sessionMessages = useChatStore((s) => (s.currentSessionID ? s.messages[s.currentSessionID] : undefined))
   const messages = sessionMessages ?? EMPTY_MESSAGES
   const sessionStatus = useChatStore((s) => s.currentSessionID ? s.sessionStatus[s.currentSessionID] : undefined)
+  // 会话错误历史（按时间递增）：失败轮次的引导卡靠它归属
+  const sessionErrors = useChatStore((s) => (s.currentSessionID ? s.sessionErrors[s.currentSessionID] : undefined))
   const setChatScrolled = useUIStore((s) => s.setChatScrolled)
   const scrollRef = useRef<HTMLDivElement>(null)
   // 用户是否本来就贴着底部：只有贴着才自动跟随，否则每次内容变化都把人强行拽到底
@@ -56,6 +58,10 @@ export default function MessageList() {
   // （靠 MessageBubble 的 memo 比较器按消息对象判重，组对象换了引用也不怕）。
   const turns = useMemo(() => groupTurns(messages), [messages])
 
+  // 失败轮次归属：内核失败会留下一条空助手消息，那条消息所在的轮次就是失败现场。
+  // 引导卡留在那一轮上 —— 后面再发消息、再成功一轮，上一轮的失败提示也不会消失
+  const turnErrors = useMemo(() => assignTurnErrors(turns, sessionErrors ?? []), [turns, sessionErrors])
+
   // 最后一轮助手消息（轮次级）：失败卡片 /「本轮没有输出内容」只挂在这一轮上。
   // 整轮只扫一次，交给每个气泡当 prop —— 原先每个气泡各自订阅 store 并倒序扫全表，
   // N 条消息时是 O(N²) 次比较，且每次流式更新都要重扫一遍。
@@ -76,6 +82,7 @@ export default function MessageList() {
               key={turn.key}
               turn={turn}
               isLastAssistant={turn.key === lastAssistantKey}
+              turnError={turnErrors.get(turn.key) ?? null}
             />
           ))}
 

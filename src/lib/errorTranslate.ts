@@ -176,3 +176,19 @@ export function toErrorInfo(t: TranslatedError, sessionID?: string | null): Chat
 export function needsModelSetup(category: TranslatedError['category']): boolean {
   return category === 'quota-exhausted' || category === 'auth' || category === 'rate-limit'
 }
+
+// ───────────────────────── 会话级错误历史 ─────────────────────────
+
+/** 每条会话最多留多少条错误：够把失败轮次都挂上卡片就行 */
+export const SESSION_ERROR_LIMIT = 20
+
+/**
+ * 往会话错误历史里追加一条（按时间递增，超出上限丢最旧的）。
+ *
+ * 存历史而不是「最后一次」：失败引导卡要留在失败的那一轮上，
+ * 只留最后一条的话，后面再失败一次，上一轮的失败提示就再也找不回来了。
+ */
+export function appendSessionError(history: ChatErrorInfo[] | undefined, info: ChatErrorInfo): ChatErrorInfo[] {
+  const next = [...(history ?? []), info]
+  return next.length > SESSION_ERROR_LIMIT ? next.slice(next.length - SESSION_ERROR_LIMIT) : next
+}

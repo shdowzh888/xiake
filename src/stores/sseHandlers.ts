@@ -9,8 +9,13 @@ import type {
 } from '@/lib/xiakeTypes'
 import { partsEqual as partEqual, deepEqual } from '@/lib/engine/partEqual'
 import type { ChatState } from './chatStore'
-import { translateModelError, formatTranslatedError, toErrorInfo } from '@/lib/errorTranslate'
-import { markFreeModelsUnavailable, noteModelFailure, noteProviderFailure } from '@/lib/freeModelState'
+import { translateModelError, formatTranslatedError, toErrorInfo, appendSessionError } from '@/lib/errorTranslate'
+import {
+  markFreeModelsUnavailable,
+  noteModelFailure,
+  noteProviderFailure,
+  QUOTA_FAILURE_TTL_MS,
+} from '@/lib/freeModelState'
 
 // ── 辅助：按 messageID 索引消息，避免 .map 遍历 ──
 
@@ -249,10 +254,13 @@ export function handleSessionDeleted(
   delete newMessages[sessionID]
   const newStatus = { ...state.sessionStatus }
   delete newStatus[sessionID]
+  const newErrors = { ...(state.sessionErrors || {}) }
+  delete newErrors[sessionID]
   return {
     sessions: state.sessions.filter(s => s.id !== sessionID),
     messages: newMessages,
     sessionStatus: newStatus,
+    sessionErrors: newErrors,
     currentSessionID: state.currentSessionID === sessionID ? null : state.currentSessionID,
   }
 }
@@ -306,9 +314,17 @@ export function handleSessionError(
   )
   const translated = translateModelError(raw, { hasImage })
   // 记住这次撞的墙，缺省模型自动挑选时避开：
-  // 额度用完是所有免费模型共享的；其余失败（地区限制、上游不可用等）按模型记
-  noteModelFailure(state.currentProvider, state.currentModel, raw)
-  if (translated.category === 'quota-exhausted') {
+  // 额度用完是所有免费模型共享的（模型本身没坏）→ 只记 1 小时，
+  // 记 24 小时会把当天剩下的时间都拉黑，额度重置了也不让再试；
+  // 其余失败（地区限制、上游不可用等）按模型记 24 小时
+  const quotaExhausted = translated.category === 'quota-exhausted'
+  noteModelFailure(
+    state.currentProvider,
+    state.currentModel,
+    raw,
+    quotaExhausted ? QUOTA_FAILURE_TTL_MS : undefined,
+  )
+  if (quotaExhausted) {
     markFreeModelsUnavailable()
   } else if (/provider\.auth|api key has expired|not available in your country|request not allowed/i.test(raw)) {
     // 凭据坏了：这个 Provider 下的免费模型会一起失效，别一个个试
@@ -319,7 +335,10 @@ export function handleSessionError(
     lastError: formatTranslatedError(translated),
     // 结构化信息一并落库：状态条与失败气泡要靠 category 给「去配置 / 换模型」引导
     lastErrorInfo: info,
-    sessionErrors: sid ? { ...(state.sessionErrors || {}), [sid]: info } : state.sessionErrors,
+    // 错误历史：失败引导卡要留在失败的那一轮上，不能只留最后一条
+    sessionErrors: sid
+      ? { ...(state.sessionErrors || {}), [sid]: appendSessionError(state.sessionErrors?.[sid], info) }
+      : state.sessionErrors,
     sessionStatus: sid ? { ...state.sessionStatus, [sid]: { type: 'idle' as const } } : state.sessionStatus,
   }
 }

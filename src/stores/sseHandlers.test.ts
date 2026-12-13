@@ -1,7 +1,7 @@
 // sseHandlers 纯函数测试
 // 每个 handler 是 (state, payload) -> Partial<ChatState>，无副作用，适合表驱动测试
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import {
   handlePartDelta,
   applyMergedDelta,
@@ -21,6 +21,7 @@ import {
   SSE_HANDLER_MAP,
 } from '@/stores/sseHandlers'
 import type { ChatState } from '@/stores/chatStore'
+import { clearFreeFailures, listFreeFailures } from '@/lib/freeModelState'
 import type { TextPart, MessageWithParts, Part, SSEEventPayload } from '@/lib/xiakeTypes'
 
 // ── fixtures ──
@@ -254,6 +255,54 @@ describe('permission.*', () => {
     const u = handlePermissionReplied(state, payload({ sessionID: SID, requestID: 'r1', reply: 'once' }))
     expect(u?.permissionRequests?.[SID]).toHaveLength(1)
     expect(u?.permissionRequests?.[SID][0].id).toBe('r2')
+  })
+})
+
+// session.error：额度用完是所有免费模型共享的 → 模型失败只记 1 小时；
+// 错误进会话历史（数组），失败引导卡按轮次归属后留在失败的那一轮
+describe('session.error', () => {
+  afterEach(() => clearFreeFailures())
+
+  it('额度用完 → 模型失败只记 1 小时（不按 24 小时拉黑）', () => {
+    const state = makeState({ currentProvider: 'opencode', currentModel: 'deepseek-v4.1-flash-free' })
+    const u = handleSessionError(
+      state,
+      payload({
+        sessionID: SID,
+        error: { name: 'ProviderAuthError', data: { message: 'Free usage limit reached. Connect a provider to keep going.' } },
+      }),
+    )
+    const rec = listFreeFailures().find((r) => r.kind === 'model')
+    expect(rec).toBeTruthy()
+    expect(rec!.until - rec!.at).toBe(60 * 60 * 1000)
+    expect(u?.sessionErrors?.[SID]).toHaveLength(1)
+    expect(u?.sessionErrors?.[SID][0].category).toBe('quota-exhausted')
+  })
+
+  it('模型真的坏了 → 仍记 24 小时', () => {
+    const state = makeState({ currentProvider: 'opencode', currentModel: 'big-pickle' })
+    handleSessionError(
+      state,
+      payload({
+        sessionID: SID,
+        error: { name: 'Error', data: { message: 'Model is unavailable' } },
+      }),
+    )
+    const rec = listFreeFailures().find((r) => r.kind === 'model')
+    expect(rec!.until - rec!.at).toBe(24 * 60 * 60 * 1000)
+  })
+
+  it('错误进会话历史（追加，不覆盖）', () => {
+    const state = makeState({ currentProvider: 'opencode', currentModel: 'm' })
+    const first = handleSessionError(
+      state,
+      payload({ sessionID: SID, error: { name: 'Error', data: { message: 'boom' } } }),
+    )
+    const second = handleSessionError(
+      { ...state, sessionErrors: first?.sessionErrors } as ChatState,
+      payload({ sessionID: SID, error: { name: 'Error', data: { message: 'boom again' } } }),
+    )
+    expect(second?.sessionErrors?.[SID]).toHaveLength(2)
   })
 })
 

@@ -10,6 +10,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { formatMessageTime } from '@/lib/formatTime'
 import { renderPart } from './messageParts'
 import { splitTurnParts, isEmptyTurnEnd, isSameTurn, type TurnGroup } from './toolMeta'
+import type { ChatErrorInfo } from '@/lib/errorTranslate'
 import TurnActivity from './TurnActivity'
 import { useAppearanceStore } from '@/stores/appearanceStore'
 import ModelTroubleCard from './ModelTroubleCard'
@@ -69,17 +70,21 @@ interface MessageBubbleProps {
    * 只有「新的最后一条」和「原来的最后一条」两个气泡会因 prop 变化而重渲染。
    */
   isLastAssistant: boolean
+  /**
+   * 属于这一轮的错误（父组件按时间归属后传下来）。
+   * 内核失败会留下一条空助手消息，那一轮就是失败现场 —— 引导卡要留在那一轮上，
+   * 不能只挂在最后一条助手消息上（后面一发新消息，上一轮的失败提示就没了）。
+   */
+  turnError: ChatErrorInfo | null
 }
 
-function MessageBubbleImpl({ turn, isLastAssistant }: MessageBubbleProps) {
+function MessageBubbleImpl({ turn, isLastAssistant, turnError }: MessageBubbleProps) {
   // 首条决定这一轮的头（模型名 / 起始时间），末条决定收尾（失败卡 / 空轮）
   const first = turn.messages[0]
   const isUser = first.info.role === 'user'
   // 本轮失败（地区限制 / 额度用完等）时内核会留下一条没有任何 part 的助手消息：
   // 只有会话仍在忙时才显示「工作中」，否则它会永远转下去
   const isBusy = useChatStore((s) => s.sessionStatus[first.info.sessionID]?.type === 'busy')
-  // 本轮失败时内核会留下一条没有任何 part 的助手消息：靠会话级错误记录渲染引导卡
-  const errorInfo = useChatStore((s) => s.sessionErrors[first.info.sessionID])
 
   // 整轮 parts 拼接：工具 / 思考 / 中间文本一起折进一行活动行
   const parts = turn.parts
@@ -138,16 +143,18 @@ function MessageBubbleImpl({ turn, isLastAssistant }: MessageBubbleProps) {
           {work.length > 0 && showActivity && <TurnActivity parts={work} isBusy={streaming} />}
           {final.map((part) => renderPart(part, streaming))}
 
-          {emptyEnd && isBusy && (
+          {/* 只有最后一轮才可能「正在跑」（会话忙态是会话级的） */}
+          {emptyEnd && isBusy && isLastAssistant && (
             <div className="flex items-center gap-1.5 text-xs text-mc-text-muted">
               <Spinner size={12} tone="muted" />
               <span>Agent 工作中…</span>
             </div>
           )}
 
-          {emptyEnd && !isBusy && isLastAssistant && errorInfo && <ModelTroubleCard info={errorInfo} />}
+          {/* 失败引导卡留在失败的那一轮上；最后一轮还在跑时先不显示（那是流式中途的空消息） */}
+          {turnError && (!isLastAssistant || !isBusy) && <ModelTroubleCard info={turnError} />}
 
-          {emptyEnd && !isBusy && isLastAssistant && !errorInfo && (
+          {emptyEnd && !isBusy && isLastAssistant && !turnError && (
             <p className="text-xs text-mc-text-muted">本轮没有输出内容</p>
           )}
         </div>
@@ -160,5 +167,7 @@ function MessageBubbleImpl({ turn, isLastAssistant }: MessageBubbleProps) {
 // 每拍所有轮次都重渲染，工具卡与 markdown 跟着重解析（陷阱 11 说的就是这件事）。
 // 改比消息对象：store 只重建真正变了的那条消息，未变的轮次判为「没变」直接跳过。
 export default memo(MessageBubbleImpl, (prev, next) =>
-  prev.isLastAssistant === next.isLastAssistant && isSameTurn(prev.turn, next.turn)
+  prev.isLastAssistant === next.isLastAssistant &&
+  prev.turnError === next.turnError &&
+  isSameTurn(prev.turn, next.turn)
 )

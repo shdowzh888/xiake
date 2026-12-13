@@ -1,6 +1,42 @@
 // errorTranslate 测试
 import { describe, it, expect } from 'vitest'
-import { translateModelError, formatTranslatedError } from './errorTranslate'
+import {
+  translateModelError,
+  formatTranslatedError,
+  appendSessionError,
+  SESSION_ERROR_LIMIT,
+  type ChatErrorInfo,
+} from './errorTranslate'
+
+// 会话错误历史：失败引导卡要留在失败的那一轮上，所以存历史而不是「最后一次」
+describe('appendSessionError', () => {
+  const err = (at: number): ChatErrorInfo => ({
+    category: 'unknown',
+    friendly: `e${at}`,
+    raw: '',
+    sessionID: 's',
+    at,
+  })
+
+  it('按时间追加', () => {
+    let history: ChatErrorInfo[] = []
+    history = appendSessionError(history, err(1))
+    history = appendSessionError(history, err(2))
+    expect(history.map((h) => h.at)).toEqual([1, 2])
+  })
+
+  it('超出上限丢最旧的', () => {
+    let history: ChatErrorInfo[] = []
+    for (let i = 1; i <= SESSION_ERROR_LIMIT + 2; i++) history = appendSessionError(history, err(i))
+    expect(history).toHaveLength(SESSION_ERROR_LIMIT)
+    expect(history[history.length - 1].at).toBe(SESSION_ERROR_LIMIT + 2)
+    expect(history[0].at).toBe(3)
+  })
+
+  it('入参是 undefined 也能追加', () => {
+    expect(appendSessionError(undefined, err(1))).toHaveLength(1)
+  })
+})
 
 describe('translateModelError — vision', () => {
   it('OpenAI 风格 "does not support image" → vision-unsupported', () => {

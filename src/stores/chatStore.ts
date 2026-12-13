@@ -7,7 +7,7 @@ import { isElectron, getAPI } from '@/lib/ipc'
 import { sendMessageFlow } from './chatFlow'
 import { pushRecentPrompt } from '@/lib/recentPrompts'
 import { safeJsonParse } from '@/lib/safeJson'
-import { translateModelError, toErrorInfo, type ChatErrorInfo } from '@/lib/errorTranslate'
+import { translateModelError, toErrorInfo, appendSessionError, type ChatErrorInfo } from '@/lib/errorTranslate'
 import { SSE_HANDLER_MAP, applyMergedDelta } from './sseHandlers'
 import { buildProjectLookup, findProjectByLookup } from './projectIndex'
 import type {
@@ -267,10 +267,13 @@ export interface ChatState {
   lastError: string | null
   /** 最近一次错误的结构化信息：状态条与失败气泡据此决定给「去配置 / 换模型」引导 */
   lastErrorInfo: ChatErrorInfo | null
-  /** 按会话记住最后一次错误：失败留下的空助手消息靠它渲染引导卡片 */
-  sessionErrors: Record<string, ChatErrorInfo>
+  /**
+   * 按会话记住错误历史（按时间递增）：
+   * 失败留下的空助手消息靠它渲染引导卡片 —— 卡片要留在失败的那一轮上，
+   * 所以存的是历史而不是「最后一次」。
+   */
+  sessionErrors: Record<string, ChatErrorInfo[]>
   setLastError: (error: string | null, info?: Omit<ChatErrorInfo, 'at'> | null) => void
-  clearSessionError: (sessionID: string) => void
 
   // === 当前模型/Provider ===
   currentProvider: string
@@ -441,15 +444,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return {
         lastError: error,
         lastErrorInfo: full,
-        sessionErrors: full.sessionID ? { ...s.sessionErrors, [full.sessionID]: full } : s.sessionErrors,
+        sessionErrors: full.sessionID
+          ? { ...s.sessionErrors, [full.sessionID]: appendSessionError(s.sessionErrors[full.sessionID], full) }
+          : s.sessionErrors,
       }
-    }),
-  clearSessionError: (sessionID) =>
-    set((s) => {
-      if (!s.sessionErrors[sessionID]) return {}
-      const next = { ...s.sessionErrors }
-      delete next[sessionID]
-      return { sessionErrors: next }
     }),
 
   // === 当前模型/Provider ===

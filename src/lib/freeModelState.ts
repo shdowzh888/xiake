@@ -13,12 +13,21 @@
 // 直接淘汰；剩下的按偏好名单 → 能力分 → 上下文长度排序。
 
 import { isElectron, getAPI } from '@/lib/ipc'
+import { translateModelError } from './errorTranslate'
 
 const STORAGE_KEY = 'free-model-failures'
 /** 单个模型 / 整个 Provider 的失败记忆保留 24 小时 */
 const FAILURE_TTL_MS = 24 * 60 * 60 * 1000
 /** 额度用完是所有免费模型共享的：接下来一段时间内不再自动挑免费模型（1 小时后重新试探，跨天自然恢复） */
 const FREE_RETRY_MS = 60 * 60 * 1000
+
+/**
+ * 额度用完的失败记忆只留 1 小时。
+ *
+ * 额度是所有免费模型共享的，模型本身没坏 —— 记 24 小时等于把当天剩下的
+ * 时间都拉黑：额度早就重置了也不让再试，用户以为「免费模型被下架了」。
+ */
+export const QUOTA_FAILURE_TTL_MS = FREE_RETRY_MS
 
 interface FailureEntry {
   /** 原始报错（截断），设置页里给人看 */
@@ -70,7 +79,11 @@ export async function initFreeModelState(): Promise<void> {
           for (const [k, v] of Object.entries(parsed?.models ?? {})) {
             const e = v as FailureEntry
             if (e && typeof e.until === 'number') {
-              failedModels.set(k, { raw: String(e.raw ?? '').slice(0, 200), at: Number(e.at) || 0, until: e.until })
+              const raw = String(e.raw ?? '').slice(0, 200)
+              const at = Number(e.at) || 0
+              // 老版本一律记 24 小时：额度用完的按 1 小时纠正（额度早重置了也不该再拉黑）
+              const until = isQuotaFailure(raw) ? Math.min(e.until, at + QUOTA_FAILURE_TTL_MS) : e.until
+              failedModels.set(k, { raw, at, until })
             }
           }
           for (const [k, v] of Object.entries(parsed?.providers ?? {})) {
@@ -134,12 +147,22 @@ export function isFreeCost(providerID: string | undefined, cost: unknown): boole
 
 // ───────────────────────── 失败记忆 ─────────────────────────
 
-/** 记一次失败（原始错误一并留着，便于排查） */
-export function noteModelFailure(providerID: string, modelID: string, raw = ''): void {
+/**
+ * 记一次失败（原始错误一并留着，便于排查）。
+ *
+ * ttlMs 默认 24 小时；额度用完要传 QUOTA_FAILURE_TTL_MS（1 小时）——
+ * 额度是共享的，模型没坏，不该按「模型坏了」记一整天。
+ */
+export function noteModelFailure(providerID: string, modelID: string, raw = '', ttlMs: number = FAILURE_TTL_MS): void {
   if (!providerID || !modelID) return
   const now = Date.now()
-  failedModels.set(`${providerID}/${modelID}`, { raw: raw.slice(0, 200), at: now, until: now + FAILURE_TTL_MS })
+  failedModels.set(`${providerID}/${modelID}`, { raw: raw.slice(0, 200), at: now, until: now + ttlMs })
   persist()
+}
+
+/** 这条失败是不是「额度用完」：模型没坏，只是共享额度见底 → 不该按 24 小时拉黑 */
+export function isQuotaFailure(raw: string): boolean {
+  return translateModelError(raw || '').category === 'quota-exhausted'
 }
 
 /** 凭据层面的失败（Key 过期 / 地区限制 / 不允许）：整个 Provider 的免费模型一起避开 */

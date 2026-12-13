@@ -7,7 +7,13 @@ import { isElectron, getAPI } from '@/lib/ipc'
 import { getApiKey } from '@/lib/secret'
 import { encodeFilePath } from '@/lib/fileUrl'
 import { formatBytes } from '@/lib/attachments'
-import { translateModelError, formatTranslatedError, toErrorInfo, type TranslatedError } from '@/lib/errorTranslate'
+import {
+  translateModelError,
+  formatTranslatedError,
+  toErrorInfo,
+  appendSessionError,
+  type TranslatedError,
+} from '@/lib/errorTranslate'
 import type { MessageWithParts, PartInput, DraftAttachment } from '@/lib/xiakeTypes'
 import type { ChatState } from './chatStore'
 import { selectors, pickDefaultDirectory } from './chatStore'
@@ -142,7 +148,7 @@ async function sendViaAgent(
     deps.set((s) => ({
       lastError: `发送失败：${friendly}`,
       lastErrorInfo: info,
-      sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
+      sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: appendSessionError(s.sessionErrors?.[sessionID!], info) },
       // 消息没发出去，这一轮不会有收尾事件，忙态在这里恢复
       sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' as const } },
     }))
@@ -208,7 +214,7 @@ async function sendViaDirectChat(
       deps.set((s) => ({
         lastError: formatTranslatedError(noProvider),
         lastErrorInfo: info,
-        sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
+        sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: appendSessionError(s.sessionErrors?.[sessionID!], info) },
       }))
       return
     }
@@ -364,7 +370,7 @@ async function sendViaDirectChat(
               sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' } },
               lastError: friendly,
               lastErrorInfo: info,
-              sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
+              sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: appendSessionError(s.sessionErrors?.[sessionID!], info) },
             }
           })
         },
@@ -383,7 +389,7 @@ async function sendViaDirectChat(
       deps.set((s) => ({
         lastError: `发送消息失败: ${friendly}`,
         lastErrorInfo: info,
-        sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: info },
+        sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: appendSessionError(s.sessionErrors?.[sessionID!], info) },
         sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' } },
       }))
     }
@@ -403,10 +409,10 @@ export async function sendMessageFlow(
   const hasAtt = attachments.length > 0
   if (!hasText && !hasAtt) return
 
-  // 新一轮开始：清掉上一轮的错误条与失败卡片，别让旧提示一直挂着
-  const prevSessionID = deps.get().currentSessionID
+  // 新一轮开始：清掉状态栏上的错误条
+  // 但不清会话错误历史 —— 失败引导卡要留在失败的那一轮上，
+  // 新一轮就抹掉的话，上一轮的失败提示会跟着消失
   deps.set({ lastError: null, lastErrorInfo: null })
-  if (prevSessionID) deps.get().clearSessionError(prevSessionID)
 
   // 先尝试 Agent 模式
   const handled = await sendViaAgent(text, attachments, deps, skills)

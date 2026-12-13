@@ -2,6 +2,7 @@
 // 纯函数、无 React 依赖，方便单测
 
 import type { MessageWithParts, Part, ToolPart, ToolState } from '@/lib/xiakeTypes'
+import type { ChatErrorInfo } from '@/lib/errorTranslate'
 
 /** 工具名称美化：read_file → Read File */
 export function formatToolName(toolName?: string): string {
@@ -151,6 +152,48 @@ export function groupTurns(messages: MessageWithParts[]): TurnGroup[] {
 export function isEmptyTurnEnd(turn: TurnGroup): boolean {
   const last = turn.messages[turn.messages.length - 1]
   return !last || last.parts.length === 0
+}
+
+/**
+ * 把会话的错误历史分配给各个失败轮次。
+ *
+ * 内核失败会留下一条没有 part 的助手消息 —— 那条消息所在的轮次就是失败现场。
+ * 一条错误属于「它发生之前最近的那条空消息轮次」：
+ * 失败引导卡因此留在失败的那一轮上，后面再发消息、再成功一轮，
+ * 上一轮的失败提示也不会消失（以前只挂在最后一条助手消息上，一发新消息就没了）；
+ * 被用户中断留下的空轮次也不会错挂后来的错误。
+ */
+export function assignTurnErrors(turns: TurnGroup[], errors: ChatErrorInfo[]): Map<string, ChatErrorInfo> {
+  const map = new Map<string, ChatErrorInfo>()
+  if (!errors.length) return map
+  // 空消息轮次（失败现场）
+  const empties: { key: string; at: number }[] = []
+  for (const t of turns) {
+    const last = t.messages[t.messages.length - 1]
+    if (!last || last.parts.length > 0) continue
+    empties.push({ key: t.key, at: last.info.time?.created ?? 0 })
+  }
+  if (!empties.length) return map
+  const sorted = [...errors].sort((a, b) => a.at - b.at)
+  for (const e of sorted) {
+    // 错误发生之前最近的那条空消息轮次
+    let target: { key: string; at: number } | null = null
+    for (const em of empties) {
+      if (em.at > 0 && em.at <= e.at && (!target || em.at > target.at)) target = em
+    }
+    if (target) {
+      map.set(target.key, e)
+      continue
+    }
+    // 兜底：空消息没有时间戳 → 还没被认领的最后一条空轮次
+    for (let i = empties.length - 1; i >= 0; i--) {
+      if (!map.has(empties[i].key)) {
+        map.set(empties[i].key, e)
+        break
+      }
+    }
+  }
+  return map
 }
 
 /**

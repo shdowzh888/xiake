@@ -8,10 +8,12 @@ import {
   groupTurns,
   isEmptyTurnEnd,
   isSameTurn,
+  assignTurnErrors,
   splitTurnParts,
   summarizeTurn,
 } from './toolMeta'
 import type { MessageWithParts, Part, ToolPart } from '@/lib/xiakeTypes'
+import type { ChatErrorInfo } from '@/lib/errorTranslate'
 
 const tool = (id: string, state: Record<string, unknown>, name = 'read_file'): ToolPart =>
   ({ type: 'tool', id, sessionID: 's', messageID: 'm', callID: id, tool: name, state } as unknown as ToolPart)
@@ -216,6 +218,74 @@ describe('isSameTurn（这一轮有没有变）', () => {
     const a1 = msg('a1', 'assistant', [tool('c1', { status: 'completed', input: {} })])
     const a2 = msg('a2', 'assistant', [tool('c2', { status: 'completed', input: {} })])
     expect(isSameTurn(groupTurns([a1])[0], groupTurns([a1, a2])[0])).toBe(false)
+  })
+})
+
+// 失败引导卡要留在失败的那一轮上：内核失败会留下一条空助手消息，
+// 那条消息所在的轮次就是失败现场（以前只挂在最后一条助手消息上，一发新消息就没了）。
+describe('assignTurnErrors（错误归属到失败的那一轮）', () => {
+  const msg = (id: string, role: 'user' | 'assistant', parts: Part[] = [], created = 0): MessageWithParts =>
+    ({
+      info: { id, sessionID: 's', role, time: { created }, model: { providerID: 'opencode', modelID: 'm' } },
+      parts,
+    }) as unknown as MessageWithParts
+
+  const err = (at: number, friendly = '免费额度已用完'): ChatErrorInfo => ({
+    category: 'quota-exhausted',
+    friendly,
+    raw: 'raw',
+    sessionID: 's',
+    at,
+  })
+
+  const tool = (id: string): Part =>
+    ({ type: 'tool', id, sessionID: 's', messageID: 'm', callID: id, tool: 'read_file', state: { status: 'completed', input: {} } } as unknown as Part)
+
+  it('失败那一轮拿到自己的错误；后面再成功一轮也不影响', () => {
+    const turns = groupTurns([
+      msg('u1', 'user', [text('t0', '问题')], 100),
+      msg('a1', 'assistant', [tool('c1')], 110),
+      msg('a2', 'assistant', [], 200), // 失败现场：内核留了一条空助手消息（与 a1 同属一轮）
+      msg('u2', 'user', [text('t1', '再来')], 300),
+      msg('a3', 'assistant', [text('t2', '好了')], 310), // 后面这一轮成功了
+    ])
+    // u1 / a1+a2（失败那一轮）/ u2 / a3
+    expect(turns).toHaveLength(4)
+    const map = assignTurnErrors(turns, [err(210)])
+    expect(map.get('a1')?.friendly).toBe('免费额度已用完')
+    expect(map.has('a3')).toBe(false)
+  })
+
+  it('两轮都失败：各拿各的错误', () => {
+    const turns = groupTurns([
+      msg('u1', 'user', [text('t0', '问题')], 100),
+      msg('a1', 'assistant', [tool('c1')], 110),
+      msg('a2', 'assistant', [], 200),
+      msg('u2', 'user', [text('t1', '再来')], 300),
+      msg('a3', 'assistant', [tool('c2')], 310),
+      msg('a4', 'assistant', [], 400),
+    ])
+    const map = assignTurnErrors(turns, [err(210, '第一次失败'), err(410, '第二次失败')])
+    expect(map.get('a1')?.friendly).toBe('第一次失败')
+    expect(map.get('a3')?.friendly).toBe('第二次失败')
+  })
+
+  it('被中断留下的空轮次不会错挂后来的错误', () => {
+    const turns = groupTurns([
+      msg('u1', 'user', [text('t0', '问题')], 100),
+      msg('a1', 'assistant', [], 200), // 用户中断：空轮，没有错误
+      msg('u2', 'user', [text('t1', '再来')], 300),
+      msg('a2', 'assistant', [tool('c1')], 400),
+      msg('a3', 'assistant', [], 450), // 这轮才失败
+    ])
+    const map = assignTurnErrors(turns, [err(460)])
+    expect(map.get('a2')?.friendly).toBe('免费额度已用完')
+    expect(map.has('a1')).toBe(false)
+  })
+
+  it('没有错误 → 没有归属', () => {
+    const turns = groupTurns([msg('a1', 'assistant', [], 200)])
+    expect(assignTurnErrors(turns, []).size).toBe(0)
   })
 })
 

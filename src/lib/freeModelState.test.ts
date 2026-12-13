@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import {
   isFreeTierModel,
   isFreeCost,
@@ -10,6 +10,8 @@ import {
   freeModelsAvailable,
   listFreeFailures,
   clearFreeFailures,
+  isQuotaFailure,
+  QUOTA_FAILURE_TTL_MS,
 } from './freeModelState'
 
 const zero = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }]
@@ -136,6 +138,65 @@ describe('rankFreeModels', () => {
   })
 })
 
+// 老版本把额度用完也记 24 小时：读回时按报错纠正成 1 小时（过期即丢弃）
+describe('启动时读回落盘的失败记录', () => {
+  const stubWindow = (payload: string) => {
+    const g = globalThis as unknown as { window?: { electronAPI?: unknown } }
+    g.window = { electronAPI: { settings: { get: async () => payload, set: async () => {} } } }
+  }
+  const clearWindow = () => {
+    delete (globalThis as unknown as { window?: unknown }).window
+  }
+
+  it('额度类记录按 1 小时纠正', async () => {
+    vi.resetModules()
+    const at = Date.now() - 30 * 60 * 1000
+    stubWindow(
+      JSON.stringify({
+        v: 1,
+        models: {
+          'opencode/deepseek-v4.1-flash-free': {
+            raw: '[provider.free-limit] Free usage limit reached.',
+            at,
+            until: at + 24 * 60 * 60 * 1000,
+          },
+        },
+        providers: {},
+        freeUnavailableUntil: 0,
+      }),
+    )
+    const mod = await import('./freeModelState')
+    await mod.initFreeModelState()
+    const rec = mod.listFreeFailures().find((r) => r.kind === 'model')
+    expect(rec).toBeTruthy()
+    expect(rec!.until - rec!.at).toBe(QUOTA_FAILURE_TTL_MS)
+    clearWindow()
+  })
+
+  it('早就过期 1 小时的额度记录直接丢弃（额度重置了就不该再拉黑）', async () => {
+    vi.resetModules()
+    const at = Date.now() - 2 * 60 * 60 * 1000
+    stubWindow(
+      JSON.stringify({
+        v: 1,
+        models: {
+          'opencode/deepseek-v4.1-flash-free': {
+            raw: '[provider.free-limit] Free usage limit reached.',
+            at,
+            until: at + 24 * 60 * 60 * 1000,
+          },
+        },
+        providers: {},
+        freeUnavailableUntil: 0,
+      }),
+    )
+    const mod = await import('./freeModelState')
+    await mod.initFreeModelState()
+    expect(mod.listFreeFailures().find((r) => r.kind === 'model')).toBeUndefined()
+    clearWindow()
+  })
+})
+
 describe('失败记忆', () => {
   it('模型级失败只拉黑那一个模型', () => {
     noteModelFailure('opencode', 'big-pickle', 'Model is unavailable')
@@ -156,6 +217,26 @@ describe('失败记忆', () => {
     expect(freeModelsAvailable()).toBe(false)
     clearFreeFailures()
     expect(freeModelsAvailable()).toBe(true)
+  })
+
+  // 额度用完是所有免费模型共享的：模型没坏，记 24 小时等于当天剩下的时间全拉黑
+  it('额度用完只记 1 小时，不按 24 小时拉黑', () => {
+    noteModelFailure('opencode', 'deepseek-v4.1-flash-free', 'Free usage limit reached', QUOTA_FAILURE_TTL_MS)
+    const rec = listFreeFailures().find((r) => r.kind === 'model')
+    expect(rec).toBeTruthy()
+    expect(rec!.until - rec!.at).toBe(QUOTA_FAILURE_TTL_MS)
+  })
+
+  it('模型真的坏了仍按 24 小时记', () => {
+    noteModelFailure('opencode', 'big-pickle', 'Model is unavailable')
+    const rec = listFreeFailures().find((r) => r.kind === 'model')
+    expect(rec!.until - rec!.at).toBe(24 * 60 * 60 * 1000)
+  })
+
+  it('isQuotaFailure 认得出额度类报错', () => {
+    expect(isQuotaFailure('[provider.free-limit] Free usage limit reached. Connect a provider to keep going.')).toBe(true)
+    expect(isQuotaFailure('[Error] Model is unavailable')).toBe(false)
+    expect(isQuotaFailure('')).toBe(false)
   })
 
   it('listFreeFailures 列出记录（带原因与过期时间），清除后为空', () => {
