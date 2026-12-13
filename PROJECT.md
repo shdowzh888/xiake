@@ -2129,6 +2129,32 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **未验证**：线上发布包在本机验到「安装 + 启动 + 强杀后恢复」，**退出确认框与优雅退出是在同一代码的本地编译包上验的**（线上包那轮收尾是强杀进程）；整包 sha512 没独立复算（改用 GitHub 侧 sha256 摘要 + `latest.yml` / API 大小三方一致 + Range 首字节探测代替）；macOS 包未签名，没在 macOS 上装过。
 
+---
+
+## v1.8.3 发版（2026-12-13）
+
+**内容**：整轮活动行按「轮」折叠 + 免费模型「额度用完」只记 1 小时 + 失败引导卡按时间归到出错的那一轮 + 内核离线时本地变更照样生效 + 新建对话失败时错误分类跟着本次错误走。
+
+**为什么单独发一版**：v1.8.2 的标签（`53bcabc`）之后又落了 7 个提交 —— 三条 BUG 修复（`8e65455`）、整轮活动行（`5480709`）、额度 TTL 与失败卡片归位（`dec0bc1`）—— 这些都不在 v1.8.2 的安装包里，要拿到这些修复必须发新版。
+
+**发版动作**：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 版本号 1.8.2 → 1.8.3 | `package.json` / `package-lock.json`（只动根版本两处，依赖里同名的 1.8.0 / 1.8.4 不动） |
+| README | 徽章 → v1.8.3；新增「V1.8.3」版本历史；下载表 5 行链接改指 v1.8.3；GitHub Release 提示链接改指 v1.8.3 |
+| 打包 | `npm run electron:build:win` → exit 0；产出 `release\Xiake-Setup-1.8.3-win-x64.exe`（108,923,643 字节）+ blockmap + `latest.yml` |
+| 本机安装 | 静默安装 `/S /D=D:\Xiake` → 安装器 **exit 0**；`xiake.exe` ProductVersion **1.8.3.0**；注册表「暇客 1.8.3」；`resources\app.asar` 哈希与 `release\win-unpacked` 产物**完全一致**（D03C4997…） |
+| 真机验证 | 启动 4 进程、`page did-finish-load` + `window ready-to-show`（无白屏）、内核宿主 387ms 起来、官方目录 118 个模型；CDP 断言侧栏版本标记 `v1.8.3`、整轮活动行 `["已完成 · 19 个工具"]`（一轮 19 个工具折成一行，不是 19 行） |
+| 质量门（本地 + CI） | typecheck 0 错 / lint 0 error、135 warnings / test 23 文件 334 passed、2 skipped |
+| 推 tag | `git tag -a v1.8.3` + `git push origin v1.8.3`（先把标签补到码云，workflow 走「已存在」分支跳过创建）+ `git push github v1.8.3` → 触发 `release.yml`（质量门 + 三平台构建 + GitHub Release）与 `gitee-release.yml`（码云发布页 + 源码归档） |
+
+**升级安装卡了两轮才通 —— 真因与陷阱 31 的更正**：
+
+第一次静默安装退出码 2（"Failed to uninstall old application files"）。按原陷阱 31 的说法「先把应用跑起来再装」**仍然失败** —— 跑着失败、不跑也失败。查清后是 electron-builder 卸载器的 `atomicRMDir`：`--updated` 路径下它要把安装目录里的文件逐个改名到 `$PLUGINSDIR\old-install`，**被占用的文件改不动就 Abort**（退出码非 0）→ 安装器重试 5 次后报「Failed to uninstall old application files」并以退出码 2 结束。占用者用 Restart Manager API（`RmGetList`）查出是 `D:\Xiake\resources\app.asar`，持有进程是 **MiniMax Code 自己**（PID 17012）—— 应用开不开都不影响。
+
+解法是绕开卸载步骤：旧版卸载器**不带 `--updated`** 跑一遍（走 `RMDir /r` 而不是 `atomicRMDir`，能清掉目录与注册表项，被占用的 asar 留着不碍事），随后安装器读不到 `UninstallString`、跳过卸载直接覆盖安装，exit 0；`CopyFiles` 能**原位覆盖**被占用的文件，装完的 asar 哈希与构建产物完全一致。陷阱 31 已按此更正（两种文件同时改，仍是同一 blob）。
+
 
 
 
