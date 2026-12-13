@@ -2275,6 +2275,37 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **顺带查清（用户问「装完为什么开始菜单里没有」）**：开始菜单与桌面快捷方式其实都建了 —— `%APPDATA%\Microsoft\Windows\Start Menu\Programs\暇客.lnk` 与 `C:\Users\ascoo\Desktop\暇客.lnk`，目标都是 `D:\Xiake\xiake.exe`。`build.nsis` 没显式写 `createStartMenuShortcut` / `createDesktopShortcut`，electron-builder 默认都为 `true`；`perMachine: false` 所以写的是**用户级**开始菜单，不在 `%ProgramData%` 那份。Win11 不会把新装程序自动固定到首屏，且显示名是中文「暇客」（「所有应用」里按拼音 xia 排），搜英文 `xiake` 未必命中 —— 这才是「找不到」的原因，不是没建。
 
+---
+
+## 消息排队：忙碌时发送走内核 session.inbox（2026-12-13，未发布）
+
+**背景**：内核 v2 早就带了 `session.inbox`（`prompt` 的 `delivery`、`inbox.list/cancel`、`session.inbox.*` 事件），界面这边一直没接：忙碌时 `MessageInput` 的提交守卫直接 `return`、textarea 还带 `disabled`，用户要么干等、要么按停止 —— 消息就丢了。本轮按「内核已有、界面缺」的薄接入原则补上。
+
+**行为**：忙碌时发送不再被丢，带 `delivery:'queue'` 进内核队列；当前这一轮跑完，内核自动把排队消息作为新一轮发出；输入框上方显示「排队中 N 条 · 当前回答结束后自动发送」，每条可单独取消。
+
+**改动**：
+
+- 主进程：`engine:session:prompt` 透传 `delivery`（只放行 `queue` / `steer`）；新增 `engine:session:inbox:list`（列表档 `requireHostForList`：不主动起宿主、失败抛错让渲染层保留旧值，沿用 17 / 22 口径）与 `engine:session:inbox:cancel`（宿主不在回 `{ok:false}`）
+- 引擎：排队发送不推进 `turnSentAt`、不起轮询，`catch` 也不回滚轮次状态；`dispatch` 收到 `session.status busy` 且当前不在轮询就重新起拍 —— 排队消息送达、定时任务、别的客户端发起的轮次都能回放内容
+- 归一化 `src/lib/engine/inbox.ts`：`{type, payload}` → `InboxItem`（合成类给固定文案、无 id 丢弃），列表与事件共用
+- store：`sessionInbox` + `refreshInbox`（宿主没就绪保留旧值、非 Agent 模式清残留）+ `cancelInboxItem`（失败写 `lastError`）；`sseHandlers` 接 `enqueued` / `delivered` / `cancelled` / `delivery.changed`
+- 界面：忙碌时不再 disable textarea、停止键与发送键并列、提示改「Enter 排队发送」、新增 `QueuedMessages` 排队条
+
+**真机验证**（dev 实例 + `deepseek/deepseek-flash` 制造 40 秒忙碌轮）：
+
+| 路径 | 结果 |
+| --- | --- |
+| 忙碌发送 | `delivery=queue`、`inbox list raw=1`，排队条出现 |
+| 自动投递 | 这一轮工具跑完后排队消息作为新一轮自动发出，条自行消失 |
+| 单条取消 | 点 × 后条消失，且这轮结束后该消息没有被投递 |
+
+移除探针后的最终构建又跑了一轮「入队 + 取消」，结果一致。typecheck 0 错、lint 0 error / 142 warnings、vitest 363 passed / 2 skipped（较改动前 +23 例）。
+
+**两个真机才暴露的点**：① textarea 带 `disabled={isBusy}`，忙时打不了字 —— 排队入口等于不存在（已删掉该属性）；② 排队条约 3 秒才出现，探针实测内核 `prompt` 收下排队消息就要 2.4–3.3 秒（`session.inbox.enqueued` 与 prompt 返回同一毫秒），普通发送同样 2.4–2.9 秒，属内核 admission 延迟，不在本轮范围。
+
+**下一项**：检查点回滚（`session.revert.stage/commit/clear`）未开工。
+
+
 
 
 
