@@ -11,6 +11,7 @@ import {
   listFreeFailures,
   clearFreeFailures,
   isQuotaFailure,
+  quotaFailureTtl,
   QUOTA_FAILURE_TTL_MS,
 } from './freeModelState'
 
@@ -219,7 +220,7 @@ describe('失败记忆', () => {
     expect(freeModelsAvailable()).toBe(true)
   })
 
-  // 额度用完是所有免费模型共享的：模型没坏，记 24 小时等于当天剩下的时间全拉黑
+  // 额度用完不等于「模型坏了」：模型没坏，记 24 小时等于当天剩下的时间全拉黑
   it('额度用完只记 1 小时，不按 24 小时拉黑', () => {
     noteModelFailure('opencode', 'deepseek-v4.1-flash-free', 'Free usage limit reached', QUOTA_FAILURE_TTL_MS)
     const rec = listFreeFailures().find((r) => r.kind === 'model')
@@ -237,6 +238,21 @@ describe('失败记忆', () => {
     expect(isQuotaFailure('[provider.free-limit] Free usage limit reached. Connect a provider to keep going.')).toBe(true)
     expect(isQuotaFailure('[Error] Model is unavailable')).toBe(false)
     expect(isQuotaFailure('')).toBe(false)
+  })
+
+  it('quotaFailureTtl 用内核给的 retryAfterMs（17.8 小时）', () => {
+    expect(quotaFailureTtl(64020000)).toBe(64020000)
+  })
+
+  it('quotaFailureTtl 裁剪到 [5 分钟, 24 小时]', () => {
+    expect(quotaFailureTtl(1000)).toBe(5 * 60 * 1000)
+    expect(quotaFailureTtl(48 * 3600 * 1000)).toBe(24 * 3600 * 1000)
+  })
+
+  it('quotaFailureTtl 取不到 retryAfterMs 时兜底 1 小时', () => {
+    expect(quotaFailureTtl(undefined)).toBe(QUOTA_FAILURE_TTL_MS)
+    expect(quotaFailureTtl(0)).toBe(QUOTA_FAILURE_TTL_MS)
+    expect(quotaFailureTtl(Number.NaN)).toBe(QUOTA_FAILURE_TTL_MS)
   })
 
   it('listFreeFailures 列出记录（带原因与过期时间），清除后为空', () => {

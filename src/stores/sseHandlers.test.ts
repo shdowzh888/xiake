@@ -258,12 +258,102 @@ describe('permission.*', () => {
   })
 })
 
-// session.error：额度用完是所有免费模型共享的 → 模型失败只记 1 小时；
+// 失败记账：模型以内核失败消息自带的 model 为准（不是界面当前选中的模型）；
+// 额度类（429 / provider.free-limit）用内核给的 retryAfterMs 当 TTL，只拉黑实际失败的那个模型
+describe('失败记账（内核失败消息自带 model）', () => {
+  afterEach(() => clearFreeFailures())
+
+  function failedInfo(over: Record<string, unknown> = {}) {
+    const now = Date.now()
+    return {
+      id: 'm-fail',
+      sessionID: SID,
+      role: 'assistant',
+      time: { created: now, completed: now },
+      agent: 'build',
+      model: { providerID: 'opencode', modelID: 'mimo-v2.6-flash-free' },
+      error: {
+        name: 'provider.free-limit',
+        message: 'Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going.',
+        data: { status: 429, retryAfterMs: 64020000 },
+      },
+      ...over,
+    }
+  }
+
+  it('记在失败消息自己的模型上，不是界面当前选中的模型', () => {
+    // 2026-12-13 实测的坑：真正失败的是 mimo，却把用户自己的 DeepSeek 模型记成了「额度用完」
+    const state = makeState({ currentProvider: 'deepseek', currentModel: 'deepseek-flash' })
+    handleMessageUpdated(state, payload({ sessionID: SID, info: failedInfo() }))
+    const recs = listFreeFailures().filter((r) => r.kind === 'model')
+    expect(recs).toHaveLength(1)
+    expect(recs[0].key).toBe('opencode/mimo-v2.6-flash-free')
+  })
+
+  it('额度类用内核给的 retryAfterMs 当 TTL（17.8 小时）', () => {
+    const state = makeState({})
+    handleMessageUpdated(state, payload({ sessionID: SID, info: failedInfo() }))
+    const rec = listFreeFailures().find((r) => r.kind === 'model')
+    expect(rec!.until - rec!.at).toBe(64020000)
+  })
+
+  it('额度类不再全局拉黑所有免费模型（只做 1 分钟短冷却）', () => {
+    const state = makeState({})
+    handleMessageUpdated(state, payload({ sessionID: SID, info: failedInfo() }))
+    const quota = listFreeFailures().find((r) => r.kind === 'quota')
+    expect(quota).toBeTruthy()
+    expect(quota!.until - Date.now()).toBeLessThanOrEqual(60 * 1000)
+  })
+
+  it('用户自己的 provider 撞到同名文案 → 不记模型黑名单（不误伤付费模型）', () => {
+    const state = makeState({})
+    handleMessageUpdated(
+      state,
+      payload({
+        sessionID: SID,
+        info: failedInfo({ model: { providerID: 'deepseek', modelID: 'deepseek-flash' } }),
+      }),
+    )
+    expect(listFreeFailures().filter((r) => r.kind === 'model')).toHaveLength(0)
+  })
+
+  it('模型真的坏了（非额度类）→ 仍记 24 小时', () => {
+    const state = makeState({})
+    handleMessageUpdated(
+      state,
+      payload({
+        sessionID: SID,
+        info: failedInfo({
+          model: { providerID: 'opencode', modelID: 'big-pickle' },
+          error: { name: 'Error', message: 'Model is unavailable' },
+        }),
+      }),
+    )
+    const rec = listFreeFailures().find((r) => r.kind === 'model')
+    expect(rec!.key).toBe('opencode/big-pickle')
+    expect(rec!.until - rec!.at).toBe(24 * 60 * 60 * 1000)
+  })
+
+  it('回填历史的旧失败不重新拉黑模型', () => {
+    const old = Date.now() - 10 * 60 * 1000
+    const state = makeState({})
+    handleMessageUpdated(
+      state,
+      payload({
+        sessionID: SID,
+        info: failedInfo({ time: { created: old, completed: old } }),
+      }),
+    )
+    expect(listFreeFailures().filter((r) => r.kind === 'model')).toHaveLength(0)
+  })
+})
+
+// session.error：只管界面提示（错误进会话历史，失败引导卡按轮次归属后留在失败的那一轮）
 // 错误进会话历史（数组），失败引导卡按轮次归属后留在失败的那一轮
 describe('session.error', () => {
   afterEach(() => clearFreeFailures())
 
-  it('额度用完 → 模型失败只记 1 小时（不按 24 小时拉黑）', () => {
+  it('额度用完 → 错误进会话历史（记账不在这里做，见下面的「失败记账」）', () => {
     const state = makeState({ currentProvider: 'opencode', currentModel: 'deepseek-v4.1-flash-free' })
     const u = handleSessionError(
       state,
@@ -272,24 +362,8 @@ describe('session.error', () => {
         error: { name: 'ProviderAuthError', data: { message: 'Free usage limit reached. Connect a provider to keep going.' } },
       }),
     )
-    const rec = listFreeFailures().find((r) => r.kind === 'model')
-    expect(rec).toBeTruthy()
-    expect(rec!.until - rec!.at).toBe(60 * 60 * 1000)
     expect(u?.sessionErrors?.[SID]).toHaveLength(1)
     expect(u?.sessionErrors?.[SID][0].category).toBe('quota-exhausted')
-  })
-
-  it('模型真的坏了 → 仍记 24 小时', () => {
-    const state = makeState({ currentProvider: 'opencode', currentModel: 'big-pickle' })
-    handleSessionError(
-      state,
-      payload({
-        sessionID: SID,
-        error: { name: 'Error', data: { message: 'Model is unavailable' } },
-      }),
-    )
-    const rec = listFreeFailures().find((r) => r.kind === 'model')
-    expect(rec!.until - rec!.at).toBe(24 * 60 * 60 * 1000)
   })
 
   it('错误进会话历史（追加，不覆盖）', () => {

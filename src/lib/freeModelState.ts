@@ -22,12 +22,39 @@ const FAILURE_TTL_MS = 24 * 60 * 60 * 1000
 const FREE_RETRY_MS = 60 * 60 * 1000
 
 /**
+ * 「免费模型整体先别用」的短冷却（默认 1 分钟）。
+ *
+ * 它**不是**「今日额度用完」闸门：Zen 的额度是按模型 / 凭据限的，撞了 429 换一个免费模型
+ * 通常就能继续（opencode 客户端实测：撞完自动换模型立刻跑通）。这个闸门只防
+ * 「内核还没回放出失败消息、缺省模型又立刻选中同一个刚失败的模型」这种瞬时重复。
+ */
+const FREE_GLOBAL_COOLDOWN_MS = 60 * 1000
+
+/**
  * 额度用完的失败记忆只留 1 小时。
  *
  * 额度是所有免费模型共享的，模型本身没坏 —— 记 24 小时等于把当天剩下的
  * 时间都拉黑：额度早就重置了也不让再试，用户以为「免费模型被下架了」。
  */
 export const QUOTA_FAILURE_TTL_MS = FREE_RETRY_MS
+
+/** 额度类失败记录的上下限：低于 5 分钟没意义（马上就恢复），高于 24 小时不如删掉重来 */
+const QUOTA_MIN_TTL_MS = 5 * 60 * 1000
+const QUOTA_MAX_TTL_MS = 24 * 60 * 60 * 1000
+
+/**
+ * 撞到额度 / 限流（429）后，这个模型要避开多久。
+ *
+ * 内核在 provider.free-limit 错误里带 `retryAfterMs` —— 那是 Zen 给的「多久后恢复」
+ * （本机实测两档：17.8 小时、7.5–8.5 小时，都是免费额度重置窗口）。用内核的值最准；
+ * 取不到就用 1 小时兜底，并裁剪到 [5 分钟, 24 小时]。
+ */
+export function quotaFailureTtl(retryAfterMs?: number): number {
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.min(Math.max(retryAfterMs, QUOTA_MIN_TTL_MS), QUOTA_MAX_TTL_MS)
+  }
+  return QUOTA_FAILURE_TTL_MS
+}
 
 interface FailureEntry {
   /** 原始报错（截断），设置页里给人看 */
@@ -104,8 +131,8 @@ export async function initFreeModelState(): Promise<void> {
   return hydrating
 }
 
-export function markFreeModelsUnavailable(): void {
-  freeUnavailableUntil = Date.now() + FREE_RETRY_MS
+export function markFreeModelsUnavailable(ttlMs: number = FREE_GLOBAL_COOLDOWN_MS): void {
+  freeUnavailableUntil = Date.now() + ttlMs
   persist()
 }
 
@@ -195,7 +222,7 @@ export function listFreeFailures(): FreeFailureRecord[] {
   for (const [key, e] of failedModels) out.push({ kind: 'model', key, raw: e.raw, at: e.at, until: e.until })
   for (const [key, e] of failedProviders) out.push({ kind: 'provider', key, raw: e.raw, at: e.at, until: e.until })
   if (freeUnavailableUntil > Date.now()) {
-    out.push({ kind: 'quota', key: '免费额度', raw: '所有免费模型共享的额度已用完', at: 0, until: freeUnavailableUntil })
+    out.push({ kind: 'quota', key: '免费额度', raw: '刚有免费模型撞上限流 / 额度，先换个模型', at: 0, until: freeUnavailableUntil })
   }
   return out.sort((a, b) => a.until - b.until)
 }

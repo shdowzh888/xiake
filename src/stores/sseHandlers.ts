@@ -14,10 +14,13 @@ import {
   markFreeModelsUnavailable,
   noteModelFailure,
   noteProviderFailure,
-  QUOTA_FAILURE_TTL_MS,
+  quotaFailureTtl,
 } from '@/lib/freeModelState'
 
 // ── 辅助：按 messageID 索引消息，避免 .map 遍历 ──
+
+/** 只有「最近 5 分钟内」发生的失败才记进失败记忆（回填历史的旧失败不算） */
+const FAILURE_RECORD_WINDOW_MS = 5 * 60 * 1000
 
 interface MessageIndex {
   index: number
@@ -185,12 +188,62 @@ export function handlePartRemoved(
   return { messages: { ...state.messages, [sessionID]: newMsgs } }
 }
 
+/** 内核失败消息上我们关心的那几个字段 */
+interface FailedMessageInfo {
+  model?: { providerID?: string; modelID?: string }
+  error?: { name?: string; message?: string; data?: Record<string, unknown> }
+  time?: { created?: number; completed?: number }
+}
+
+/**
+ * 记一次失败：模型以**内核消息自带的 model** 为准。
+ *
+ * 原来在 session.error 事件里用「界面当前选中的模型」记 —— 用户在失败后手动换了模型、
+ * 或内核自己 fallback 到了别的模型，就会把无辜的模型拉黑。2026-12-13 实测就是这个坑：
+ * 真正失败的是 `opencode/mimo-v2.6-flash-free`，却被记到用户自己的
+ * `deepseek/deepseek-flash` 名下（付费模型被「免费额度用完」误伤）。
+ *
+ * 额度类（429 / provider.free-limit）的处理：
+ * - TTL 用内核给的 `retryAfterMs`（Zen 告诉客户端多久后恢复），没有就 1 小时兜底；
+ * - 只拉黑**实际失败的那个模型**，不再全局拉黑所有免费模型 —— Zen 的额度按模型 / 凭据限，
+ *   换个免费模型通常就能继续（opencode 客户端实测：撞完自动换模型立刻跑通）；
+ * - 非 opencode provider（用户自己的 Key）撞到同名文案时不记模型黑名单，别误伤付费模型。
+ */
+function recordModelFailure(info: FailedMessageInfo): void {
+  const providerID = info?.model?.providerID
+  const modelID = info?.model?.modelID
+  if (!providerID || !modelID) return
+  const errName = typeof info?.error?.name === 'string' ? info.error.name : 'Error'
+  const errMsg = typeof info?.error?.message === 'string' ? info.error.message : ''
+  const raw = `[${errName}] ${errMsg}`.trim()
+  const status = typeof info?.error?.data?.status === 'number' ? info.error.data.status : undefined
+  const retryAfterMs =
+    typeof info?.error?.data?.retryAfterMs === 'number' ? info.error.data.retryAfterMs : undefined
+  const quota = status === 429 || /free-limit|freeusage|usage limit|quota/i.test(raw)
+  if (quota && providerID !== 'opencode') return
+  noteModelFailure(providerID, modelID, raw, quota ? quotaFailureTtl(retryAfterMs) : undefined)
+  if (quota) {
+    // 短冷却：只防「内核还没回放出失败消息、缺省模型又立刻选中同一个」这种瞬时重复
+    markFreeModelsUnavailable()
+  } else if (/provider\.auth|api key has expired|not available in your country|request not allowed/i.test(raw)) {
+    // 凭据坏了：这个 Provider 下的模型会一起失效，别一个个试
+    noteProviderFailure(providerID, raw)
+  }
+}
+
 export function handleMessageUpdated(
   state: ChatState,
   payload: SSEEventPayload,
 ): Partial<ChatState> | null {
   const { sessionID, info } = payload.properties as any
   if (!sessionID || !info) return null
+
+  // 这轮失败了？失败模型以消息自带的 model 为准（见 recordModelFailure 的说明）
+  if (info.role === 'assistant' && info.error) {
+    // 只认「刚发生」的失败：回填历史里的旧失败不该把模型重新拉黑
+    const done = info.time?.completed ?? info.time?.created ?? 0
+    if (Date.now() - done < FAILURE_RECORD_WINDOW_MS) recordModelFailure(info)
+  }
 
   const sessionMsgs = state.messages[sessionID] || []
   const existingIndex = sessionMsgs.findIndex(m => m.info.id === info.id)
@@ -313,23 +366,11 @@ export function handleSessionError(
     (p: any) => p.type === 'file' && typeof p.mime === 'string' && p.mime.startsWith('image/'),
   )
   const translated = translateModelError(raw, { hasImage })
-  // 记住这次撞的墙，缺省模型自动挑选时避开：
-  // 额度用完是所有免费模型共享的（模型本身没坏）→ 只记 1 小时，
-  // 记 24 小时会把当天剩下的时间都拉黑，额度重置了也不让再试；
-  // 其余失败（地区限制、上游不可用等）按模型记 24 小时
-  const quotaExhausted = translated.category === 'quota-exhausted'
-  noteModelFailure(
-    state.currentProvider,
-    state.currentModel,
-    raw,
-    quotaExhausted ? QUOTA_FAILURE_TTL_MS : undefined,
-  )
-  if (quotaExhausted) {
-    markFreeModelsUnavailable()
-  } else if (/provider\.auth|api key has expired|not available in your country|request not allowed/i.test(raw)) {
-    // 凭据坏了：这个 Provider 下的免费模型会一起失效，别一个个试
-    noteProviderFailure(state.currentProvider, raw)
-  }
+  // 失败「记账」不在这里做：session.error 事件里没有「实际失败的模型」，
+  // 用界面当前选中的模型记会记错对象 —— 用户在失败后换了模型、或内核自己 fallback 过，
+  // 就会把无辜的模型拉黑（2026-12-13 实测：真正失败的是 opencode/mimo-v2.6-flash-free，
+  // 却被记到用户自己的 deepseek/deepseek-flash 名下，付费模型被「免费额度」误伤）。
+  // 记账挪到 handleMessageUpdated：内核的失败消息自带 model，用它才准。
   const info = toErrorInfo(translated, sid ?? null)
   return {
     lastError: formatTranslatedError(translated),

@@ -140,6 +140,18 @@ export function mapV2Message(m: any, sessionID: string): MessageWithParts | null
         : { providerID: '', modelID: '' },
       tokens: m.tokens,
       cost: m.cost,
+      // 失败消息自带 error：带上来才知道「这一轮是哪个模型失败的」。
+      // v2 的形状是 { type, message, status, retryAfterMs }，归一成 MessageError。
+      error: m.error
+        ? {
+            name: typeof m.error.type === 'string' ? m.error.type : 'Error',
+            message: typeof m.error.message === 'string' ? m.error.message : '',
+            data: {
+              ...(typeof m.error.status === 'number' ? { status: m.error.status } : {}),
+              ...(typeof m.error.retryAfterMs === 'number' ? { retryAfterMs: m.error.retryAfterMs } : {}),
+            },
+          }
+        : undefined,
     },
     parts: [...fileParts, ...parts],
   } as unknown as MessageWithParts
