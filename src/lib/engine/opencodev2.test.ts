@@ -23,6 +23,8 @@ const h = vi.hoisted(() => {
       return {}
     }),
     sessionMessages: vi.fn(async () => state.messages),
+    sessionInboxList: vi.fn(async () => [] as unknown[]),
+    sessionInboxCancel: vi.fn(async (): Promise<{ ok: boolean; error?: string }> => ({ ok: true })),
     setAuth: vi.fn(async () => ({ ok: true })),
     onEvent: vi.fn((cb: (payload: Ev) => void) => {
       state.pushEvent = cb
@@ -71,6 +73,10 @@ beforeEach(() => {
   h.state.promptFails = false
   h.api.sessionMessages.mockClear()
   h.api.sessionPrompt.mockClear()
+  h.api.sessionInboxList.mockClear()
+  h.api.sessionInboxCancel.mockClear()
+  h.api.sessionInboxList.mockResolvedValue([])
+  h.api.sessionInboxCancel.mockResolvedValue({ ok: true })
   engine = new OpencodeV2Engine()
   engine.connect({})
   onIdle = vi.fn<Handler>()
@@ -403,5 +409,75 @@ describe('mapV2Message', () => {
       S,
     )!
     expect(m.parts).toEqual([])
+  })
+})
+
+// ── 消息排队（session.inbox）──
+
+describe('消息排队', () => {
+  it("delivery: 'queue' 透传给内核，且不启动轮询（排队不等于新的一轮）", async () => {
+    await engine.sendMessage(S, [{ type: 'text', text: '排队' }], { delivery: 'queue' })
+    expect(h.api.sessionPrompt).toHaveBeenCalledWith(expect.objectContaining({ sessionID: S, delivery: 'queue' }))
+    // 关键：没有新轮次就不该开始回放，否则当前这一轮的 idle 会被当成本轮收尾
+    expect(h.api.sessionMessages).not.toHaveBeenCalled()
+    await advance(5000)
+    expect(onIdle).not.toHaveBeenCalled()
+  })
+
+  it('普通发送不带 delivery，并照旧起轮询', async () => {
+    await engine.sendMessage(S, [{ type: 'text', text: 'hi' }])
+    const arg = (h.api.sessionPrompt.mock.calls[0] as unknown[])[0] as Record<string, unknown>
+    expect(arg.delivery).toBeUndefined()
+    expect(h.api.sessionMessages).toHaveBeenCalledTimes(1)
+  })
+
+  it('listInbox 归一化内核条目（丢弃没有 id 的坏条目）', async () => {
+    h.api.sessionInboxList.mockResolvedValueOnce([
+      { id: 'i1', sessionID: S, type: 'user', delivery: 'queue', time: { created: 5 }, payload: { text: '排队的话' } },
+      { type: 'user', payload: { text: '没有 id' } },
+    ])
+    const items = await engine.listInbox(S)
+    expect(h.api.sessionInboxList).toHaveBeenCalledWith(S)
+    expect(items).toEqual([
+      { id: 'i1', sessionID: S, text: '排队的话', delivery: 'queue', fileCount: 0, createdAt: 5 },
+    ])
+  })
+
+  it('cancelInbox：内核拒绝回 ok:false，抛错也收成 ok:false 不外泄', async () => {
+    h.api.sessionInboxCancel.mockResolvedValueOnce({ ok: false, error: 'nope' })
+    expect(await engine.cancelInbox(S, 'i1')).toEqual({ ok: false, error: 'nope' })
+
+    h.api.sessionInboxCancel.mockRejectedValueOnce(new Error('boom'))
+    expect(await engine.cancelInbox(S, 'i1')).toEqual({ ok: false, error: 'boom' })
+
+    h.api.sessionInboxCancel.mockResolvedValueOnce({ ok: true })
+    expect(await engine.cancelInbox(S, 'i1')).toEqual({ ok: true })
+  })
+
+  it('排队消息送达（外部开启新一轮）会让轮询重新起拍，并在本轮 idle 后收尾', async () => {
+    // 第一轮：跑完即收尾，轮询停止
+    const t0 = Date.now()
+    await engine.sendMessage(S, [{ type: 'text', text: 'first' }])
+    h.state.messages = [
+      msg('assistant', t0 + 10, { content: [{ type: 'text', text: 'a1' }] }),
+      msg('idle', t0 + 20, { outcome: 'succeeded' }),
+    ]
+    await advance(2000)
+    expect(onIdle).toHaveBeenCalledTimes(1)
+    const callsAfterFirst = h.api.sessionMessages.mock.calls.length
+
+    // 排队消息送达：内核只发 session.status busy，没有走 sendMessage
+    h.state.pushEvent?.({ type: 'session.status', properties: { sessionID: S, status: { type: 'busy' } } })
+    await advance(0)
+    expect(h.api.sessionMessages.mock.calls.length).toBeGreaterThan(callsAfterFirst)
+
+    const t1 = Date.now()
+    h.state.messages = [
+      ...h.state.messages,
+      msg('user', t1 + 1, { text: 'queued' }),
+      msg('idle', t1 + 50, { outcome: 'succeeded' }),
+    ]
+    await advance(2000)
+    expect(onIdle).toHaveBeenCalledTimes(2)
   })
 })

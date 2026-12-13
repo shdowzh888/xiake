@@ -10,6 +10,8 @@ const engineMock = vi.hoisted(() => ({
   isConnected: false,
   createSession: vi.fn(() => Promise.resolve({ id: 'sess-1', title: 't', time: { updated: 0 } })),
   sendMessage: vi.fn(() => Promise.resolve()),
+  listInbox: vi.fn((): Promise<any[]> => Promise.resolve([])),
+  cancelInbox: vi.fn((): Promise<{ ok: boolean; error?: string }> => Promise.resolve({ ok: true })),
   abortSession: vi.fn(() => Promise.resolve()),
   setAuth: vi.fn(() => Promise.resolve()),
   on: vi.fn(() => () => {}),
@@ -101,6 +103,9 @@ describe('内核在线时的发送路径', () => {
       currentProvider: 'openai',
       currentModel: 'gpt-4o',
       lastError: null,
+      // 忙态会跨用例残留：上个用例留下的 busy 会让这里的发送被当成排队（见下一条用例）
+      sessionStatus: {},
+      sessionInbox: {},
     })
     engineMock.isConnected = true
     engineMock.sendMessage.mockResolvedValue(undefined)
@@ -139,6 +144,21 @@ describe('内核在线时的发送路径', () => {
 
     release()
     await sending
+    expect(useChatStore.getState().sessionStatus['sess-1']).toEqual({ type: 'busy' })
+  })
+
+  it('忙碌时发送 → 走内核队列（delivery: queue），失败也不抹掉正在跑的忙态', async () => {
+    useChatStore.setState({ sessionStatus: { 'sess-1': { type: 'busy' } } })
+    await useChatStore.getState().sendMessage('排队')
+    expect(engineMock.sendMessage).toHaveBeenCalledWith(
+      'sess-1',
+      expect.anything(),
+      expect.objectContaining({ delivery: 'queue' }),
+    )
+
+    // 排队失败：这一轮还在跑，不能把忙态恢复成空闲
+    engineMock.sendMessage.mockRejectedValueOnce(new Error('boom'))
+    await useChatStore.getState().sendMessage('再排一条')
     expect(useChatStore.getState().sessionStatus['sess-1']).toEqual({ type: 'busy' })
   })
 
@@ -203,5 +223,68 @@ describe('直连 fallback 模式下的停止', () => {
 
     release()
     await sending
+  })
+})
+
+describe('消息队列（inbox）', () => {
+  const inboxItem = {
+    id: 'i1',
+    sessionID: 'sess-1',
+    text: '排队的话',
+    delivery: 'queue' as const,
+    fileCount: 0,
+    createdAt: 1,
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useChatStore.setState({
+      serverState: { status: 'ready', port: 0, password: '', mode: 'opencode-v2' },
+      currentSessionID: 'sess-1',
+      currentProvider: 'openai',
+      currentModel: 'gpt-4o',
+      lastError: null,
+      sessionStatus: {},
+      sessionInbox: {},
+    })
+    engineMock.isConnected = true
+    engineMock.listInbox.mockResolvedValue([])
+    engineMock.cancelInbox.mockResolvedValue({ ok: true })
+  })
+
+  it('切换会话时拉取该会话的队列', async () => {
+    engineMock.listInbox.mockResolvedValueOnce([inboxItem])
+    useChatStore.getState().setCurrentSession('sess-1')
+    await vi.waitFor(() => expect(useChatStore.getState().sessionInbox['sess-1']).toHaveLength(1))
+    expect(engineMock.listInbox).toHaveBeenCalledWith('sess-1')
+  })
+
+  it('宿主没就绪时保留上一次的队列，不清空', async () => {
+    useChatStore.setState({ sessionInbox: { 'sess-1': [inboxItem] } })
+    engineMock.listInbox.mockRejectedValueOnce(new Error('内核宿主未就绪'))
+    await useChatStore.getState().refreshInbox('sess-1')
+    expect(useChatStore.getState().sessionInbox['sess-1']).toEqual([inboxItem])
+  })
+
+  it('非 Agent 模式：清掉残留队列，不去打扰内核', async () => {
+    useChatStore.setState({
+      serverState: { status: 'disconnected' },
+      sessionInbox: { 'sess-1': [inboxItem] },
+    })
+    await useChatStore.getState().refreshInbox('sess-1')
+    expect(useChatStore.getState().sessionInbox['sess-1']).toBeUndefined()
+    expect(engineMock.listInbox).not.toHaveBeenCalled()
+  })
+
+  it('取消失败写 lastError 且保留条目；成功后移除', async () => {
+    useChatStore.setState({ sessionInbox: { 'sess-1': [inboxItem] } })
+    engineMock.cancelInbox.mockResolvedValueOnce({ ok: false, error: 'host not running' })
+    await useChatStore.getState().cancelInboxItem('sess-1', 'i1')
+    expect(useChatStore.getState().sessionInbox['sess-1']).toHaveLength(1)
+    expect(useChatStore.getState().lastError).toContain('取消排队失败')
+
+    // 第二次按默认 mock（ok:true）→ 条目移除
+    await useChatStore.getState().cancelInboxItem('sess-1', 'i1')
+    expect(useChatStore.getState().sessionInbox['sess-1']).toEqual([])
   })
 })

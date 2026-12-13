@@ -29,6 +29,7 @@ import ChatToolsMenu from './ChatToolsMenu'
 import SkillMentionMenu from './SkillMentionMenu'
 import ProjectPicker from '@/components/ui/ProjectPicker'
 import TodoPanel from '@/components/ChatView/TodoPanel'
+import QueuedMessages from './QueuedMessages'
 import { IMAGE_ATTACH_EVENT, type ImageAttachDetail } from '@/components/ChatView/ImageGenDialog'
 
 // 空数组常量：zustand selector 返回值需保持引用稳定，否则每次渲染返回新 [] 触发无限重渲染
@@ -205,7 +206,8 @@ export default function MessageInput() {
   const handleSubmit = () => {
     const hasText = text.trim().length > 0
     const hasAtt = attachments.length > 0
-    if ((!hasText && !hasAtt) || isBusy) return
+    // 忙碌时也允许发送：走内核队列，等这一轮结束自动发出（chatFlow.sendViaAgent 按忙态加 delivery）
+    if (!hasText && !hasAtt) return
     // Agent 模式必须有工作目录：没有就先把项目选出来，别把会话悄悄建在应用安装目录
     if (isAgentMode && !currentSessionID && !activeProject && !lastProjectDirectory) {
       addToast('先选择项目目录，再发送消息', 'info')
@@ -315,6 +317,8 @@ export default function MessageInput() {
       <div className="mc-reading-col">
         {/* todo 清单：停靠在输入框正上方（没有 todo 时组件自身不渲染）*/}
         <TodoPanel />
+        {/* 排队消息：忙碌时发出的消息在这里等这一轮结束（没有排队时不渲染）*/}
+        <QueuedMessages />
         <div
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
@@ -349,7 +353,7 @@ export default function MessageInput() {
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder="发消息…"
-              disabled={isBusy}
+              // 忙碌时不禁用：允许先打字，回车进内核队列（见 handleSubmit / chatFlow）
               className="w-full bg-transparent text-sm text-mc-text placeholder:text-mc-text-muted/80 resize-none outline-none no-scrollbar min-h-[24px] max-h-[160px] leading-[1.65] py-1"
               rows={1}
             />
@@ -409,12 +413,12 @@ export default function MessageInput() {
 
             {/* 快捷键提示从占位文字挪到这里：有内容时不消失，也不把占位文字拉得老长 */}
             <div className="flex-1 min-w-0 px-2 text-2xs text-mc-text-muted/80 truncate text-center select-none">
-              Enter 发送 · Shift + Enter 换行
+              {isBusy ? 'Enter 排队发送 · Shift + Enter 换行' : 'Enter 发送 · Shift + Enter 换行'}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
               <ModelPicker variant="compact" />
-              {isBusy ? (
+              {isBusy && (
                 <button
                   onClick={abortSession}
                   className="mc-press w-8 h-8 flex items-center justify-center rounded-full bg-mc-elevated text-mc-text hover:bg-mc-border cursor-pointer"
@@ -422,18 +426,17 @@ export default function MessageInput() {
                 >
                   <Square size={11} className="fill-current" />
                 </button>
-              ) : (
-                <button
-                  onClick={handleSubmit}
-                  disabled={!canSend}
-                  className={`mc-press w-8 h-8 flex items-center justify-center rounded-full cursor-pointer disabled:cursor-default ${
-                    canSend ? 'mc-cta' : 'bg-mc-elevated text-mc-text-muted/50'
-                  }`}
-                  title="发送"
-                >
-                  <Send size={15} strokeWidth={2.25} />
-                </button>
               )}
+              <button
+                onClick={handleSubmit}
+                disabled={!canSend}
+                className={`mc-press w-8 h-8 flex items-center justify-center rounded-full cursor-pointer disabled:cursor-default ${
+                  canSend ? 'mc-cta' : 'bg-mc-elevated text-mc-text-muted/50'
+                }`}
+                title={isBusy ? '排队发送：当前回答结束后自动发出' : '发送'}
+              >
+                <Send size={15} strokeWidth={2.25} />
+              </button>
             </div>
           </div>
 

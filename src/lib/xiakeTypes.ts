@@ -667,6 +667,22 @@ export type SessionStatusInfo =
   | { type: 'busy'; message?: string }
   | { type: 'retry'; attempt: number; message: string; next: number }
 
+/**
+ * 内核消息队列（session.inbox）里的一条待发消息。
+ * 内核条目是 union（user / synthetic / compaction / move），这里只保留界面要用的字段。
+ */
+export interface InboxItem {
+  id: string
+  sessionID: string
+  /** 正文（合成类条目归一成固定文案，不会是空串） */
+  text: string
+  /** queue = 当前回答结束后再发；steer = 插队 */
+  delivery: 'steer' | 'queue'
+  /** 附件数：界面只显示「+N 个附件」，不展开列表 */
+  fileCount: number
+  createdAt: number
+}
+
 export interface SessionDiffPayload {
   type: 'session.diff'
   properties: {

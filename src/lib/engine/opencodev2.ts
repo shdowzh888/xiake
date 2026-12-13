@@ -9,8 +9,10 @@
 // - 附件：prompt 的 files 参数已接通（data: / file: URL）；回读时把消息的 files[] 映射成 file part
 
 import type { EngineClient, EngineConnectOptions, EngineSendMessageOptions } from './types'
+import { normalizeInboxList } from './inbox'
 import type {
   SessionInfo,
+  InboxItem,
   MessageWithParts,
   PartInput,
   SkillInfo,
@@ -128,6 +130,15 @@ export class OpencodeV2Engine implements EngineClient {
       this.turnDone.add(sid)
       // 叫醒正在等间隔的轮询：收尾信号到了就该立刻补拍，不必等下一拍
       this.wakeups.get(sid)?.()
+    }
+    // 外部开启的新一轮（排队消息送达 / 定时任务 / 另一个客户端）：上一轮结束时轮询已停，
+    // 这里重新起拍，否则这一轮的内容没人回放，界面一直停在上一轮结尾
+    const status = (payload.properties as any)?.status
+    if (sid && status?.type === 'busy' && !this.polling.has(sid)) {
+      this.turnDone.delete(sid)
+      this.turnSentAt.set(sid, Date.now())
+      this.polling.add(sid)
+      void this.pollMessages(sid)
     }
     const typeHandlers = this.handlers.get(payload.type)
     if (typeHandlers) {
@@ -444,10 +455,12 @@ export class OpencodeV2Engine implements EngineClient {
       .map((p: any) => ({ uri: p.url as string, name: typeof p.filename === 'string' ? p.filename : undefined }))
     // 先记下本轮时刻再发：idle 行只可能晚于这一刻创建，上一轮遗留的 idle 行因此被忽略。
     // 发送失败则恢复原值，别让仍在运行的上一轮轮询认错轮次
-    const prevSentAt = this.turnSentAt.get(sessionID)
-    const wasDone = this.turnDone.delete(sessionID)
-    const sentAt = Date.now()
-    this.turnSentAt.set(sessionID, sentAt)
+    // 排队消息（delivery: 'queue'）不开启新一轮：内核只是把它放进 inbox，等当前这一轮跑完才发。
+    // 这时不能推进 turnSentAt、也不能起轮询 —— 否则当前这一轮的 idle 行会被误当成排队消息那一轮的收尾
+    const queued = opts?.delivery === 'queue'
+    const prevSentAt = queued ? undefined : this.turnSentAt.get(sessionID)
+    const wasDone = queued ? false : this.turnDone.delete(sessionID)
+    if (!queued) this.turnSentAt.set(sessionID, Date.now())
     try {
       await this.api().sessionPrompt({
         sessionID,
@@ -456,14 +469,18 @@ export class OpencodeV2Engine implements EngineClient {
         model: opts?.model ? { providerID: opts.model.providerID, modelID: opts.model.modelID } : undefined,
         // @ 提及的技能：只带 id（mention 可选，文本里的 @name 才是模型真正看到的）
         skills: opts?.skills?.length ? opts.skills.map((s) => ({ id: s.id })) : undefined,
+        delivery: opts?.delivery,
       })
     } catch (e) {
-      if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
-      else this.turnSentAt.set(sessionID, prevSentAt)
-      if (wasDone) this.turnDone.add(sessionID)
+      if (!queued) {
+        if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
+        else this.turnSentAt.set(sessionID, prevSentAt)
+        if (wasDone) this.turnDone.add(sessionID)
+      }
       throw e
     }
     console.log(`[OpencodeV2] prompt committed ${sessionID}`)
+    if (queued) return
     // prompt 返回即用户消息已提交；assistant 回复靠轮询补齐。
     // 同一会话已有轮询在跑时复用它（发送时刻已更新，它自然只认新一轮的 idle 行）
     if (!this.polling.has(sessionID)) {
@@ -474,6 +491,23 @@ export class OpencodeV2Engine implements EngineClient {
 
   async abortSession(sessionID: string): Promise<void> {
     await this.api().sessionAbort(sessionID)
+  }
+
+  // === 消息队列（session.inbox）===
+
+  async listInbox(sessionID: string): Promise<InboxItem[]> {
+    const r = await this.api().sessionInboxList(sessionID)
+    return normalizeInboxList(r)
+  }
+
+  async cancelInbox(sessionID: string, inboxID: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const r = await this.api().sessionInboxCancel({ sessionID, inboxID })
+      if (r && r.ok === false) return { ok: false, error: r.error }
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) }
+    }
   }
 
   // === Permission API ===

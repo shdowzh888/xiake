@@ -123,6 +123,12 @@ async function sendViaAgent(
     }
   }
 
+  // 会话正在跑：这条消息走内核队列（delivery: 'queue'），等这一轮结束自动发出 ——
+  // 不再要求用户先按停止；界面上的排队条读的是同一个 session.inbox。
+  // 判据放在置忙之前：一旦置忙，下一轮就会被误判成排队。
+  const alreadyBusy = deps.get().sessionStatus[sessionID!]?.type === 'busy'
+  if (alreadyBusy) opts.delivery = 'queue'
+
   // 发出去就置忙：内核从收下消息到开始执行有两三秒，这期间界面要是还能发送，连按两次就是两条消息。
   // 忙态随后由内核的 execution.started 事件兜底，收尾由引擎的 session.idle 恢复
   deps.set((s) => ({ sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'busy' as const } } }))
@@ -136,6 +142,8 @@ async function sendViaAgent(
       opts,
     })
     await getEngine().sendMessage(sessionID, parts, opts)
+    // 排队消息不在消息列表里（还在 inbox），补一次列表让排队条立刻出现
+    if (alreadyBusy) void deps.get().refreshInbox(sessionID)
     return true // 成功
   } catch (err) {
     // 发送失败按「错误已消费」处理，不再自动降级到 directChat —— 请求可能已经发出，
@@ -149,8 +157,10 @@ async function sendViaAgent(
       lastError: `发送失败：${friendly}`,
       lastErrorInfo: info,
       sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: appendSessionError(s.sessionErrors?.[sessionID!], info) },
-      // 消息没发出去，这一轮不会有收尾事件，忙态在这里恢复
-      sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' as const } },
+      // 消息没发出去：只有本来空闲的会话才恢复忙态 —— 排队失败时这一轮还在跑，不能把忙碌状抹掉
+      sessionStatus: alreadyBusy
+        ? s.sessionStatus
+        : { ...s.sessionStatus, [sessionID!]: { type: 'idle' as const } },
     }))
     return true
   }

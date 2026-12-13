@@ -16,6 +16,9 @@ import {
   handleSessionIdle,
   handleSessionDiff,
   handleSessionError,
+  handleInboxEnqueued,
+  handleInboxRemoved,
+  handleInboxDeliveryChanged,
   handlePermissionAsked,
   handlePermissionReplied,
   SSE_HANDLER_MAP,
@@ -57,6 +60,7 @@ function makeState(over: Partial<ChatState> = {}): ChatState {
     pinnedSessionIds: [],
     messages: {},
     sessionStatus: {},
+    sessionInbox: {},
     permissionRequests: {},
     sessionDiffs: {},
     lastError: null,
@@ -432,5 +436,76 @@ describe('内容等价时不返回更新', () => {
     expect(handleMessageUpdated(state, payload({ sessionID: SID, info: { ...info } }))).toBeNull()
     const changed = handleMessageUpdated(state, payload({ sessionID: SID, info: { ...info, time: { created: 1, completed: 9 } } }))
     expect(changed?.messages?.[SID][0].info.time.completed).toBe(9)
+  })
+})
+
+// ── 消息队列（session.inbox）──
+
+describe('inbox 事件归约', () => {
+  const inboxItem = (over: Record<string, unknown> = {}) => ({
+    id: 'i1',
+    sessionID: SID,
+    type: 'user',
+    delivery: 'queue',
+    time: { created: 1 },
+    payload: { text: '排队的话' },
+    ...over,
+  })
+
+  const enqueuedEvent = (item: Record<string, unknown>) => payload({ sessionID: SID, inboxID: item.id, item })
+
+  it('enqueued 追加条目并归一化（正文 / 附件数 / 时间）', () => {
+    const state = makeState()
+    const r = handleInboxEnqueued(state, enqueuedEvent(inboxItem({ payload: { text: '排队的话', files: [{ uri: 'a' }] } })))
+    expect(r?.sessionInbox?.[SID]).toEqual([
+      { id: 'i1', sessionID: SID, text: '排队的话', delivery: 'queue', fileCount: 1, createdAt: 1 },
+    ])
+  })
+
+  // 真机载荷（@opencode/schema 的 InboxEnqueued.data）：item 本身不带 id / sessionID，
+  // 两者在外层 data 上；漏了补齐就会归一化失败、排队条只能等下一次列表刷新才出现
+  it('item 不带 id / sessionID 时用外层 data 补齐（真机载荷形状）', () => {
+    const state = makeState()
+    const r = handleInboxEnqueued(
+      state,
+      payload({
+        sessionID: SID,
+        inboxID: 'i9',
+        item: { type: 'user', delivery: 'queue', time: { created: 7 }, payload: { text: '真机形状' } },
+      }),
+    )
+    expect(r?.sessionInbox?.[SID]).toEqual([
+      { id: 'i9', sessionID: SID, text: '真机形状', delivery: 'queue', fileCount: 0, createdAt: 7 },
+    ])
+  })
+
+  it('同 id 重复 enqueued 不产生第二条（覆盖式合并）', () => {
+    const state = makeState({
+      sessionInbox: { [SID]: [{ id: 'i1', sessionID: SID, text: '旧', delivery: 'queue', fileCount: 0, createdAt: 1 }] },
+    })
+    const r = handleInboxEnqueued(state, enqueuedEvent(inboxItem()))
+    expect(r?.sessionInbox?.[SID]).toHaveLength(1)
+    expect(r?.sessionInbox?.[SID]?.[0].text).toBe('排队的话')
+  })
+
+  it('delivered / cancelled 都按 inboxID 移除；没命中返回 null', () => {
+    const item = { id: 'i1', sessionID: SID, text: 'x', delivery: 'queue' as const, fileCount: 0, createdAt: 1 }
+    const state = makeState({ sessionInbox: { [SID]: [item] } })
+    expect(handleInboxRemoved(state, payload({ sessionID: SID, inboxID: 'nope' }))).toBeNull()
+    expect(handleInboxRemoved(state, payload({ sessionID: SID, inboxID: 'i1' }))?.sessionInbox?.[SID]).toEqual([])
+  })
+
+  it('delivery.changed 只改投递方式；没变化返回 null', () => {
+    const item = { id: 'i1', sessionID: SID, text: 'x', delivery: 'queue' as const, fileCount: 0, createdAt: 1 }
+    const state = makeState({ sessionInbox: { [SID]: [item] } })
+    const r = handleInboxDeliveryChanged(state, payload({ sessionID: SID, inboxID: 'i1', delivery: 'steer' }))
+    expect(r?.sessionInbox?.[SID]?.[0]).toMatchObject({ delivery: 'steer', text: 'x' })
+    expect(handleInboxDeliveryChanged(state, payload({ sessionID: SID, inboxID: 'i1', delivery: 'queue' }))).toBeNull()
+  })
+
+  it('删除会话时清掉该会话的队列', () => {
+    const state = makeState({ sessionInbox: { [SID]: [] } })
+    const r = handleSessionDeleted(state, payload({ sessionID: SID }))
+    expect(r?.sessionInbox?.[SID]).toBeUndefined()
   })
 })

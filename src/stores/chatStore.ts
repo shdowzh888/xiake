@@ -18,6 +18,7 @@ import type {
   FileDiff,
   DraftAttachment,
   KernelProject,
+  InboxItem,
 } from '@/lib/xiakeTypes'
 
 // === 本地 Session 追踪 ===
@@ -249,6 +250,8 @@ export interface ChatState {
 
   // === Session 状态 ===
   sessionStatus: Record<string, SessionStatusInfo>
+  /** 内核消息队列：按会话存「排队中（尚未发出）的消息」 */
+  sessionInbox: Record<string, InboxItem[]>
 
   // === 权限请求 ===
   permissionRequests: Record<string, PermissionRequest[]>
@@ -299,6 +302,10 @@ export interface ChatState {
   loadMessages: (sessionID: string) => Promise<void>
   sendMessage: (text: string, attachments?: DraftAttachment[], skills?: { id: string }[]) => Promise<void>
   abortSession: () => Promise<void>
+  /** 重新拉取排队消息（缺省当前会话）；宿主没就绪时保留上一次结果，不清空 */
+  refreshInbox: (sessionID?: string | null) => Promise<void>
+  /** 取消一条排队消息 */
+  cancelInboxItem: (sessionID: string, inboxID: string) => Promise<void>
   replyPermission: (sessionID: string, permissionID: string, reply: 'once' | 'always' | 'reject') => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
   createSession: (title?: string, directory?: string) => Promise<SessionInfo | null>
@@ -373,6 +380,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   setCurrentSession: (id) => {
     sessionSwitchSeq++
     set({ currentSessionID: id })
+    // 切到有排队消息的会话要能立刻看到队列；失败不影响切换本身
+    if (id) void get().refreshInbox(id)
   },
 
   // === Session 列表 ===
@@ -391,6 +400,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   // === Session 状态 ===
   sessionStatus: {},
+  sessionInbox: {},
 
   // === 权限请求 ===
   permissionRequests: {},
@@ -558,6 +568,54 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
   },
 
+  // === 消息队列（内核 session.inbox）===
+
+  refreshInbox: async (sessionID?: string | null) => {
+    const sid = sessionID ?? get().currentSessionID
+    if (!sid) return
+    if (!selectors.isAgentMode(get())) {
+      // 直连 fallback 没有内核队列：清掉残留，免得排队条挂在离线会话上
+      set((s) => {
+        if (!s.sessionInbox[sid]) return {}
+        const next = { ...s.sessionInbox }
+        delete next[sid]
+        return { sessionInbox: next }
+      })
+      return
+    }
+    try {
+      const items = await getEngine().listInbox(sid)
+      set((s) => {
+        const prev = s.sessionInbox[sid] || []
+        // 内容没变就不写回：轮询 / 事件频繁触发时避免无谓重建 store
+        const same =
+          prev.length === items.length &&
+          prev.every((p, i) => p.id === items[i].id && p.text === items[i].text && p.delivery === items[i].delivery)
+        if (same) return {}
+        return { sessionInbox: { ...s.sessionInbox, [sid]: items } }
+      })
+    } catch {
+      // 宿主没就绪就保留上一次的队列 —— 不能清空，否则排队条凭空消失（同陷阱 17 的列表降级口径）
+    }
+  },
+
+  cancelInboxItem: async (sessionID: string, inboxID: string) => {
+    try {
+      const r = await getEngine().cancelInbox(sessionID, inboxID)
+      if (!r.ok) {
+        set({ lastError: `取消排队失败：${r.error || '未知错误'}` })
+        return
+      }
+      set((s) => {
+        const list = s.sessionInbox[sessionID]
+        if (!list) return {}
+        return { sessionInbox: { ...s.sessionInbox, [sessionID]: list.filter((i) => i.id !== inboxID) } }
+      })
+    } catch (e) {
+      set({ lastError: `取消排队失败：${e instanceof Error ? e.message : String(e)}` })
+    }
+  },
+
   abortSession: async () => {
     const state = get()
 
@@ -617,11 +675,14 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         delete newStatus[sessionID]
         const newPerms = { ...state.permissionRequests }
         delete newPerms[sessionID]
+        const newInbox = { ...state.sessionInbox }
+        delete newInbox[sessionID]
         return {
           sessions: newSessions,
           archivedSessions: state.archivedSessions.filter((s) => s.id !== sessionID),
           messages: newMessages,
           sessionStatus: newStatus,
+          sessionInbox: newInbox,
           permissionRequests: newPerms,
           pinnedSessionIds: nextPinned,
           currentSessionID: state.currentSessionID === sessionID ? null : state.currentSessionID,

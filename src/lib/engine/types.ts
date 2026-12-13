@@ -10,6 +10,7 @@
 
 import type {
   SessionInfo,
+  InboxItem,
   MessageWithParts,
   PartInput,
   SkillInfo,
@@ -40,6 +41,8 @@ export interface EngineSendMessageOptions {
   agent?: string
   // @ 提及的技能：内核 PromptInput.skills 只认 { id, mention? }，文本里的 @name 才是给模型看的
   skills?: { id: string }[]
+  /** 'queue' = 当前这一轮跑完再发（忙碌时用）；缺省 = 立即发送 */
+  delivery?: 'queue' | 'steer'
 }
 
 export interface EngineClient {
@@ -69,6 +72,10 @@ export interface EngineClient {
   getMessages(sessionID: string, opts?: { limit?: number; before?: string }): Promise<MessageWithParts[]>
   sendMessage(sessionID: string, parts: PartInput[], opts?: EngineSendMessageOptions): Promise<void>
   abortSession(sessionID: string): Promise<void>
+  /** 内核消息队列：当前会话里排队中（尚未发出）的消息 */
+  listInbox(sessionID: string): Promise<InboxItem[]>
+  /** 取消一条排队消息 */
+  cancelInbox(sessionID: string, inboxID: string): Promise<{ ok: boolean; error?: string }>
 
   // === Permission API ===
   replyPermission(sessionID: string, permissionID: string, reply: PermissionReply, message?: string): Promise<void>

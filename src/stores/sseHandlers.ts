@@ -8,6 +8,7 @@ import type {
   Part,
 } from '@/lib/xiakeTypes'
 import { partsEqual as partEqual, deepEqual } from '@/lib/engine/partEqual'
+import { normalizeInboxItem, mergeInboxItem, removeInboxItem } from '@/lib/engine/inbox'
 import type { ChatState } from './chatStore'
 import { translateModelError, formatTranslatedError, toErrorInfo, appendSessionError } from '@/lib/errorTranslate'
 import {
@@ -309,13 +310,57 @@ export function handleSessionDeleted(
   delete newStatus[sessionID]
   const newErrors = { ...(state.sessionErrors || {}) }
   delete newErrors[sessionID]
+  const newInbox = { ...(state.sessionInbox || {}) }
+  delete newInbox[sessionID]
   return {
     sessions: state.sessions.filter(s => s.id !== sessionID),
+    sessionInbox: newInbox,
     messages: newMessages,
     sessionStatus: newStatus,
     sessionErrors: newErrors,
     currentSessionID: state.currentSessionID === sessionID ? null : state.currentSessionID,
   }
+}
+
+// ── 消息队列：事件即数据，直接归约进 store（列表接口只负责首屏与兜底）──
+
+export function handleInboxEnqueued(state: ChatState, payload: SSEEventPayload): Partial<ChatState> | null {
+  const props = (payload.properties || {}) as any
+  const sessionID = props.sessionID
+  if (!sessionID) return null
+  // 事件里的 item 不带 sessionID（它在外层 data 上），补齐再归一化
+  const norm = normalizeInboxItem({
+    ...props.item,
+    id: props.item?.id ?? props.inboxID,
+    sessionID: props.item?.sessionID ?? sessionID,
+  })
+  if (!norm) return null
+  const list = state.sessionInbox?.[sessionID] || []
+  return { sessionInbox: { ...state.sessionInbox, [sessionID]: mergeInboxItem(list, norm) } }
+}
+
+export function handleInboxRemoved(state: ChatState, payload: SSEEventPayload): Partial<ChatState> | null {
+  const props = (payload.properties || {}) as any
+  const { sessionID, inboxID } = props
+  if (!sessionID || !inboxID) return null
+  const list = state.sessionInbox?.[sessionID]
+  if (!list?.length) return null
+  const next = removeInboxItem(list, inboxID)
+  if (next === list) return null
+  return { sessionInbox: { ...state.sessionInbox, [sessionID]: next } }
+}
+
+export function handleInboxDeliveryChanged(state: ChatState, payload: SSEEventPayload): Partial<ChatState> | null {
+  const props = (payload.properties || {}) as any
+  const { sessionID, inboxID, delivery } = props
+  if (!sessionID || !inboxID || (delivery !== 'steer' && delivery !== 'queue')) return null
+  const list = state.sessionInbox?.[sessionID]
+  if (!list?.length) return null
+  const idx = list.findIndex((i) => i.id === inboxID)
+  if (idx === -1 || list[idx].delivery === delivery) return null
+  const next = list.slice()
+  next[idx] = { ...next[idx], delivery }
+  return { sessionInbox: { ...state.sessionInbox, [sessionID]: next } }
 }
 
 export function handleSessionStatus(
@@ -450,10 +495,10 @@ export const SSE_HANDLER_MAP: Record<string, SseHandler> = {
   'persistent-pty.added': handleKernelSignal,
   'persistent-pty.updated': handleKernelSignal,
   'persistent-pty.removed': handleKernelSignal,
-  'session.inbox.enqueued': handleKernelSignal,
-  'session.inbox.delivered': handleKernelSignal,
-  'session.inbox.cancelled': handleKernelSignal,
-  'session.inbox.delivery.changed': handleKernelSignal,
+  'session.inbox.enqueued': handleInboxEnqueued,
+  'session.inbox.delivered': handleInboxRemoved,
+  'session.inbox.cancelled': handleInboxRemoved,
+  'session.inbox.delivery.changed': handleInboxDeliveryChanged,
   'session.revert.staged': handleKernelSignal,
   'session.revert.cleared': handleKernelSignal,
   'session.revert.committed': handleKernelSignal,

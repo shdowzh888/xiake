@@ -215,8 +215,17 @@ describe('白名单信号（Phase 0 扩容）', () => {
   })
 
   it('消息排队 / 回滚 / 用量 / MCP 状态都转发（Phase 1 的消费方依赖这些信号）', () => {
-    expect(translateEvent({ type: 'session.inbox.enqueued', data: { sessionID: S, id: 'ibx_1' } })).toEqual([
-      { type: 'session.inbox.enqueued', properties: { sessionID: S, id: 'ibx_1' } },
+    // 真机形状：队列条目 id 叫 inboxID，正文在 item.payload 里（InboxEnqueued 的 data 结构）
+    expect(
+      translateEvent({
+        type: 'session.inbox.enqueued',
+        data: { sessionID: S, inboxID: 'ibx_1', item: { type: 'user', payload: { text: '排队' } } },
+      }),
+    ).toEqual([
+      {
+        type: 'session.inbox.enqueued',
+        properties: { sessionID: S, inboxID: 'ibx_1', item: { type: 'user', payload: { text: '排队' } } },
+      },
     ])
     expect(translateEvent({ type: 'session.revert.staged', data: { sessionID: S, messageID: 'msg_1' } })).toEqual([
       { type: 'session.revert.staged', properties: { sessionID: S, messageID: 'msg_1' } },

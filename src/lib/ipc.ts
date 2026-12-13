@@ -60,10 +60,14 @@ export interface ElectronAPI {
       model?: { providerID: string; modelID: string }
       // @ 提及的技能（内核 PromptInput.skills）
       skills?: { id: string; mention?: { start: number; end: number; text: string } }[]
+      /** 'queue' = 当前这一轮跑完再发（忙碌时排队） */
+      delivery?: 'queue' | 'steer'
     }) => Promise<any>
     sessionAbort: (sessionID: string) => Promise<{ ok: boolean }>
     /** opts.tail：只取最新 N 条（轮询用）；不传则返回整段历史 */
     sessionMessages: (sessionID: string, opts?: { tail?: number }) => Promise<any[]>
+    sessionInboxList: (sessionID: string) => Promise<any[]>
+    sessionInboxCancel: (args: { sessionID: string; inboxID: string }) => Promise<{ ok: boolean; error?: string }>
     skills: () => Promise<any[]>
     providers: () => Promise<any[]>
     models: () => Promise<any[]>

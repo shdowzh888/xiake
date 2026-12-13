@@ -4,6 +4,7 @@
 export type {
   // Session
   SessionInfo,
+  InboxItem,
   // Message
   MessageInfo,
   MessageWithParts,

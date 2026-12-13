@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sessionPrompt: (args) => ipcRenderer.invoke('engine:session:prompt', args),
     sessionAbort: (sessionID) => ipcRenderer.invoke('engine:session:abort', sessionID),
     sessionMessages: (sessionID, opts) => ipcRenderer.invoke('engine:session:messages', sessionID, opts),
+    sessionInboxList: (sessionID) => ipcRenderer.invoke('engine:session:inbox:list', sessionID),
+    sessionInboxCancel: (args) => ipcRenderer.invoke('engine:session:inbox:cancel', args),
     skills: () => ipcRenderer.invoke('engine:skills'),
     providers: () => ipcRenderer.invoke('engine:providers'),
     models: () => ipcRenderer.invoke('engine:models'),

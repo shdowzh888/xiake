@@ -583,7 +583,7 @@ function register() {
 
   ipcMain.handle('engine:session:prompt', async (_e, args) => {
     if (!host) throw new Error('host not running')
-    const { sessionID, text, files, model, skills } = args ?? {}
+    const { sessionID, text, files, model, skills, delivery } = args ?? {}
     // v2 的模型选择在会话上（prompt 不带 model 参数）——模型变化时先 switchModel。
     // switchModel 的 model 形状 = { providerID, id }（实测探针确认，modelID 键名会报 Missing key）
     if (model?.providerID && model?.modelID) {
@@ -598,6 +598,8 @@ function register() {
     const payload = { sessionID, text }
     if (files?.length) payload.files = files
     if (skills?.length) payload.skills = skills
+    // 消息排队：'queue' 表示当前这一轮跑完再发；非法值不透传，避免把脏参数交给内核
+    if (delivery === 'queue' || delivery === 'steer') payload.delivery = delivery
     const r = await host.session.prompt(payload)
     return r.data ?? r
   })
@@ -606,6 +608,25 @@ function register() {
     if (!host) throw new Error('host not running')
     await host.session.interrupt({ sessionID })
     return { ok: true }
+  })
+
+  // 消息队列（排队中的消息）：列表刷新类 —— 不主动启动宿主，宿主没就绪就抛，渲染层保留上一次结果
+  ipcMain.handle('engine:session:inbox:list', async (_e, sessionID) => {
+    const oc = await requireHostForList()
+    const items = await oc.session.inbox.list({ sessionID })
+    // 与 engine:session:list 同口径：兼容 SDK 直接返回数组与包一层 { data } 两种形状
+    return items?.data ?? items ?? []
+  })
+
+  // 取消排队：用户动作类里「不等宿主」的那一档（与 permission:reply 一致）
+  ipcMain.handle('engine:session:inbox:cancel', async (_e, args) => {
+    if (!host) return { ok: false, error: 'host not running' }
+    try {
+      await host.session.inbox.cancel({ sessionID: args?.sessionID, inboxID: args?.inboxID })
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) }
+    }
   })
 
   // tail：只要最新 N 条。内核 message.list 按 seq 排序并支持 order / limit（SQL LIMIT），
