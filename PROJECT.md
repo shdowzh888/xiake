@@ -2238,7 +2238,7 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **内容**：相对 v1.8.3 的 4 个提交 —— `5110f3b`（免费额度失败记在实际失败的那个模型上）、`629a0f6`（额度冷却固定 2 分钟、不再照 `retryAfterMs` 拉黑到第二天）、`012766a` / `0cff991`（文档：陷阱清单与本章实测记录）。
 
-**这次只打包 + 本机安装，不发版**：没打 tag，`release.yml` / `gitee-release.yml` 都不触发；README 徽章与下载表仍指 v1.8.3（线上最新 Release），V1.8.4 只写进 README「版本历史」。
+**发版**：本机装完之后用户确认「提交并打 tag 发版」→ 两个 commit（`8ec218e` chore 版本号 / `29e17be` docs 版本历史与本记录）推双远端 main；`git tag -a v1.8.4` 先推码云、再推 GitHub（码云 workflow 走「已存在」分支跳过创建，与 v1.8.3 同序）。
 
 | 步骤 | 结果 |
 | --- | --- |
@@ -2249,6 +2249,29 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 | 真机验证 | 启动 4 进程、窗口标题「暇客」、`page did-finish-load` + `window ready-to-show`（无白屏）、内核宿主 437ms 起来、官方目录 119 个模型（零价 11 个）；截图人工确认侧栏 / 欢迎页 / 项目列表渲染正常 |
 
 **质量门沿用上一轮**：本次只改版本号与 README，源码零改动，沿用 `629a0f6` 的 typecheck 0 错 / lint 0 error（135 warnings）/ test 23 文件 340 passed、2 skipped；这一轮**没有重跑**。
+
+**发布结果核对**（2026-12-13 11:25Z，远端实测）：
+
+- **CI 全绿**：`Build & Release` 六个 job 全部 success（quality / windows / linux / macos(x64) / macos(arm64) / github-release）；`Gitee Release` success（16s）；main 的 `CI` success（1m36s）
+- **GitHub Release v1.8.4**：`draft=false` / `prerelease=false`，`publishedAt 2026-12-13T11:25:23Z`，9 个资产全部 `state=uploaded`：
+
+| 资产 | 字节 | ≈ |
+| --- | --- | --- |
+| Xiake-Setup-1.8.4-win-x64.exe | 108910854 | 104MB |
+| Xiake-1.8.4-linux-amd64.deb | 105408884 | 101MB |
+| Xiake-1.8.4-linux-x64.tar.xz | 92025316 | 88MB |
+| Xiake-1.8.4-linux-x86_64.AppImage | 129975629 | 124MB |
+| Xiake-1.8.4-mac-arm64.dmg | 123985194 | 118MB |
+| Xiake-1.8.4-mac-arm64.tar.xz | 83830724 | 80MB |
+| Xiake-1.8.4-mac-x64.dmg | 128198359 | 122MB |
+| Xiake-1.8.4-mac-x64.tar.xz | 91213372 | 87MB |
+| latest.yml | 355 | — |
+
+- **自动更新链路对得上**：`latest.yml` 是 `version: 1.8.4` / `size: 108910854`，与安装包资产大小**完全一致**，`path` / `url` 都指向 `Xiake-Setup-1.8.4-win-x64.exe`
+- **码云**：发布页 id `1447141`「v1.8.4」已建，正文指向 GitHub Release，附件只有 `v1.8.4.zip` / `v1.8.4.tar.gz` 两个源码归档，**没有二进制混入**
+- **README 下载表**：徽章与 5 行下载链接在发布后补的 docs 提交里改指 v1.8.4，文件名与实际资产一一对应
+
+**没验的**：macOS / Linux 制品没在本机装过（沿用历史口径）；线上 Windows 包没在本机重装一遍 —— 本机装的是同一 commit 的**本地编译包**，`app.asar` 哈希与 `release\win-unpacked` 一致；线上包 108,910,854 与本地 108,923,518 不同属正常（签名与时间戳会变）。
 
 **顺带查清（用户问「装完为什么开始菜单里没有」）**：开始菜单与桌面快捷方式其实都建了 —— `%APPDATA%\Microsoft\Windows\Start Menu\Programs\暇客.lnk` 与 `C:\Users\ascoo\Desktop\暇客.lnk`，目标都是 `D:\Xiake\xiake.exe`。`build.nsis` 没显式写 `createStartMenuShortcut` / `createDesktopShortcut`，electron-builder 默认都为 `true`；`perMachine: false` 所以写的是**用户级**开始菜单，不在 `%ProgramData%` 那份。Win11 不会把新装程序自动固定到首屏，且显示名是中文「暇客」（「所有应用」里按拼音 xia 排），搜英文 `xiake` 未必命中 —— 这才是「找不到」的原因，不是没建。
 
