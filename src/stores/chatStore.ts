@@ -10,6 +10,7 @@ import { safeJsonParse } from '@/lib/safeJson'
 import { translateModelError, toErrorInfo, appendSessionError, type ChatErrorInfo } from '@/lib/errorTranslate'
 import { SSE_HANDLER_MAP, applyMergedDelta } from './sseHandlers'
 import { buildProjectLookup, findProjectByLookup } from './projectIndex'
+import { normalizeRevert } from '@/lib/engine/revert'
 import type {
   SessionInfo,
   MessageWithParts,
@@ -19,6 +20,7 @@ import type {
   DraftAttachment,
   KernelProject,
   InboxItem,
+  RevertState,
 } from '@/lib/xiakeTypes'
 
 // === 本地 Session 追踪 ===
@@ -252,6 +254,10 @@ export interface ChatState {
   sessionStatus: Record<string, SessionStatusInfo>
   /** 内核消息队列：按会话存「排队中（尚未发出）的消息」 */
   sessionInbox: Record<string, InboxItem[]>
+  /** 队列暂停态：本轮被用户停止后置位 —— 排队消息要等下一次正常结束才发（文案据此改） */
+  inboxPaused: Record<string, boolean>
+  /** 检查点回滚：按会话存「已标记的回滚点」（内核 SessionInfo.revert 的精简版） */
+  sessionRevert: Record<string, RevertState>
 
   // === 权限请求 ===
   permissionRequests: Record<string, PermissionRequest[]>
@@ -306,6 +312,12 @@ export interface ChatState {
   refreshInbox: (sessionID?: string | null) => Promise<void>
   /** 取消一条排队消息 */
   cancelInboxItem: (sessionID: string, inboxID: string) => Promise<void>
+  /** 在指定消息**之前**标记回滚点；files=true 时连带恢复工作区文件。成功返回 true */
+  stageRevert: (sessionID: string, messageID: string, files?: boolean) => Promise<boolean>
+  /** 取消已标记的回滚（文件一并还原） */
+  clearRevert: (sessionID: string) => Promise<void>
+  /** 确认回滚：内核删除这条**及之后**的消息，之后重载消息列表 */
+  commitRevert: (sessionID: string) => Promise<void>
   replyPermission: (sessionID: string, permissionID: string, reply: 'once' | 'always' | 'reject') => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
   createSession: (title?: string, directory?: string) => Promise<SessionInfo | null>
@@ -401,6 +413,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   // === Session 状态 ===
   sessionStatus: {},
   sessionInbox: {},
+  inboxPaused: {},
+  sessionRevert: {},
 
   // === 权限请求 ===
   permissionRequests: {},
@@ -492,7 +506,13 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       // 那份 id 名单会被多实例并发写坏，导致真实会话「凭空消失」；子代理会话（有 parentID）不进主列表。
       const allSessions = await getEngine().listSessions({ archived: false })
       const sessions = allSessions.filter((s) => !s.parentID)
-      set({ sessions: sortSessions(sessions, pinnedIds), pinnedSessionIds: pinnedIds })
+      // 回滚点挂在会话字段上：启动 / 切回会话时靠它恢复回滚条与消息截断
+      const reverts: Record<string, RevertState> = {}
+      for (const s of sessions) {
+        const rv = normalizeRevert(s.revert)
+        if (rv) reverts[s.id] = rv
+      }
+      set({ sessions: sortSessions(sessions, pinnedIds), pinnedSessionIds: pinnedIds, sessionRevert: reverts })
       // 会话带目录信息，项目清单跟着会话一起刷新（首次加载时内核项目表才完整）
       void get().loadProjects()
     } catch (err) {
@@ -592,6 +612,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           prev.length === items.length &&
           prev.every((p, i) => p.id === items[i].id && p.text === items[i].text && p.delivery === items[i].delivery)
         if (same) return {}
+        // 队列空了就顺手清掉「已停止」标记，下次排队从正常文案开始
+        if (items.length === 0 && s.inboxPaused[sid]) {
+          const nextPaused = { ...s.inboxPaused }
+          delete nextPaused[sid]
+          return { sessionInbox: { ...s.sessionInbox, [sid]: items }, inboxPaused: nextPaused }
+        }
         return { sessionInbox: { ...s.sessionInbox, [sid]: items } }
       })
     } catch {
@@ -609,15 +635,73 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       set((s) => {
         const list = s.sessionInbox[sessionID]
         if (!list) return {}
-        return { sessionInbox: { ...s.sessionInbox, [sessionID]: list.filter((i) => i.id !== inboxID) } }
+        const next = list.filter((i) => i.id !== inboxID)
+        // 最后一条取消了就把「已停止」标记一起清掉
+        if (next.length === 0 && s.inboxPaused[sessionID]) {
+          const nextPaused = { ...s.inboxPaused }
+          delete nextPaused[sessionID]
+          return { sessionInbox: { ...s.sessionInbox, [sessionID]: next }, inboxPaused: nextPaused }
+        }
+        return { sessionInbox: { ...s.sessionInbox, [sessionID]: next } }
       })
     } catch (e) {
       set({ lastError: `取消排队失败：${e instanceof Error ? e.message : String(e)}` })
     }
   },
 
+  // === 检查点回滚（session.revert）===
+  // 内核三个方法都要求会话 idle：忙时回 BusyError，这里统一转成 lastError 提示，不静默
+
+  stageRevert: async (sessionID: string, messageID: string, files?: boolean) => {
+    try {
+      const rv = await getEngine().stageRevert(sessionID, messageID, files ? { files: true } : undefined)
+      set((s) => ({ sessionRevert: { ...s.sessionRevert, [sessionID]: rv } }))
+      return true
+    } catch (e) {
+      set({ lastError: `回滚失败：${e instanceof Error ? e.message : String(e)}` })
+      return false
+    }
+  },
+
+  clearRevert: async (sessionID: string) => {
+    try {
+      await getEngine().clearRevert(sessionID)
+      set((s) => {
+        if (!s.sessionRevert[sessionID]) return {}
+        const next = { ...s.sessionRevert }
+        delete next[sessionID]
+        return { sessionRevert: next }
+      })
+    } catch (e) {
+      set({ lastError: `取消回滚失败：${e instanceof Error ? e.message : String(e)}` })
+    }
+  },
+
+  commitRevert: async (sessionID: string) => {
+    try {
+      await getEngine().commitRevert(sessionID)
+      set((s) => {
+        const next = { ...s.sessionRevert }
+        delete next[sessionID]
+        return { sessionRevert: next }
+      })
+      // 内核已把这批消息删掉：不重载的话界面还挂着已经不存在的消息
+      await get().loadMessages(sessionID)
+    } catch (e) {
+      set({ lastError: `确认回滚失败：${e instanceof Error ? e.message : String(e)}` })
+    }
+  },
+
   abortSession: async () => {
     const state = get()
+
+    // 停止后排队消息不会立刻发出（内核只在「正常收尾」时排空 inbox）：给这一轮记个标记，
+    // 排队条据此换成「已停止」文案，别再说「当前回答结束后自动发送」
+    const markInboxPaused = (sessionID: string) =>
+      set((s) => {
+        if (!(s.sessionInbox[sessionID]?.length > 0) || s.inboxPaused[sessionID]) return {}
+        return { inboxPaused: { ...s.inboxPaused, [sessionID]: true } }
+      })
 
     if (currentAbortController) {
       currentAbortController.abort()
@@ -635,6 +719,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             console.error('abortSession (kernel) error:', err)
           }
         }
+        markInboxPaused(state.currentSessionID)
       }
       return
     }
@@ -645,6 +730,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     } catch (err) {
       console.error('abortSession error:', err)
     }
+    markInboxPaused(state.currentSessionID)
   },
 
   replyPermission: async (sessionID: string, permissionID: string, reply: 'once' | 'always' | 'reject') => {
@@ -1061,6 +1147,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           const update = handler(state, payload)
           if (update) {
             set(update)
+            // 别的客户端确认回滚时内核已经删了消息：本端要重载，否则界面上还挂着已删除的内容
+            if (eventType === 'session.revert.committed') {
+              const sid = (payload.properties as any)?.sessionID
+              if (sid && get().currentSessionID === sid) void get().loadMessages(sid)
+            }
             // 同时刷 pending deltas（用最新状态计算，避免目标 part 被覆盖）
             if (pendingDeltas.size > 0) {
               const latest = get()

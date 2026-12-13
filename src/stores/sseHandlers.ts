@@ -9,6 +9,7 @@ import type {
 } from '@/lib/xiakeTypes'
 import { partsEqual as partEqual, deepEqual } from '@/lib/engine/partEqual'
 import { normalizeInboxItem, mergeInboxItem, removeInboxItem } from '@/lib/engine/inbox'
+import { normalizeRevert } from '@/lib/engine/revert'
 import type { ChatState } from './chatStore'
 import { translateModelError, formatTranslatedError, toErrorInfo, appendSessionError } from '@/lib/errorTranslate'
 import {
@@ -312,9 +313,15 @@ export function handleSessionDeleted(
   delete newErrors[sessionID]
   const newInbox = { ...(state.sessionInbox || {}) }
   delete newInbox[sessionID]
+  const newPaused = { ...(state.inboxPaused || {}) }
+  delete newPaused[sessionID]
+  const newRevert = { ...(state.sessionRevert || {}) }
+  delete newRevert[sessionID]
   return {
     sessions: state.sessions.filter(s => s.id !== sessionID),
     sessionInbox: newInbox,
+    inboxPaused: newPaused,
+    sessionRevert: newRevert,
     messages: newMessages,
     sessionStatus: newStatus,
     sessionErrors: newErrors,
@@ -361,6 +368,26 @@ export function handleInboxDeliveryChanged(state: ChatState, payload: SSEEventPa
   const next = list.slice()
   next[idx] = { ...next[idx], delivery }
   return { sessionInbox: { ...state.sessionInbox, [sessionID]: next } }
+}
+
+// ── 检查点回滚（session.revert）：事件即数据，直接归约进 store ──
+
+export function handleRevertStaged(state: ChatState, payload: SSEEventPayload): Partial<ChatState> | null {
+  const props = (payload.properties || {}) as any
+  const sessionID = props.sessionID
+  if (!sessionID) return null
+  const rv = normalizeRevert(props.revert)
+  if (!rv) return null
+  return { sessionRevert: { ...state.sessionRevert, [sessionID]: rv } }
+}
+
+export function handleRevertCleared(state: ChatState, payload: SSEEventPayload): Partial<ChatState> | null {
+  const props = (payload.properties || {}) as any
+  const sessionID = props.sessionID
+  if (!sessionID || !state.sessionRevert?.[sessionID]) return null
+  const next = { ...state.sessionRevert }
+  delete next[sessionID]
+  return { sessionRevert: next }
 }
 
 export function handleSessionStatus(
@@ -499,9 +526,10 @@ export const SSE_HANDLER_MAP: Record<string, SseHandler> = {
   'session.inbox.delivered': handleInboxRemoved,
   'session.inbox.cancelled': handleInboxRemoved,
   'session.inbox.delivery.changed': handleInboxDeliveryChanged,
-  'session.revert.staged': handleKernelSignal,
-  'session.revert.cleared': handleKernelSignal,
-  'session.revert.committed': handleKernelSignal,
+  'session.revert.staged': handleRevertStaged,
+  'session.revert.cleared': handleRevertCleared,
+  // 确认回滚 = 消息被删：状态照旧清掉，消息重载由 chatStore 的事件钩子做（这里只有纯归约）
+  'session.revert.committed': handleRevertCleared,
   'session.usage.updated': handleKernelSignal,
   'mcp.status.changed': handleKernelSignal,
   'mcp.resources.changed': handleKernelSignal,

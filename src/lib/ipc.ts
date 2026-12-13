@@ -68,6 +68,10 @@ export interface ElectronAPI {
     sessionMessages: (sessionID: string, opts?: { tail?: number }) => Promise<any[]>
     sessionInboxList: (sessionID: string) => Promise<any[]>
     sessionInboxCancel: (args: { sessionID: string; inboxID: string }) => Promise<{ ok: boolean; error?: string }>
+    /** 检查点回滚：在 messageID 之前标记回滚点（files=true 连带恢复文件） */
+    sessionRevertStage: (args: { sessionID: string; messageID: string; files?: boolean }) => Promise<any>
+    sessionRevertClear: (sessionID: string) => Promise<{ ok: boolean }>
+    sessionRevertCommit: (sessionID: string) => Promise<{ ok: boolean }>
     skills: () => Promise<any[]>
     providers: () => Promise<any[]>
     models: () => Promise<any[]>

@@ -11,6 +11,7 @@
 import type {
   SessionInfo,
   InboxItem,
+  RevertState,
   MessageWithParts,
   PartInput,
   SkillInfo,
@@ -76,6 +77,14 @@ export interface EngineClient {
   listInbox(sessionID: string): Promise<InboxItem[]>
   /** 取消一条排队消息 */
   cancelInbox(sessionID: string, inboxID: string): Promise<{ ok: boolean; error?: string }>
+
+  // === 检查点回滚（session.revert）===
+  /** 在指定消息**之前**标记回滚点；files=true 时连带把文件恢复到那一步（默认不动文件） */
+  stageRevert(sessionID: string, messageID: string, opts?: { files?: boolean }): Promise<RevertState>
+  /** 取消已标记的回滚（被恢复过文件的话一起还原） */
+  clearRevert(sessionID: string): Promise<void>
+  /** 确认回滚：内核删除这条**及之后**的消息 */
+  commitRevert(sessionID: string): Promise<void>
 
   // === Permission API ===
   replyPermission(sessionID: string, permissionID: string, reply: PermissionReply, message?: string): Promise<void>

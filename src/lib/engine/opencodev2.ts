@@ -10,9 +10,11 @@
 
 import type { EngineClient, EngineConnectOptions, EngineSendMessageOptions } from './types'
 import { normalizeInboxList } from './inbox'
+import { normalizeRevert } from './revert'
 import type {
   SessionInfo,
   InboxItem,
+  RevertState,
   MessageWithParts,
   PartInput,
   SkillInfo,
@@ -508,6 +510,24 @@ export class OpencodeV2Engine implements EngineClient {
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) }
     }
+  }
+
+  // === 检查点回滚（session.revert）===
+
+  async stageRevert(sessionID: string, messageID: string, opts?: { files?: boolean }): Promise<RevertState> {
+    const r = await this.api().sessionRevertStage({ sessionID, messageID, files: opts?.files })
+    const norm = normalizeRevert((r as any)?.data ?? r)
+    // 没有回滚点就没法画截断线、也没法 commit —— 当失败报出去，别静默当成功
+    if (!norm) throw new Error('回滚失败：内核没有返回回滚点')
+    return norm
+  }
+
+  async clearRevert(sessionID: string): Promise<void> {
+    await this.api().sessionRevertClear(sessionID)
+  }
+
+  async commitRevert(sessionID: string): Promise<void> {
+    await this.api().sessionRevertCommit(sessionID)
   }
 
   // === Permission API ===

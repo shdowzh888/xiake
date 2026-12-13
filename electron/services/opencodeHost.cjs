@@ -629,6 +629,30 @@ function register() {
     }
   })
 
+  // 检查点回滚（session.revert.*）：用户动作类 —— 点一下就要结果，等宿主就绪。
+  // 三个方法都要求会话 idle，忙时内核回 BusyError —— 原样抛给渲染层，由界面提示，不要吞
+  ipcMain.handle('engine:session:revert:stage', async (_e, args) => {
+    const oc = await requireHost()
+    const r = await oc.session.revert.stage({
+      sessionID: args?.sessionID,
+      messageID: args?.messageID,
+      files: args?.files,
+    })
+    return r?.data ?? r ?? null
+  })
+
+  ipcMain.handle('engine:session:revert:clear', async (_e, sessionID) => {
+    const oc = await requireHost()
+    await oc.session.revert.clear({ sessionID })
+    return { ok: true }
+  })
+
+  ipcMain.handle('engine:session:revert:commit', async (_e, sessionID) => {
+    const oc = await requireHost()
+    await oc.session.revert.commit({ sessionID })
+    return { ok: true }
+  })
+
   // tail：只要最新 N 条。内核 message.list 按 seq 排序并支持 order / limit（SQL LIMIT），
   // 轮询据此只取尾部 —— 长会话不必每拍回放整段历史（打开会话 / 回填历史仍走全量）
   ipcMain.handle('engine:session:messages', async (_e, sessionID, opts) => {

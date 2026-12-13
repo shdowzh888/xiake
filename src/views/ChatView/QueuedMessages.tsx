@@ -12,6 +12,8 @@ export default function QueuedMessages() {
   const sessionID = useChatStore((s) => s.currentSessionID)
   const items = useChatStore((s) => (s.currentSessionID ? s.sessionInbox[s.currentSessionID] : undefined))
   const cancelInboxItem = useChatStore((s) => s.cancelInboxItem)
+  // 本轮被用户停止过：这批消息不会立刻发出，文案要说清楚（否则写着「当前回答结束后发送」但在骗人）
+  const paused = useChatStore((s) => (s.currentSessionID ? s.inboxPaused[s.currentSessionID] : false))
 
   if (!sessionID || !items || items.length === 0) return null
 
@@ -20,7 +22,7 @@ export default function QueuedMessages() {
       <div className="flex items-center gap-1.5 px-1 pb-1 text-2xs text-mc-text-muted select-none">
         <ListOrdered size={12} strokeWidth={1.75} className="shrink-0" />
         <span className="shrink-0">排队中 {items.length} 条</span>
-        <span className="opacity-70 truncate">· 当前回答结束后自动发送</span>
+        <span className="opacity-70 truncate">{paused ? '· 本轮已停止，下一次回答结束后发送' : '· 当前回答结束后自动发送'}</span>
       </div>
       <ul className="flex flex-col gap-1">
         {items.map((it) => (

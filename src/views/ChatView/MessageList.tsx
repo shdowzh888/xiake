@@ -56,7 +56,17 @@ export default function MessageList() {
   // 分组只重算结构，不重算内容：part 与工具卡都是按引用 memo 的，
   // 流式更新时只有变了的那一轮会真的重渲染
   // （靠 MessageBubble 的 memo 比较器按消息对象判重，组对象换了引用也不怕）。
-  const turns = useMemo(() => groupTurns(messages), [messages])
+  // 已标记回滚点时只渲染到界限之前：内核 commit 会把这条及之后的消息删掉，
+  // 界面先截断才能让人看清「确认后会剩什么」。截断必须发生在按轮分组之前，
+  // 否则一轮会被切成半轮（模型头还在、回答被藏）。
+  const revert = useChatStore((s) => (s.currentSessionID ? s.sessionRevert[s.currentSessionID] : undefined))
+  const visibleMessages = useMemo(() => {
+    if (!revert) return messages
+    const idx = messages.findIndex((m) => m.info.id === revert.messageID)
+    return idx >= 0 ? messages.slice(0, idx) : messages
+  }, [messages, revert])
+
+  const turns = useMemo(() => groupTurns(visibleMessages), [visibleMessages])
 
   // 失败轮次归属：内核失败会留下一条空助手消息，那条消息所在的轮次就是失败现场。
   // 引导卡留在那一轮上 —— 后面再发消息、再成功一轮，上一轮的失败提示也不会消失

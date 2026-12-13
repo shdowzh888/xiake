@@ -25,6 +25,10 @@ const h = vi.hoisted(() => {
     sessionMessages: vi.fn(async () => state.messages),
     sessionInboxList: vi.fn(async () => [] as unknown[]),
     sessionInboxCancel: vi.fn(async (): Promise<{ ok: boolean; error?: string }> => ({ ok: true })),
+    // 原始返回值形状宽松：正常给 messageID + files，异常用例要能返回空对象
+    sessionRevertStage: vi.fn(async (): Promise<Record<string, unknown>> => ({ messageID: 'msg_1', files: [] })),
+    sessionRevertClear: vi.fn(async () => undefined),
+    sessionRevertCommit: vi.fn(async () => undefined),
     setAuth: vi.fn(async () => ({ ok: true })),
     onEvent: vi.fn((cb: (payload: Ev) => void) => {
       state.pushEvent = cb
@@ -480,4 +484,31 @@ describe('消息排队', () => {
     await advance(2000)
     expect(onIdle).toHaveBeenCalledTimes(2)
   })
+
+  // ── 检查点回滚（session.revert）──
+
+  describe('检查点回滚', () => {
+    it('stageRevert 透传 files 并把内核返回值归一化', async () => {
+      h.api.sessionRevertStage.mockResolvedValueOnce({ messageID: 'msg_9', files: [{ file: 'a.ts' }] })
+      const rv = await engine.stageRevert(S, 'msg_9', { files: true })
+      expect(h.api.sessionRevertStage).toHaveBeenCalledWith({ sessionID: S, messageID: 'msg_9', files: true })
+      expect(rv).toEqual({ messageID: 'msg_9', fileCount: 1 })
+
+      await engine.stageRevert(S, 'msg_9')
+      expect(h.api.sessionRevertStage).toHaveBeenLastCalledWith({ sessionID: S, messageID: 'msg_9', files: undefined })
+    })
+
+    it('stageRevert 拿不到回滚点时报错（不能当成功）', async () => {
+      h.api.sessionRevertStage.mockResolvedValueOnce({})
+      await expect(engine.stageRevert(S, 'msg_9')).rejects.toThrow('回滚')
+    })
+
+    it('clear / commit 直接调内核（两个方法都无返回值）', async () => {
+      await engine.clearRevert(S)
+      await engine.commitRevert(S)
+      expect(h.api.sessionRevertClear).toHaveBeenCalledWith(S)
+      expect(h.api.sessionRevertCommit).toHaveBeenCalledWith(S)
+    })
+  })
 })
+

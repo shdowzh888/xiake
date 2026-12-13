@@ -17,6 +17,8 @@ import {
   handleSessionDiff,
   handleSessionError,
   handleInboxEnqueued,
+  handleRevertStaged,
+  handleRevertCleared,
   handleInboxRemoved,
   handleInboxDeliveryChanged,
   handlePermissionAsked,
@@ -61,6 +63,8 @@ function makeState(over: Partial<ChatState> = {}): ChatState {
     messages: {},
     sessionStatus: {},
     sessionInbox: {},
+    inboxPaused: {},
+    sessionRevert: {},
     permissionRequests: {},
     sessionDiffs: {},
     lastError: null,
@@ -503,9 +507,38 @@ describe('inbox 事件归约', () => {
     expect(handleInboxDeliveryChanged(state, payload({ sessionID: SID, inboxID: 'i1', delivery: 'queue' }))).toBeNull()
   })
 
-  it('删除会话时清掉该会话的队列', () => {
-    const state = makeState({ sessionInbox: { [SID]: [] } })
+  it('删除会话时清掉该会话的队列、暂停态与回滚点', () => {
+    const state = makeState({
+      sessionInbox: { [SID]: [] },
+      inboxPaused: { [SID]: true },
+      sessionRevert: { [SID]: { messageID: 'msg_1', fileCount: 0 } },
+    })
     const r = handleSessionDeleted(state, payload({ sessionID: SID }))
     expect(r?.sessionInbox?.[SID]).toBeUndefined()
+    expect(r?.inboxPaused?.[SID]).toBeUndefined()
+    expect(r?.sessionRevert?.[SID]).toBeUndefined()
   })
 })
+
+// ── 检查点回滚（session.revert）──
+
+describe('revert 事件归约', () => {
+  it('staged 记下回滚点与文件数（真机载荷：revert 在 data 上）', () => {
+    const r = handleRevertStaged(
+      makeState(),
+      payload({ sessionID: SID, revert: { messageID: 'msg_1', snapshot: 'snap_1', files: [{ file: 'a.ts' }] } }),
+    )
+    expect(r?.sessionRevert?.[SID]).toEqual({ messageID: 'msg_1', fileCount: 1 })
+  })
+
+  it('staged 缺 messageID 时丢弃（画不出截断点，也 commit 不了）', () => {
+    expect(handleRevertStaged(makeState(), payload({ sessionID: SID, revert: { files: [{ file: 'a.ts' }] } }))).toBeNull()
+  })
+
+  it('cleared / committed 都清掉回滚点；本来就没有时返回 null', () => {
+    const state = makeState({ sessionRevert: { [SID]: { messageID: 'msg_1', fileCount: 0 } } })
+    expect(handleRevertCleared(state, payload({ sessionID: SID }))?.sessionRevert?.[SID]).toBeUndefined()
+    expect(handleRevertCleared(makeState(), payload({ sessionID: SID }))).toBeNull()
+  })
+})
+

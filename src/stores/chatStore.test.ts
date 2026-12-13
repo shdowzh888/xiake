@@ -12,6 +12,10 @@ const engineMock = vi.hoisted(() => ({
   sendMessage: vi.fn(() => Promise.resolve()),
   listInbox: vi.fn((): Promise<any[]> => Promise.resolve([])),
   cancelInbox: vi.fn((): Promise<{ ok: boolean; error?: string }> => Promise.resolve({ ok: true })),
+  getMessages: vi.fn((): Promise<any[]> => Promise.resolve([])),
+  stageRevert: vi.fn((): Promise<any> => Promise.resolve({ messageID: 'msg_1', fileCount: 0 })),
+  clearRevert: vi.fn(() => Promise.resolve()),
+  commitRevert: vi.fn(() => Promise.resolve()),
   abortSession: vi.fn(() => Promise.resolve()),
   setAuth: vi.fn(() => Promise.resolve()),
   on: vi.fn(() => () => {}),
@@ -246,6 +250,7 @@ describe('消息队列（inbox）', () => {
       lastError: null,
       sessionStatus: {},
       sessionInbox: {},
+      inboxPaused: {},
     })
     engineMock.isConnected = true
     engineMock.listInbox.mockResolvedValue([])
@@ -276,6 +281,30 @@ describe('消息队列（inbox）', () => {
     expect(engineMock.listInbox).not.toHaveBeenCalled()
   })
 
+  it('队列非空时按停止 → 打上「已停止」标记（排队条文案据此改）', async () => {
+    useChatStore.setState({ sessionStatus: { 'sess-1': { type: 'busy' } }, sessionInbox: { 'sess-1': [inboxItem] } })
+    await useChatStore.getState().abortSession()
+    expect(useChatStore.getState().inboxPaused['sess-1']).toBe(true)
+  })
+
+  it('队列为空时按停止 → 不留标记', async () => {
+    useChatStore.setState({ sessionStatus: { 'sess-1': { type: 'busy' } }, sessionInbox: {} })
+    await useChatStore.getState().abortSession()
+    expect(useChatStore.getState().inboxPaused['sess-1']).toBeUndefined()
+  })
+
+  it('取消最后一条排队消息 → 标记一起清掉', async () => {
+    useChatStore.setState({ sessionInbox: { 'sess-1': [inboxItem] }, inboxPaused: { 'sess-1': true } })
+    await useChatStore.getState().cancelInboxItem('sess-1', 'i1')
+    expect(useChatStore.getState().inboxPaused['sess-1']).toBeUndefined()
+  })
+
+  it('新一轮发送清掉「已停止」标记（这批消息会在本轮正常结束时排到）', async () => {
+    useChatStore.setState({ sessionStatus: {}, inboxPaused: { 'sess-1': true } })
+    await useChatStore.getState().sendMessage('hi')
+    expect(useChatStore.getState().inboxPaused['sess-1']).toBe(false)
+  })
+
   it('取消失败写 lastError 且保留条目；成功后移除', async () => {
     useChatStore.setState({ sessionInbox: { 'sess-1': [inboxItem] } })
     engineMock.cancelInbox.mockResolvedValueOnce({ ok: false, error: 'host not running' })
@@ -288,3 +317,58 @@ describe('消息队列（inbox）', () => {
     expect(useChatStore.getState().sessionInbox['sess-1']).toEqual([])
   })
 })
+
+describe('检查点回滚（revert）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useChatStore.setState({
+      serverState: { status: 'ready', port: 0, password: '', mode: 'opencode-v2' },
+      currentSessionID: 'sess-1',
+      currentProvider: 'openai',
+      currentModel: 'gpt-4o',
+      lastError: null,
+      sessionRevert: {},
+      sessionStatus: {},
+      messages: {},
+    })
+    engineMock.isConnected = true
+    engineMock.stageRevert.mockResolvedValue({ messageID: 'msg_1', fileCount: 0 })
+    engineMock.clearRevert.mockResolvedValue(undefined)
+    engineMock.commitRevert.mockResolvedValue(undefined)
+  })
+
+  it('stageRevert 成功后记下回滚点（files 只在勾选时透传）', async () => {
+    engineMock.stageRevert.mockResolvedValueOnce({ messageID: 'msg_1', fileCount: 2 })
+    const ok = await useChatStore.getState().stageRevert('sess-1', 'msg_1', true)
+    expect(ok).toBe(true)
+    expect(engineMock.stageRevert).toHaveBeenCalledWith('sess-1', 'msg_1', { files: true })
+    expect(useChatStore.getState().sessionRevert['sess-1']).toEqual({ messageID: 'msg_1', fileCount: 2 })
+
+    await useChatStore.getState().stageRevert('sess-1', 'msg_2')
+    expect(engineMock.stageRevert).toHaveBeenLastCalledWith('sess-1', 'msg_2', undefined)
+  })
+
+  it('stageRevert 失败（忙时 BusyError）→ 返回 false、写 lastError、不留回滚点', async () => {
+    engineMock.stageRevert.mockRejectedValueOnce(new Error('session is busy'))
+    const ok = await useChatStore.getState().stageRevert('sess-1', 'msg_1')
+    expect(ok).toBe(false)
+    expect(useChatStore.getState().lastError).toContain('回滚失败')
+    expect(useChatStore.getState().sessionRevert['sess-1']).toBeUndefined()
+  })
+
+  it('clearRevert 清掉回滚点', async () => {
+    useChatStore.setState({ sessionRevert: { 'sess-1': { messageID: 'msg_1', fileCount: 0 } } })
+    await useChatStore.getState().clearRevert('sess-1')
+    expect(engineMock.clearRevert).toHaveBeenCalledWith('sess-1')
+    expect(useChatStore.getState().sessionRevert['sess-1']).toBeUndefined()
+  })
+
+  it('commitRevert 清掉回滚点并重载消息（内核已经删了这批消息）', async () => {
+    useChatStore.setState({ sessionRevert: { 'sess-1': { messageID: 'msg_1', fileCount: 0 } } })
+    await useChatStore.getState().commitRevert('sess-1')
+    expect(engineMock.commitRevert).toHaveBeenCalledWith('sess-1')
+    expect(useChatStore.getState().sessionRevert['sess-1']).toBeUndefined()
+    expect(engineMock.getMessages).toHaveBeenCalled()
+  })
+})
+

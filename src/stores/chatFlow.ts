@@ -131,7 +131,11 @@ async function sendViaAgent(
 
   // 发出去就置忙：内核从收下消息到开始执行有两三秒，这期间界面要是还能发送，连按两次就是两条消息。
   // 忙态随后由内核的 execution.started 事件兜底，收尾由引擎的 session.idle 恢复
-  deps.set((s) => ({ sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'busy' as const } } }))
+  deps.set((s) => ({
+    sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'busy' as const } },
+    // 新一轮开始：之前「停止」留下的暂停标记作废 —— 这批排队消息会在本轮正常结束时排到
+    ...(s.inboxPaused?.[sessionID!] ? { inboxPaused: { ...s.inboxPaused, [sessionID!]: false } } : {}),
+  }))
 
   try {
     console.log('[chatFlow] sendViaAgent', {

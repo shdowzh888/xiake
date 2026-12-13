@@ -88,8 +88,19 @@ export interface SessionInfo {
     messageID: string
     partID?: string
     snapshot?: string
-    diff?: string
+    /** 回滚时被恢复的文件（内核 FileDiffInfo[]）；只在 stage 的返回值里可靠 */
+    files?: Array<{ file: string; additions?: number; deletions?: number; status?: string }>
   }
+}
+
+/**
+ * 界面用的回滚状态（内核 SessionRevert 的精简版）。
+ * messageID 是回滚界限：确认（commit）时内核会删掉这条**及之后**的消息，界面上只显示到它之前。
+ */
+export interface RevertState {
+  messageID: string
+  /** 这次回滚连带恢复了几个文件（0 = 只回滚对话） */
+  fileCount: number
 }
 
 // ============================================================
