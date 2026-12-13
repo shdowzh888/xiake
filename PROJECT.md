@@ -2303,7 +2303,36 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **两个真机才暴露的点**：① textarea 带 `disabled={isBusy}`，忙时打不了字 —— 排队入口等于不存在（已删掉该属性）；② 排队条约 3 秒才出现，探针实测内核 `prompt` 收下排队消息就要 2.4–3.3 秒（`session.inbox.enqueued` 与 prompt 返回同一毫秒），普通发送同样 2.4–2.9 秒，属内核 admission 延迟，不在本轮范围。
 
-**下一项**：检查点回滚（`session.revert.stage/commit/clear`）未开工。
+**下一项**：检查点回滚（`session.revert.stage/commit/clear`）见下一节。
+
+## 检查点回滚 + 停止后排队文案（2026-12-13，未发布）
+
+**背景**：内核 v2 有 `session.revert.stage/clear/commit`（回滚到某条用户消息之前：先标记回滚点，确认后删掉这条及之后的对话，可选连带恢复文件），界面完全没有入口。另一处是上一轮遗留的文案 bug —— 排队消息在用户点「停止」后不会立刻发（内核只在正常收尾时排空 inbox），排队条却仍写「当前回答结束后自动发送」。
+
+**行为**：悬停用户消息出现「回滚」→ 内核标记回滚点 → 消息列表立刻截断到这条之前，输入框上方出现回滚条（撤销 / 确认删除；确认要两步，因为 commit 会连边界那条一起删）。点「停止」后排队条改成「本轮已停止，下一次回答结束后发送」，下次正常发送时复位。
+
+**改动**：
+
+- 主进程：`engine:session:revert:stage|clear|commit` 三个 handler，走用户动作档 `requireHost()`（点一下就要结果）；`electron/preload.cjs` 与 `src/lib/ipc.ts` 各补三个桥 / 类型
+- 引擎：`stageRevert` / `clearRevert` / `commitRevert`；归一化 `src/lib/engine/revert.ts` 把 `SessionRevert` 收敛成 `{ messageID, fileCount }`（没有 messageID 的载荷直接丢弃）
+- 类型：`xiakeTypes.ts` 的 `SessionInfo.revert` 扩展 + 新 `RevertState`
+- store：`sessionRevert` + 三个 action（失败写 `lastError`；commit 成功后 `loadMessages`）；`loadSessions` 从 `s.revert` 派生（重启 / 切会话恢复）；`initSSE` 在 `session.revert.committed` 后按需重载消息；`sseHandlers` 接 `staged / cleared / committed`（后两条复用同一归约），删会话时清 `sessionRevert` 与 `inboxPaused`
+- 界面：新增 `RevertBar.tsx`；`MessageInput` 挂载（排在排队条之上）；`MessageBubble` 用户消息时间戳旁的悬停按钮（懒读 store 保住 memo、忙时禁用）；`MessageList` 按边界截断（在 `groupTurns` 之前）
+- 停止态：`chatStore.inboxPaused` + `QueuedMessages` 文案切换（见陷阱 35）
+
+**真机验证**（dev 实例，`deepseek/deepseek-flash` 制造忙碌轮）：
+
+| 路径 | 结果 |
+| --- | --- |
+| 回滚标记 | 列表截断到该条之前，回滚条出现（文件数 0 时不提「连带恢复」） |
+| 撤销 | 回滚条消失，消息全部回来 |
+| 确认删除 | 按钮先变「再点一次确认」，再点后消息从内核删除（切走再切回只剩边界前的内容） |
+| 发送自动 commit | 标记后直接发新消息：旧消息消失、回滚条自动收起、新一轮开跑 |
+| 停止后文案 | 队列非空时显示「本轮已停止，下一次回答结束后发送」；再发新消息后复位成「当前回答结束后自动发送」 |
+
+自检：typecheck 0 错、lint 0 error / 151 warnings、vitest 380 passed / 2 skipped（25 文件，较改动前 +17 例）、`npm run build` 通过。
+
+**验证方法上的两个坑（下次别重复）**：① 这台机器上真实光标到不了窗口右侧 / 底部（窗口 1602×1202、屏幕 1920×1080），`SetCursorPos` 会被裁进屏幕内；点不到的元素改用无障碍树拿 `element_token` 直接点 —— 合成点击下 CSS `group-hover` 不会亮，靠 hover 找按钮会一直「看不见」。② 窗口比屏幕高时，底部那排（停止键）在屏幕外，先把窗口上移再点。
 
 
 
