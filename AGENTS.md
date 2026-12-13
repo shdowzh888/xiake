@@ -189,6 +189,12 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 
 28. **一轮 = N 条助手消息，折叠要按轮不按消息** — v2 内核每跑一次工具就落一条助手消息（一轮十几条、二十来个工具是常见量级，真机实测一轮 19 个工具）。`splitTurnParts` / `TurnActivity` 原本按**单条消息**折叠，`MessageList` 也是逐条消息渲染 —— 一轮会摊成 N 个「模型头 + 活动行」，每行只写「2 个工具」，高度和阅读成本都失控（v1.8.0 的「整轮活动行」是照 v1 的 step 分块做的，v2 迁移后消息粒度变了，折叠的单位对不上）。现在 `toolMeta.ts` 的 `groupTurns()` 把连续（中间没有用户消息）的助手消息合成一轮，`MessageList` 按轮渲染 `MessageBubble`：整轮一个模型头 + 一行活动行（工具数整轮汇总）+ 最终回答。失败卡片挂在**末条空消息**上（`isEmptyTurnEnd`）：内核失败会留一条没有 part 的助手消息，不能按整轮判空 —— 前面几轮跑过工具时整轮并不空，按整轮判会把失败卡丢掉。另外 `ToolCallCard` 必须 memo：一轮二十来个工具卡，不 memo 每帧都要全量重渲染。**`MessageBubble` 的 memo 也要保住**：分组每次都造新的 `TurnGroup` 对象，直接拿它当 prop 会把 memo 全部打掉 —— 每拍全量重渲染 + 重解析 markdown（陷阱 11 说的就是这件事）；现在用自定义比较器按**消息对象**判重（`toolMeta.isSameTurn`），store 只重建真正变了的那条消息，比消息对象才准。用例在 `src/views/ChatView/toolMeta.test.ts`（回退该修复 → 精确 3 例红：关掉合并 3 例、把「轮末为空」退回「整轮为空」1 例；把 `isSameTurn` 改成恒真 → 精确 2 例红）。
 
+29. **额度用完不是「模型坏了」，别记 24 小时** — 免费额度是所有免费模型共享的，撞到 `[provider.free-limit]` 时模型本身没坏。`sseHandlers.handleSessionError` 原来无条件 `noteModelFailure()`（TTL 24 小时），额度用完的模型当天剩下的时间全被拉黑：额度早就重置了也不让再试，用户会以为「免费模型被下架了」。现在额度类只记 1 小时（`freeModelState.QUOTA_FAILURE_TTL_MS`），共享闸门 `markFreeModelsUnavailable()` 同为 1 小时；`freeModelState` 读回落盘记录时按报错把老版本记的 24 小时纠正成 1 小时（已过期就直接丢弃）。其余失败（地区限制、凭据失效、上游不可用）仍记 24 小时。用例在 `src/lib/freeModelState.test.ts` 与 `src/stores/sseHandlers.test.ts`（回退 → 精确 1 + 3 例红）。
+
+30. **失败引导卡要留在失败的那一轮上** — 内核失败会留下一条没有 part 的助手消息，那条消息所在的轮次就是失败现场。失败卡片原来只挂在「最后一条助手消息」上（`isLastAssistant`）：后面一发新消息，上一轮的失败提示就没了；会话级错误又是「只留最后一次」，第二次失败会把第一次的现场冲掉。现在 `sessionErrors` 存**历史**（`errorTranslate.appendSessionError`，上限 20），`toolMeta.assignTurnErrors()` 按时间把每条错误归到「它发生之前最近的那条空消息轮次」，`MessageList` 算一次传给气泡。被用户中断留下的空轮次不会错挂后来的错误 —— 别把归属改成「取最近一条空轮次」。另外：**新一轮开始不要再清会话错误历史**（`chatFlow` 里那行 `clearSessionError` 已删），只清状态栏的错误条。用例在 `src/views/ChatView/toolMeta.test.ts`（回退 → 精确 3 例红）。
+
+31. **升级安装前应用得先跑起来 —— electron-builder 的卸载器把「没运行」误判成「关不掉」** — `allowOnlyOneInstallerInstance.nsh` 的 `_CHECK_APP_RUNNING` 在找不到进程时会走「等待关闭」分支，第二轮就弹 `appCannotBeClosed`（"暇客 无法关闭"）并以退出码 2 结束，安装器据此报「Failed to uninstall old application files」。静默安装（`/S`）同样踩这个坑：先 `Start-Process D:\Xiake\xiake.exe` 把应用跑起来，再执行安装包，卸载器就能找到进程、走正常路径。实在装不上时可直接平铺替换 `resources\app.asar` 与 `xiake.exe`（asar 完整性哈希写在 exe 里，两者必须同批替换，否则 electron 启动即中止）。
+
 ## 发布（详见记忆 `release-workflow`）
 
 - 推 `v*` tag 触发 CI：`git tag -a vX.X.X -m "..." && git push github vX.X.X`
