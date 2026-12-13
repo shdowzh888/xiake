@@ -2177,6 +2177,38 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 - **README 下载表与资产一一对应**：5 行链接里的 8 个文件名与实际资产名全部相同
 - **本机安装版**：装在 `D:\Xiake`（注册表「暇客 1.8.3」），启动正常、无白屏；跑完后已关掉测试实例
 
+---
+
+## 免费额度误判：排查与修复（2026-12-13 14:15 起）
+
+**现象**：用户反馈「我用 opencode 客户端同一个免费模型一直有额度，暇客却说额度用完了」。
+
+**证据链**（全部来自本机数据，不是推测）：
+
+| 证据 | 内容 |
+| --- | --- |
+| 闲客内核库 | 2026-12-13T06:12:59Z 那轮实际模型是 `opencode/mimo-v2.6-flash-free`，`finish: error`，`error.type=provider.free-limit`、`status=429`、**`retryAfterMs=64020000`**（≈17.8 小时） |
+| opencode 客户端库 | 06:14:22Z 用**同一个** mimo 成功、06:14:56Z 用 `deepseek-v4.1-flash-free` 成功 —— 客户端撞 429 会自动换模型，所以「看起来一直有额度」 |
+| 闲客落盘记录 | 明明失败的是 mimo，却记到了 `deepseek/deepseek-flash`（用户自己的 DeepSeek Key 模型）名下 |
+| opencode CLI 日志 | 12-05 同类错误的 `retryAfterMs` 在 27–30M ms（7.5–8.5 小时）之间，两档都是免费额度重置窗口 |
+
+**三个 bug**：
+
+1. **归属错** —— 记账用界面当前选中的模型（`state.currentProvider/currentModel`），不是内核实际失败的模型 → 用户的付费模型被「免费额度用完」误伤
+2. **闸门过重** —— 任何额度类错误都调 `markFreeModelsUnavailable()` 把**所有**免费模型全局拉黑 1 小时；TTL 自己拍 1 小时，**没用内核给的 `retryAfterMs`**
+3. **文案误导** —— 提示「免费额度已用完 / 额度每日重置」，把人引去充值；正确动作是「换个免费模型」（客户端就是这么兜底的）
+
+**修复**：
+
+- `mapV2Message` 把内核失败消息的 `error`（type / message / status / retryAfterMs）映射进 `info`
+- 记账挪到 `handleMessageUpdated`：用**消息自带的 model** + `error`，只认 5 分钟内的新失败（回填历史不重新拉黑）；provider 不是 `opencode` 的额度类错误不记模型黑名单
+- `freeModelState.quotaFailureTtl(retryAfterMs)`：TTL 用内核的恢复时间（裁剪 [5 分钟, 24 小时]）；全局闸门 `markFreeModelsUnavailable()` 缩到 1 分钟短冷却
+- `errorTranslate` 的 quota 文案改成「这个免费模型当前超出限额 / 换个免费模型通常就能继续」
+
+**验证**：typecheck 0 错 / lint 0 error、135 warnings（与改动前持平）/ test 23 文件 342 passed、2 skipped（新增 8 例）。真机（dev 源码模式）发一条消息真撞 429 → 记账落到 `opencode/mimo-v2.6-flash-free`、TTL 17.56 小时（= 内核给的 retryAfterMs）、全局闸门 1 分钟、**用户自己的 deepseek 模型没有被拉黑**，界面文案与引导按钮同步更新。
+
+**还没钉死的一条**：opencode 客户端与闲客此刻用的凭据不同（客户端用 `auth.json` 里的 `sk-` API Key，闲客内核里是 OAuth 设备码登录态），83 秒内同模型一成一败可能与此有关。额度到底按账号还是按凭据/模型计，需要用同一把 key 直接打一次 Zen 才能定 —— 会消耗额度，本轮没做。
+
 
 
 
