@@ -2402,6 +2402,49 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **顺带观察**：`npm run electron:dev` 脚本未设置 `NODE_ENV=development` / `VITE_DEV_SERVER_URL`，直接跑会加载 `dist/` 而非 Vite dev server；测试时手动加 `VITE_DEV_SERVER_URL` 才加载当前源码，属既有脚本问题（本次未改）。
 
+---
+
+## v1.9.1 发布（2026-12-14）
+
+**内容**：相对 v1.9.0 的 3 个提交 —— `43081be`（审计缺陷修复）、`9ae8125`（文档：版本历史 / 修复记录 / 陷阱 35 补强 + 新增陷阱 36）、`a1ad586`（`chore: 发布 v1.9.1`，仅改 `package.json` / `package-lock.json` 根版本两处）。tag `v1.9.1` 指向 `a1ad586`。
+
+**本机打包与安装（D:\Xiake）**：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 质量门 | typecheck 0 错 / lint 0 error（155 warnings）/ vitest 26 文件 388 passed、2 skipped；`npm run electron:build:win` exit 0 |
+| 本地安装包 | `release\Xiake-Setup-1.9.1-win-x64.exe`（108,927,356 字节，SHA256 `40a5c52d…`）+ blockmap；`win-unpacked\xiake.exe` ProductVersion 1.9.1.0；`latest.yml` version 1.9.1 / size 108927356 |
+| 升级安装 | 旧卸载器 `/S` exit 0 → 新安装器 `/S /D=D:\Xiake` exit 0；`D:\Xiake\xiake.exe` ProductVersion 1.9.1.0；注册表「暇客 1.9.1」；`resources\app.asar` SHA256 `a928ff2c…` 与 `release\win-unpacked` 一致 |
+| 启动冒烟 | 4 个 xiake.exe 进程；日志 `loading production URL: xiake-app://app/dist/index.html`、`page did-finish-load`、`window ready-to-show`、`OpenCode host created in 400ms`，无白屏 |
+
+**发版推送与码云 workflow 修复**：
+
+- `main` 先推码云一次成功；GitHub 网络抖动（连接重置 / 超时），改用 `-c http.version=HTTP/1.1 -c http.postBuffer=524288000` 后成功。`v1.9.1` tag 推 GitHub 触发 `Build & Release`（`49321348828`）与 `Gitee Release`（首次 `49321349400` 失败）。
+- **码云建标签 workflow 连续踩两个坑（已修）**：① `POST /repos/{owner}/{repo}/tags` 请求体字段是 `refs`（复数）与 `tag_message`，原 workflow 写 `ref` / `message` → 一直报 `{"messages":["refs is missing"]}`；v1.8.1 时误判成「ref 要完整路径」，但因当时手动推 tag 绕过后重跑走的是「标签已存在」分支，创建分支从未实测。② 修正请求字段后标签实际创建成功，但响应是 `{"name":"v1.9.1","commit":{"sha":...}}`、没有 `tag_name`，workflow 用 `.tag_name` 校验又报失败，且多余的 branches/main SHA 查询遇到 DNS 抖动。改为校验 `.name` 并去掉多余查询（`8f9431d` / `531b612`）。重跑 `Gitee Release` run `49322676459` success，码云发布页 id `1453508` 已同步（只有源码归档，无二进制）。
+- Gitee 侧 tag 由前一次失败 run 创建于码云 main `8f9431d`（比 release commit `a1ad586` 多一个 workflow 修正提交）；GitHub 侧 tag 指向 `a1ad586`。
+
+**发布结果核对（2026-12-14 16:27Z 北京时间 12-15 00:27）**：
+
+- **Build & Release**：`49321348828`（attempt 4）success —— quality / linux / windows / macos(arm64) / macos(x64) / github-release 全绿。macOS runner 排队紧张，x64 job 前两次排队在 15 分钟队列上限时被取消（attempt 1 两个 macOS job 都取消；attempt 2 arm64 成功、x64 取消；attempt 3 x64 仍排队取消；attempt 4 x64 在 16:21 被分配 runner 后成功）
+- **GitHub Release v1.9.1**：`draft=false` / `prerelease=false`，`published_at 2026-12-14T16:27:50Z`，9 个资产全部 `state=uploaded`：
+
+| 资产 | 字节 | 约 |
+| --- | --- | --- |
+| Xiake-Setup-1.9.1-win-x64.exe | 108914712 | 104MB |
+| Xiake-1.9.1-linux-amd64.deb | 105420052 | 101MB |
+| Xiake-1.9.1-linux-x64.tar.xz | 92037256 | 88MB |
+| Xiake-1.9.1-linux-x86_64.AppImage | 129979648 | 124MB |
+| Xiake-1.9.1-mac-arm64.dmg | 123997846 | 118MB |
+| Xiake-1.9.1-mac-arm64.tar.xz | 83840984 | 80MB |
+| Xiake-1.9.1-mac-x64.dmg | 128203917 | 122MB |
+| Xiake-1.9.1-mac-x64.tar.xz | 91210332 | 87MB |
+| latest.yml | 355 | 自动更新清单 |
+
+- **自动更新链路对得上**：`latest.yml` 是 `version: 1.9.1` / `size: 108914712`，与线上 Windows 资产大小**完全一致**，`path` / `url` 都指向 `Xiake-Setup-1.9.1-win-x64.exe`
+- **CI（main）**：`49321332423` / `49321595858` / `49322669304` 全 success（对应 a1ad586 / 8f9431d / 531b612）
+- **码云发布页**：`Gitee Release` run `49322676459` success，release id `1453508`，正文指向 GitHub Release v1.9.1，只有源码归档无二进制
+- 本地编译包（108,927,356 字节）与线上 Windows 资产（108,914,712 字节）差 12.6KB，属时间戳 / 签名差异，同一提交 `a1ad586`；本机安装的是本地编译包，SHA256 与 `release\win-unpacked` 一致
+
 
 
 
