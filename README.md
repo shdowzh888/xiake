@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
-  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.9.0-green.svg" /></a>
+  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.9.1-green.svg" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" />
 </p>
 
@@ -38,6 +38,15 @@
 - **免 CLI 开箱即用** — 内核是进程内 SDK 宿主，不需要下载或安装任何 CLI 二进制
 
 ## 版本历史
+
+### V1.9.1 — 设置页与稳定性审计修复
+
+- **API Key 不再敲一个字就重启内核**：设置页 Key 改为失焦 / 回车提交；Provider 卡片等 Key 与参数读回后再渲染，已保存的 Endpoint、参数与自定义模型不会显示为空，也不会被误删
+- **Endpoint / limit 清空真正生效**：面板传 `undefined` 时按「键存在」判定摘除，旧值不再残留
+- **自定义 Provider 在 Agent 模式可用**：添加时把 baseURL 与模型条目（新增模型 ID 输入，逗号分隔）一并写进 `opencode.jsonc`
+- **技能名防路径穿越**：保存 / 下载的技能目录名拒绝分隔符、`..` 与非法字符，解析后必须仍在 skills 目录内
+- **状态收尾补齐**：压缩上下文 / 内核命令失败恢复空闲，不再永久卡「执行中」；排队消息在 admission 窗口内按停止仍标「已停止」；队列被事件清空时同步清暂停标记；编辑定时任务保留原落点会话；回滚事件在本地无记录时也重载消息
+- **其它**：失败引导卡在下一轮忙碌时不再隐藏；错误分类随错误文本同步清理；删除会话一并清本地状态；协议前缀校验带路径分隔符；`will-navigate` 仅开发态放行 localhost
 
 ### V1.9.0 — 检查点回滚 + 忙碌时排队
 
@@ -184,14 +193,14 @@
 > **GitHub**（全量）：Windows / macOS / Linux 全部安装包与历史版本；**码云**（国内快）：只提供源码归档与发布页，**不附带二进制制品**。
 > 码云单文件上限 100MB，且 GitHub runner → 码云上传大文件实测会挂满超时（v1.7.2 / v1.8.0 两次发版都卡在第一个 80MB+ 文件上），所以安装包统一走 GitHub。
 
-| 平台 | 制品（v1.9.0） |
+| 平台 | 制品（v1.9.1） |
 |------|------|
-| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.9.0-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-Setup-1.9.0-win-x64.exe) (~104MB) |
-| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-1.9.0-linux-x64.tar.xz) (~88MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-1.9.0-linux-amd64.deb) (~101MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-1.9.0-linux-x86_64.AppImage) (~124MB) |
-| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-1.9.0-mac-arm64.tar.xz) (~80MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-1.9.0-mac-arm64.dmg) (~118MB) |
-| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-1.9.0-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.9.0/Xiake-1.9.0-mac-x64.dmg) (~122MB) |
+| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.9.1-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-Setup-1.9.1-win-x64.exe) (~104MB) |
+| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-1.9.1-linux-x64.tar.xz) (~88MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-1.9.1-linux-amd64.deb) (~101MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-1.9.1-linux-x86_64.AppImage) (~124MB) |
+| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-1.9.1-mac-arm64.tar.xz) (~80MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-1.9.1-mac-arm64.dmg) (~118MB) |
+| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-1.9.1-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.9.1/Xiake-1.9.1-mac-x64.dmg) (~122MB) |
 
-> ⚠️ **码云不提供二进制制品**：码云 release 只同步发布页与源码归档，安装包（Windows / macOS / Linux 全部格式）请到 [GitHub Release v1.9.0](https://github.com/shdowzh888/xiake/releases/tag/v1.9.0) 下载。
+> ⚠️ **码云不提供二进制制品**：码云 release 只同步发布页与源码归档，安装包（Windows / macOS / Linux 全部格式）请到 [GitHub Release v1.9.1](https://github.com/shdowzh888/xiake/releases/tag/v1.9.1) 下载。
 
 > **历史版本**：二进制只在 [GitHub Releases](https://github.com/shdowzh888/xiake/releases) 保留（永久）；码云发布页随版本累积，不含安装包。<br>
 > **macOS 用户**：首次打开提示"无法验证开发者"→ 系统设置 → 隐私与安全性 → 仍要打开。

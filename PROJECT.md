@@ -2370,6 +2370,38 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 **没验的**：macOS / Linux 制品没在本机装过（沿用历史口径）；线上 Windows 包也没在本机重装 —— 本轮只核到「构建绿 + 资产齐全 + `latest.yml` 对得上」，真机验收用的是 dev 实例（见上一节两张表）。
 
+---
+
+## 审计缺陷修复（2026-12-14，随 v1.9.1 发布）
+
+**背景**：一轮代码审计发现 17 个文件里的存量缺陷，提交 `43081be`（`fix: 修一批审计发现的缺陷（设置页 Key / 参数面板 / 技能路径穿越等）`），无新功能面。
+
+**改动**：
+
+- **设置页 Provider**（`src/views/SettingsView/index.tsx`）：`ProviderCard` 的 API Key 改本地 `draft`，只在失焦 / 回车提交（原来 `onChange` 每敲一字符就写 `opencode.jsonc` + 重启宿主 + 拉模型列表）；`ProvidersTab` 等 Key 与参数都读回（`loaded`）后才渲染卡片；自定义 Provider 新增模型 ID 输入并把 baseURL / 模型条目经 `syncConfig` 同步进 `opencode.jsonc`（原来只写 apiKey）
+- **配置同步**（`electron/services/opencodeConfig.cjs`）：清空 `baseURL` / `limit` 时面板传 `undefined`，`planConfig` 改用 `hasOwnProperty` 按键存在判定摘除（原 `!== undefined` 永远不成立）
+- **技能路径穿越**（`electron/services/files.cjs`、`src/views/SkillsView/index.tsx`）：`skillDirFor` 拒绝分隔符 / `..` / Windows 非法字符，`path.resolve` 后必须仍在 skills 目录内；非法名称抛错由视图 catch 弹 toast
+- **会话状态与队列**（`src/stores/chatStore.ts`、`src/stores/chatFlow.ts`、`src/stores/sseHandlers.ts`、`ChatToolsMenu.tsx`、`CommandPalette.tsx`、`MessageBubble.tsx`）：压缩上下文 / 内核命令失败恢复 idle；排队消息 admission 窗口内按停止仍标「已停止」（`pendingQueuedSends` 在途计数）；队列被事件清空时同步清 `inboxPaused`；空列表 `refreshInbox` 先清标记再走 `same` 短路；`session.revert.committed` 的消息重载移出 `if(update)`；`deleteSession` 清 `inboxPaused` / `sessionRevert` / `sessionErrors`；失败引导卡在下一轮 busy 时不再隐藏；多处 `lastError` 同步清 `lastErrorInfo`
+- **定时任务**（`src/views/AutomationsView/index.tsx`）：编辑任务沿用原落点会话 `targetSession`
+- **安全**（`electron/main.cjs`）：协议前缀校验带 `path.sep`（挡住 `xiake-evil` 这类兄弟目录）；`will-navigate` 仅开发态放行 `localhost:5173`
+- **单测**（+8 例）：`electron/services/files.test.cjs`、`electron/services/opencodeConfig.test.cjs`、`src/stores/chatStore.test.ts`、`src/stores/sseHandlers.test.ts`
+
+**验证**：typecheck 0 错 / lint 0 error（155 warnings）/ vitest 26 文件 388 passed、2 skipped。把 5 个生产文件回退到 `43081be^` 后跑目标单测：6 个新增用例变红（files 2 / opencodeConfig 1 / chatStore 3），符合预期；**`sseHandlers.test.ts` 的新增用例回退后仍绿** —— 断言只检查 handler 返回的 partial 里无 `inboxPaused`（回退版本就不返回该字段），未锁住行为，待补强为合并 state 后再断言。
+
+**真机验证**（`VITE_DEV_SERVER_URL=http://localhost:5173 npm run electron:dev`；写操作在隔离的临时 `HOME/USERPROFILE` 下，未动真实 `~/.xiake` 与 `~/.config/opencode`）：
+
+| 路径 | 结果 |
+| --- | --- |
+| Provider 卡片加载 | 加载完成后正常渲染，无空初值闪烁 |
+| Key 失焦 / 回车提交 | 键入 12 字符期间无配置写入、无宿主重启；回车后写入 `provider.openai.options.apiKey` 并重启 1 次 |
+| Endpoint 清空 | 写入 `https://example.test/v1` 生效；清空失焦后配置 `baseURL` 被摘除（验证 `undefined` 按键存在判定跨 IPC 生效） |
+| 参数重挂载回填 | 保存 `https://readback.test/v1` 后切走再切回 Provider 页，Endpoint 输入框正确显示已保存值 |
+| 自定义 Provider | 填名称 / Endpoint / 模型 ID `model-a, model-b` 添加后，`opencode.jsonc` 生成 `custom_e2e_local`（npm / baseURL / apiKey / 两个模型条目） |
+| 技能路径穿越 | frontmatter `name: ../xiake-evil-test` 保存报「技能名称非法」toast，编辑器保持打开，目录外与 skills 下均未落盘 |
+| 定时任务编辑 | 打开现有任务编辑框显示「发到原会话 ses_db7e」，未保存即取消 |
+
+**顺带观察**：`npm run electron:dev` 脚本未设置 `NODE_ENV=development` / `VITE_DEV_SERVER_URL`，直接跑会加载 `dist/` 而非 Vite dev server；测试时手动加 `VITE_DEV_SERVER_URL` 才加载当前源码，属既有脚本问题（本次未改）。
+
 
 
 
