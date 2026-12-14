@@ -17,8 +17,9 @@ const engineMock = vi.hoisted(() => ({
   clearRevert: vi.fn(() => Promise.resolve()),
   commitRevert: vi.fn(() => Promise.resolve()),
   abortSession: vi.fn(() => Promise.resolve()),
+  deleteSession: vi.fn(() => Promise.resolve()),
   setAuth: vi.fn(() => Promise.resolve()),
-  on: vi.fn(() => () => {}),
+  on: vi.fn((..._args: any[]) => () => {}),
   onConnectionChange: vi.fn(() => () => {}),
 }))
 
@@ -170,6 +171,37 @@ describe('内核在线时的发送路径', () => {
     engineMock.sendMessage.mockRejectedValueOnce(new Error('boom'))
     await useChatStore.getState().sendMessage('hi')
     expect(useChatStore.getState().sessionStatus['sess-1']).toEqual({ type: 'idle' })
+  })
+
+  it('排队消息还在 admission 途中按停止 → 仍打上「已停止」标记', async () => {
+    let release: () => void = () => {}
+    engineMock.sendMessage.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    )
+    useChatStore.setState({
+      sessionStatus: { 'sess-1': { type: 'busy' } },
+      sessionInbox: {},
+      inboxPaused: {},
+      lastError: null,
+      lastErrorInfo: null,
+    })
+    const inboxItem = { id: 'i1', sessionID: 'sess-1', text: '排队的话', delivery: 'queue', fileCount: 0, createdAt: 1 }
+    engineMock.listInbox.mockResolvedValueOnce([inboxItem])
+
+    const sending = useChatStore.getState().sendMessage('排队')
+    await vi.waitFor(() => expect(engineMock.sendMessage).toHaveBeenCalled())
+
+    // 队列列表里还没有这条（enqueued / refreshInbox 都没到）时点停止
+    await useChatStore.getState().abortSession()
+    expect(useChatStore.getState().inboxPaused['sess-1']).toBe(true)
+
+    release()
+    await sending
+    await vi.waitFor(() => expect(useChatStore.getState().sessionInbox['sess-1']?.length).toBe(1))
+    expect(useChatStore.getState().inboxPaused['sess-1']).toBe(true)
   })
 
   it('停止：Agent 模式下通知内核中断并置空闲', async () => {
@@ -369,6 +401,63 @@ describe('检查点回滚（revert）', () => {
     expect(engineMock.commitRevert).toHaveBeenCalledWith('sess-1')
     expect(useChatStore.getState().sessionRevert['sess-1']).toBeUndefined()
     expect(engineMock.getMessages).toHaveBeenCalled()
+  })
+})
+
+describe('deleteSession 本地状态清理', () => {
+  it('删除会话时一并清掉 inboxPaused / sessionRevert / sessionErrors', async () => {
+    vi.clearAllMocks()
+    useChatStore.setState({
+      serverState: { status: 'ready', port: 0, password: '', mode: 'opencode-v2' },
+      currentSessionID: 'sess-1',
+      sessions: [{ id: 'sess-1' } as any],
+      archivedSessions: [],
+      pinnedSessionIds: [],
+      messages: { 'sess-1': [] },
+      sessionStatus: { 'sess-1': { type: 'busy' } },
+      sessionInbox: { 'sess-1': [] },
+      inboxPaused: { 'sess-1': true },
+      sessionRevert: { 'sess-1': { messageID: 'm', fileCount: 0 } },
+      sessionErrors: { 'sess-1': [] },
+      permissionRequests: {},
+    })
+    await useChatStore.getState().deleteSession('sess-1')
+    const st = useChatStore.getState()
+    expect(st.sessions.find((s) => s.id === 'sess-1')).toBeUndefined()
+    expect(st.sessionRevert['sess-1']).toBeUndefined()
+    expect(st.inboxPaused['sess-1']).toBeUndefined()
+    expect(st.sessionErrors['sess-1']).toBeUndefined()
+  })
+})
+
+describe('session.revert.committed 消息重载', () => {
+  it('本地没有回滚点记录时也重载消息（handler 返回 null 不能被 if(update) 短路）', async () => {
+    vi.clearAllMocks()
+    useChatStore.setState({
+      serverState: { status: 'ready', port: 0, password: '', mode: 'opencode-v2' },
+      currentSessionID: 'sess-1',
+      sessionRevert: {},
+      messages: {},
+      sessionStatus: {},
+    })
+    engineMock.isConnected = true
+    engineMock.getMessages.mockResolvedValueOnce([])
+    const handlers: Record<string, (p: any) => void> = {}
+    engineMock.on.mockImplementation((type: string, cb: any) => {
+      handlers[type] = cb
+      return () => {}
+    })
+    const unsub = useChatStore.getState().initSSE()
+    try {
+      handlers['session.revert.committed']({
+        type: 'session.revert.committed',
+        properties: { sessionID: 'sess-1' },
+      })
+      await vi.waitFor(() => expect(engineMock.getMessages).toHaveBeenCalledWith('sess-1'))
+    } finally {
+      unsub()
+      engineMock.on.mockImplementation(() => () => {})
+    }
   })
 })
 

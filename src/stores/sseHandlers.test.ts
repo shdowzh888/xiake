@@ -499,6 +499,23 @@ describe('inbox 事件归约', () => {
     expect(handleInboxRemoved(state, payload({ sessionID: SID, inboxID: 'i1' }))?.sessionInbox?.[SID]).toEqual([])
   })
 
+  it('队列最后一条被事件移除时顺带清掉「已停止」标记；还有剩余则保留', () => {
+    const item = { id: 'i1', sessionID: SID, text: 'x', delivery: 'queue' as const, fileCount: 0, createdAt: 1 }
+    const state = makeState({ sessionInbox: { [SID]: [item] }, inboxPaused: { [SID]: true } })
+    const r = handleInboxRemoved(state, payload({ sessionID: SID, inboxID: 'i1' }))
+    expect(r?.sessionInbox?.[SID]).toEqual([])
+    expect(r?.inboxPaused?.[SID]).toBeUndefined()
+
+    const two = makeState({
+      sessionInbox: { [SID]: [item, { ...item, id: 'i2' }] },
+      inboxPaused: { [SID]: true },
+    })
+    const r2 = handleInboxRemoved(two, payload({ sessionID: SID, inboxID: 'i1' }))
+    expect(r2?.sessionInbox?.[SID]).toHaveLength(1)
+    // 没动暂停态：返回值里不应带 inboxPaused
+    expect(r2?.inboxPaused).toBeUndefined()
+  })
+
   it('delivery.changed 只改投递方式；没变化返回 null', () => {
     const item = { id: 'i1', sessionID: SID, text: 'x', delivery: 'queue' as const, fileCount: 0, createdAt: 1 }
     const state = makeState({ sessionInbox: { [SID]: [item] } })

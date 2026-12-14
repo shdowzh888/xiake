@@ -354,6 +354,12 @@ export function handleInboxRemoved(state: ChatState, payload: SSEEventPayload): 
   if (!list?.length) return null
   const next = removeInboxItem(list, inboxID)
   if (next === list) return null
+  // 队列被事件清空（delivered / cancelled）时，「已停止」标记一起清掉
+  if (next.length === 0 && state.inboxPaused?.[sessionID] !== undefined) {
+    const nextPaused = { ...state.inboxPaused }
+    delete nextPaused[sessionID]
+    return { sessionInbox: { ...state.sessionInbox, [sessionID]: next }, inboxPaused: nextPaused }
+  }
   return { sessionInbox: { ...state.sessionInbox, [sessionID]: next } }
 }
 

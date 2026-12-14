@@ -165,8 +165,9 @@ function MessageBubbleImpl({ turn, isLastAssistant, turnError }: MessageBubblePr
             </div>
           )}
 
-          {/* 失败引导卡留在失败的那一轮上；最后一轮还在跑时先不显示（那是流式中途的空消息） */}
-          {turnError && (!isLastAssistant || !isBusy) && <ModelTroubleCard info={turnError} />}
+          {/* 失败引导卡留在失败的那一轮上：下一轮已经开跑（isBusy）时也不能把它藏起来，
+              否则失败后一发新消息，上一轮的引导卡会消失到新回复出现为止 */}
+          {turnError && <ModelTroubleCard info={turnError} />}
 
           {emptyEnd && !isBusy && isLastAssistant && !turnError && (
             <p className="text-xs text-mc-text-muted">本轮没有输出内容</p>

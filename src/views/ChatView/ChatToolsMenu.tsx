@@ -61,11 +61,23 @@ export default function ChatToolsMenu() {
 
   const compact = async () => {
     if (!currentSessionID) return addToast('先打开一个会话', 'error')
-    useChatStore.setState((s) => ({
-      sessionStatus: { ...s.sessionStatus, [currentSessionID]: { type: 'busy' as const } },
-    }))
-    const r = await getEngine().compactSession(currentSessionID)
-    addToast(r.ok ? '已请求压缩上下文' : `压缩失败：${r.error}`, r.ok ? 'success' : 'error')
+    const sid = currentSessionID
+    const setStatus = (type: 'busy' | 'idle') =>
+      useChatStore.setState((s) => ({ sessionStatus: { ...s.sessionStatus, [sid]: { type } } }))
+    setStatus('busy')
+    try {
+      const r = await getEngine().compactSession(sid)
+      if (!r.ok) {
+        // 失败不会有内核事件来收尾：不主动置空闲的话，界面会永远停在「执行中」
+        setStatus('idle')
+        addToast(`压缩失败：${r.error}`, 'error')
+        return
+      }
+      addToast('已请求压缩上下文', 'success')
+    } catch (e) {
+      setStatus('idle')
+      addToast(`压缩失败：${e instanceof Error ? e.message : String(e)}`, 'error')
+    }
   }
 
   const fork = async () => {

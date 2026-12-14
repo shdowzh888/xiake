@@ -131,6 +131,8 @@ export default function CommandPalette() {
 
   const setBusy = (sessionID: string) =>
     useChatStore.setState((s) => ({ sessionStatus: { ...s.sessionStatus, [sessionID]: { type: 'busy' as const } } }))
+  const setIdle = (sessionID: string) =>
+    useChatStore.setState((s) => ({ sessionStatus: { ...s.sessionStatus, [sessionID]: { type: 'idle' as const } } }))
 
   const modelItems: PaletteItem[] = useMemo(
     () =>
@@ -192,8 +194,17 @@ export default function CommandPalette() {
         run: async () => {
           if (!currentSessionID) return toast('先打开一个会话再运行命令', 'error')
           setBusy(currentSessionID)
-          const r = await getEngine().runCommand(currentSessionID, c.name, '')
-          if (!r.ok) toast(`命令失败：${r.error}`, 'error')
+          try {
+            const r = await getEngine().runCommand(currentSessionID, c.name, '')
+            if (!r.ok) {
+              // 命令没起来就不会有内核事件收尾：失败时把忙态恢复，别让界面永远卡在「执行中」
+              setIdle(currentSessionID)
+              toast(`命令失败：${r.error}`, 'error')
+            }
+          } catch (e) {
+            setIdle(currentSessionID)
+            toast(`命令失败：${e instanceof Error ? e.message : String(e)}`, 'error')
+          }
         },
       })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -235,8 +246,14 @@ export default function CommandPalette() {
         run: async () => {
           if (!currentSessionID) return toast('先打开一个会话', 'error')
           setBusy(currentSessionID)
-          const r = await getEngine().compactSession(currentSessionID)
-          toast(r.ok ? '已请求压缩上下文' : `压缩失败：${r.error}`, r.ok ? 'success' : 'error')
+          try {
+            const r = await getEngine().compactSession(currentSessionID)
+            if (!r.ok) setIdle(currentSessionID)
+            toast(r.ok ? '已请求压缩上下文' : `压缩失败：${r.error}`, r.ok ? 'success' : 'error')
+          } catch (e) {
+            setIdle(currentSessionID)
+            toast(`压缩失败：${e instanceof Error ? e.message : String(e)}`, 'error')
+          }
         },
       },
       {

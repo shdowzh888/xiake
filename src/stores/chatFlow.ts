@@ -40,6 +40,14 @@ export interface ChatFlowDeps {
 
 // ── 路径 1：Agent 模式（opencode-v2 内核在线） ──
 
+// 正在等内核收下（admission）的排队消息条数：入队事件要 ~3 秒才到，
+// 这期间用户按停止时队列列表还是空的 —— abortSession 靠它兜底打「已停止」标记
+const pendingQueuedSends = new Map<string, number>()
+
+export function pendingQueuedSendCount(sessionID: string): number {
+  return pendingQueuedSends.get(sessionID) ?? 0
+}
+
 async function sendViaAgent(
   text: string,
   attachments: DraftAttachment[],
@@ -69,7 +77,10 @@ async function sendViaAgent(
       deps.loadSessions()
       deps.set((s) => ({ messages: { ...s.messages, [sessionID!]: [] } }))
     } catch (err) {
-      deps.set({ lastError: `创建会话失败: ${err instanceof Error ? err.message : String(err)}` })
+      deps.set({
+        lastError: `创建会话失败: ${err instanceof Error ? err.message : String(err)}`,
+        lastErrorInfo: null,
+      })
       return true // 消费了这次调用，不要走 fallback
     }
   }
@@ -128,6 +139,11 @@ async function sendViaAgent(
   // 判据放在置忙之前：一旦置忙，下一轮就会被误判成排队。
   const alreadyBusy = deps.get().sessionStatus[sessionID!]?.type === 'busy'
   if (alreadyBusy) opts.delivery = 'queue'
+  // 在途排队发送登记：内核收下它要 2.4–3.3 秒，期间按停止也要能标上「已停止」
+  const queueSessionID = alreadyBusy ? sessionID! : null
+  if (queueSessionID) {
+    pendingQueuedSends.set(queueSessionID, (pendingQueuedSends.get(queueSessionID) ?? 0) + 1)
+  }
 
   // 发出去就置忙：内核从收下消息到开始执行有两三秒，这期间界面要是还能发送，连按两次就是两条消息。
   // 忙态随后由内核的 execution.started 事件兜底，收尾由引擎的 session.idle 恢复
@@ -167,6 +183,12 @@ async function sendViaAgent(
         : { ...s.sessionStatus, [sessionID!]: { type: 'idle' as const } },
     }))
     return true
+  } finally {
+    if (queueSessionID) {
+      const left = (pendingQueuedSends.get(queueSessionID) ?? 1) - 1
+      if (left > 0) pendingQueuedSends.set(queueSessionID, left)
+      else pendingQueuedSends.delete(queueSessionID)
+    }
   }
 }
 
@@ -185,6 +207,7 @@ async function sendViaDirectChat(
   if (attachments.length > 0) {
     deps.set({
       lastError: '附件需内核在线时发送，当前为直连 fallback 模式，附件已忽略。请待内核就绪后重试。',
+      lastErrorInfo: null,
     })
   }
 

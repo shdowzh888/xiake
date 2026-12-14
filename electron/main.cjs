@@ -265,8 +265,9 @@ function createWindow() {
   // Chromium 会触发 will-navigate 把 file:// 当跳转，导致整个应用替换为单个文件的预览。
   // 一律拦截：跨 origin 跳转交给 shell.openExternal，本地 file:// 直接吃掉。
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    // 允许 xiake-app:// 内部跳转（生产环境加载入口）和开发 vite 热重载
-    if (url.startsWith('xiake-app://') || url.startsWith('http://localhost:5173')) return
+    // 允许 xiake-app:// 内部跳转（生产环境加载入口）和开发 vite 热重载（仅开发态放行 localhost）
+    const isDev = process.env.NODE_ENV === 'development' || !!process.env.VITE_DEV_SERVER_URL
+    if (url.startsWith('xiake-app://') || (isDev && url.startsWith('http://localhost:5173'))) return
     event.preventDefault()
     debugLog(`will-navigate blocked: ${url}`)
   })
@@ -599,7 +600,8 @@ app.whenReady().then(async () => {
 
     debugLog(`protocol: ${request.url} → ${resolved}`)
 
-    if (!resolved.startsWith(baseDir)) {
+    // 前缀校验必须带路径分隔符：否则 baseDir 的兄弟目录（如 D:\Projects\xiake-evil）也会通过 startsWith
+    if (resolved !== baseDir && !resolved.startsWith(baseDir + path.sep)) {
       debugError(`protocol: BLOCKED path traversal attempt: ${resolved}`)
       return new Response('Forbidden', { status: 403 })
     }

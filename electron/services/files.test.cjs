@@ -1,0 +1,55 @@
+// files.cjs 技能目录名校验单测：非法名称不能越出 skills 目录
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+
+// 用临时目录当数据目录，绝不碰真实 ~/.xiake
+const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'xiake-files-'))
+const prevHome = process.env.HOME
+const prevUserProfile = process.env.USERPROFILE
+process.env.HOME = tmpHome
+process.env.USERPROFILE = tmpHome
+
+const db = require('./database.cjs')
+db.resetDataDirCache()
+
+const files = require('./files.cjs')
+
+const skillsDir = path.join(tmpHome, '.xiake', 'skills')
+
+afterAll(() => {
+  process.env.HOME = prevHome
+  if (prevUserProfile === undefined) delete process.env.USERPROFILE
+  else process.env.USERPROFILE = prevUserProfile
+  db.resetDataDirCache()
+  fs.rmSync(tmpHome, { recursive: true, force: true })
+})
+
+describe('技能目录名校验（防路径穿越）', () => {
+  it('正常名称可以写 / 读 / 删', () => {
+    files.writeSkill('my-skill', '---\nname: my-skill\n---\nbody')
+    expect(files.readSkill('my-skill')).toContain('body')
+    const dir = path.join(skillsDir, 'my-skill')
+    expect(fs.existsSync(path.join(dir, 'SKILL.md'))).toBe(true)
+    files.deleteSkill('my-skill')
+    expect(fs.existsSync(dir)).toBe(false)
+  })
+
+  it('带路径分隔符 / 穿越的名称被拒绝写入，且不会在 skills 目录外落盘', () => {
+    const outside = path.join(tmpHome, 'evil-target')
+    for (const bad of ['../evil-target', '..\\evil-target', 'a/b', 'a\\b', '..', '.', '', '  ']) {
+      expect(() => files.writeSkill(bad, 'x')).toThrow()
+      expect(files.readSkill(bad)).toBeNull()
+      expect(() => files.deleteSkill(bad)).toThrow()
+    }
+    expect(fs.existsSync(outside)).toBe(false)
+  })
+
+  it('deleteSkill 不会递归删掉 skills 目录外的目录', () => {
+    const victim = path.join(tmpHome, 'victim')
+    fs.mkdirSync(victim, { recursive: true })
+    fs.writeFileSync(path.join(victim, 'keep.txt'), 'keep')
+    expect(() => files.deleteSkill('../victim')).toThrow()
+    expect(fs.existsSync(path.join(victim, 'keep.txt'))).toBe(true)
+  })
+})

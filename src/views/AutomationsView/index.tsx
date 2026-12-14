@@ -118,6 +118,8 @@ interface FormState {
   command: string
   targetMode: TargetMode
   subagent: string
+  /** 编辑已有任务时沿用原来的落点会话（内核没有 update 接口，编辑 = 新建 + 删旧，不能丢原落点） */
+  targetSession: string
 }
 
 function emptyForm(): FormState {
@@ -136,6 +138,7 @@ function emptyForm(): FormState {
     command: '',
     targetMode: 'session',
     subagent: '',
+    targetSession: '',
   }
 }
 
@@ -159,6 +162,8 @@ function formFrom(info: AutomationInfo): FormState {
     command: a?.command || '',
     targetMode: subagent ? 'subagent' : 'session',
     subagent,
+    // 原任务的运行容器会话（prompt 的 to.session / 子代理的父会话）
+    targetSession: info.sessionID || a?.to?.session || '',
   }
 }
 
@@ -260,11 +265,14 @@ function buildInput(form: FormState, currentSessionID: string | null): Automatio
     trigger.event = form.event.trim()
   }
 
+  // 编辑已有任务时优先沿用原落点会话；新建任务才用当前打开的会话
+  const targetSession = form.targetSession || currentSessionID
+
   const action: AutomationAction = { type: form.actionType }
   if (form.actionType === 'prompt') {
     action.prompt = form.prompt
     if (form.targetMode === 'subagent') action.to = { subagent: form.subagent.trim() }
-    else if (currentSessionID) action.to = { session: currentSessionID }
+    else if (targetSession) action.to = { session: targetSession }
     // 没有当前会话时留空：store 会准备一个会话并补上落点
   } else if (form.actionType === 'code') {
     action.code = form.code
@@ -274,7 +282,7 @@ function buildInput(form: FormState, currentSessionID: string | null): Automatio
 
   const input: AutomationCreateInput = { name: form.name.trim(), trigger, action }
   // 带上创建会话：内核据此为 subagent 目标每次运行派生子会话
-  if (currentSessionID) input.sessionID = currentSessionID
+  if (targetSession) input.sessionID = targetSession
   return input
 }
 
@@ -539,9 +547,11 @@ export default function AutomationsView() {
                 />
                 {form.targetMode === 'session' ? (
                   <p className="text-2xs text-mc-text-muted">
-                    {currentSessionID
-                      ? `发到当前会话 ${currentSessionID.slice(0, 8)}`
-                      : '未打开会话，保存时会自动新建一个会话作为运行容器'}
+                    {form.targetSession
+                      ? `发到原会话 ${form.targetSession.slice(0, 8)}`
+                      : currentSessionID
+                        ? `发到当前会话 ${currentSessionID.slice(0, 8)}`
+                        : '未打开会话，保存时会自动新建一个会话作为运行容器'}
                   </p>
                 ) : (
                   <div className="space-y-1.5">

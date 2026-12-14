@@ -64,17 +64,32 @@ function readSkills() {
   return skills
 }
 
+// 技能目录名必须是一段安全名：拒绝路径分隔符 / 穿越 / Windows 非法字符与控制字符。
+// 名称来自编辑器 frontmatter 或下载的 SKILL.md —— 不校验就能把文件写出 skills 目录、
+// 甚至让 deleteSkill 递归删掉任意目录。
+function skillDirFor(name) {
+  if (typeof name !== 'string') return null
+  const n = name.trim()
+  if (!n || n === '.' || n === '..') return null
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(n)) return null
+  const base = path.resolve(getSkillsDir())
+  const dir = path.resolve(base, n)
+  return dir.startsWith(base + path.sep) ? dir : null
+}
+
 function readSkill(name) {
-  const skillFile = path.join(getSkillsDir(), name, 'SKILL.md')
+  const dir = skillDirFor(name)
+  if (!dir) return null
   try {
-    return fs.readFileSync(skillFile, 'utf-8')
+    return fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf-8')
   } catch {
     return null
   }
 }
 
 function writeSkill(name, content) {
-  const skillDir = path.join(getSkillsDir(), name)
+  const skillDir = skillDirFor(name)
+  if (!skillDir) throw new Error('技能名称非法：不能包含路径分隔符或非法字符')
   if (!fs.existsSync(skillDir)) {
     fs.mkdirSync(skillDir, { recursive: true })
   }
@@ -82,7 +97,8 @@ function writeSkill(name, content) {
 }
 
 function deleteSkill(name) {
-  const skillDir = path.join(getSkillsDir(), name)
+  const skillDir = skillDirFor(name)
+  if (!skillDir) throw new Error('技能名称非法：不能包含路径分隔符或非法字符')
   if (fs.existsSync(skillDir)) {
     fs.rmSync(skillDir, { recursive: true, force: true })
   }

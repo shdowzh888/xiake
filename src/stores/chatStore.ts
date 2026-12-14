@@ -4,7 +4,7 @@
 import { create } from 'zustand'
 import { getEngine } from '@/lib/engine'
 import { isElectron, getAPI } from '@/lib/ipc'
-import { sendMessageFlow } from './chatFlow'
+import { sendMessageFlow, pendingQueuedSendCount } from './chatFlow'
 import { pushRecentPrompt } from '@/lib/recentPrompts'
 import { safeJsonParse } from '@/lib/safeJson'
 import { translateModelError, toErrorInfo, appendSessionError, type ChatErrorInfo } from '@/lib/errorTranslate'
@@ -610,14 +610,25 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         // 内容没变就不写回：轮询 / 事件频繁触发时避免无谓重建 store
         const same =
           prev.length === items.length &&
-          prev.every((p, i) => p.id === items[i].id && p.text === items[i].text && p.delivery === items[i].delivery)
-        if (same) return {}
-        // 队列空了就顺手清掉「已停止」标记，下次排队从正常文案开始
+          prev.every(
+            (p, i) =>
+              p.id === items[i].id &&
+              p.text === items[i].text &&
+              p.delivery === items[i].delivery &&
+              p.fileCount === items[i].fileCount &&
+              p.createdAt === items[i].createdAt,
+          )
+        // 队列空了就顺手清掉「已停止」标记，下次排队从正常文案开始。
+        // 这一支要放在 same 短路之前：列表本来就空时 same 为真，标记会永远留着
         if (items.length === 0 && s.inboxPaused[sid]) {
           const nextPaused = { ...s.inboxPaused }
           delete nextPaused[sid]
-          return { sessionInbox: { ...s.sessionInbox, [sid]: items }, inboxPaused: nextPaused }
+          return {
+            ...(same ? {} : { sessionInbox: { ...s.sessionInbox, [sid]: items } }),
+            inboxPaused: nextPaused,
+          }
         }
+        if (same) return {}
         return { sessionInbox: { ...s.sessionInbox, [sid]: items } }
       })
     } catch {
@@ -629,7 +640,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     try {
       const r = await getEngine().cancelInbox(sessionID, inboxID)
       if (!r.ok) {
-        set({ lastError: `取消排队失败：${r.error || '未知错误'}` })
+        set({ lastError: `取消排队失败：${r.error || '未知错误'}`, lastErrorInfo: null })
         return
       }
       set((s) => {
@@ -645,7 +656,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         return { sessionInbox: { ...s.sessionInbox, [sessionID]: next } }
       })
     } catch (e) {
-      set({ lastError: `取消排队失败：${e instanceof Error ? e.message : String(e)}` })
+      set({ lastError: `取消排队失败：${e instanceof Error ? e.message : String(e)}`, lastErrorInfo: null })
     }
   },
 
@@ -658,7 +669,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       set((s) => ({ sessionRevert: { ...s.sessionRevert, [sessionID]: rv } }))
       return true
     } catch (e) {
-      set({ lastError: `回滚失败：${e instanceof Error ? e.message : String(e)}` })
+      // lastErrorInfo 必须一起清：状态栏按钮只看分类，留着上一条的分类会给出错误的「去配置 / 换模型」引导
+      set({ lastError: `回滚失败：${e instanceof Error ? e.message : String(e)}`, lastErrorInfo: null })
       return false
     }
   },
@@ -673,7 +685,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         return { sessionRevert: next }
       })
     } catch (e) {
-      set({ lastError: `取消回滚失败：${e instanceof Error ? e.message : String(e)}` })
+      set({ lastError: `取消回滚失败：${e instanceof Error ? e.message : String(e)}`, lastErrorInfo: null })
     }
   },
 
@@ -688,7 +700,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       // 内核已把这批消息删掉：不重载的话界面还挂着已经不存在的消息
       await get().loadMessages(sessionID)
     } catch (e) {
-      set({ lastError: `确认回滚失败：${e instanceof Error ? e.message : String(e)}` })
+      set({ lastError: `确认回滚失败：${e instanceof Error ? e.message : String(e)}`, lastErrorInfo: null })
     }
   },
 
@@ -699,7 +711,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     // 排队条据此换成「已停止」文案，别再说「当前回答结束后自动发送」
     const markInboxPaused = (sessionID: string) =>
       set((s) => {
-        if (!(s.sessionInbox[sessionID]?.length > 0) || s.inboxPaused[sessionID]) return {}
+        // 队列可能还在 admission 路上（入队事件 ~3 秒才到）：有排队发送在途也算有队列，
+        // 否则这期间按停止会漏标，排队条回头仍显示「当前回答结束后自动发送」
+        const hasQueue = (s.sessionInbox[sessionID]?.length ?? 0) > 0 || pendingQueuedSendCount(sessionID) > 0
+        if (!hasQueue || s.inboxPaused[sessionID]) return {}
         return { inboxPaused: { ...s.inboxPaused, [sessionID]: true } }
       })
 
@@ -763,12 +778,22 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         delete newPerms[sessionID]
         const newInbox = { ...state.sessionInbox }
         delete newInbox[sessionID]
+        // 其余按会话索引的本地状态一并清掉，别只依赖 session.deleted 事件兜底
+        const newPaused = { ...state.inboxPaused }
+        delete newPaused[sessionID]
+        const newRevert = { ...state.sessionRevert }
+        delete newRevert[sessionID]
+        const newErrors = { ...state.sessionErrors }
+        delete newErrors[sessionID]
         return {
           sessions: newSessions,
           archivedSessions: state.archivedSessions.filter((s) => s.id !== sessionID),
           messages: newMessages,
           sessionStatus: newStatus,
           sessionInbox: newInbox,
+          inboxPaused: newPaused,
+          sessionRevert: newRevert,
+          sessionErrors: newErrors,
           permissionRequests: newPerms,
           pinnedSessionIds: nextPinned,
           currentSessionID: state.currentSessionID === sessionID ? null : state.currentSessionID,
@@ -1147,11 +1172,6 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           const update = handler(state, payload)
           if (update) {
             set(update)
-            // 别的客户端确认回滚时内核已经删了消息：本端要重载，否则界面上还挂着已删除的内容
-            if (eventType === 'session.revert.committed') {
-              const sid = (payload.properties as any)?.sessionID
-              if (sid && get().currentSessionID === sid) void get().loadMessages(sid)
-            }
             // 同时刷 pending deltas（用最新状态计算，避免目标 part 被覆盖）
             if (pendingDeltas.size > 0) {
               const latest = get()
@@ -1174,6 +1194,13 @@ export const useChatStore = create<ChatState>()((set, get) => ({
               pendingDeltas.clear()
               if (dirty) set({ messages: newMessages })
             }
+          }
+          // 别的客户端确认回滚时内核已经删了消息：本端要重载，否则界面上还挂着已删除的内容。
+          // 这条判断必须在 if (update) 外面：本地没有这个回滚点时 handleRevertCleared 返回 null，
+          // 放进 if 里会让重载被一起跳过
+          if (eventType === 'session.revert.committed') {
+            const sid = (payload.properties as any)?.sessionID
+            if (sid && get().currentSessionID === sid) void get().loadMessages(sid)
           }
         }),
       )

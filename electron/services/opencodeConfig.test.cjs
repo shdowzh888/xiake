@@ -197,6 +197,17 @@ describe('模型参数', () => {
     expect(data().provider.openai.options).toEqual({})
   })
 
+  it('面板清空字段传 undefined（而非空串）时同样摘除 baseURL / limit', () => {
+    write(USER_FILE)
+    sync(null, { openai: { baseURL: 'https://new.example/v1', limit: { context: 200000, output: 8192 } } }, { openai: ['gpt-4o'] })
+    expect(data().provider.openai.options.baseURL).toBe('https://new.example/v1')
+    expect(data().provider.openai.models['gpt-4o'].limit).toEqual({ context: 200000, output: 8192 })
+
+    sync(null, { openai: { baseURL: undefined, limit: undefined } }, { openai: ['gpt-4o'] })
+    expect(data().provider.openai.options.baseURL).toBeUndefined()
+    expect(data().provider.openai.models['gpt-4o'].limit).toBeUndefined()
+  })
+
   it('采样参数写入与摘除；limit 成对才写，缺一不写', () => {
     write(USER_FILE)
     const params = {

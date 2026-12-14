@@ -110,14 +110,24 @@ export default function SkillsView() {
     if (!isElectron()) return
     const nameMatch = editorContent.match(/^---\n[\s\S]*?^name:\s*(.+)$/m)
     const name = nameMatch ? nameMatch[1].trim() : `skill-${Date.now()}`
-    await getAPI().files.writeSkill(name, editorContent)
+    try {
+      await getAPI().files.writeSkill(name, editorContent)
+    } catch (err) {
+      useUIStore.getState().addToast(`保存失败: ${err instanceof Error ? err.message : '未知错误'}`, 'error')
+      return
+    }
     setEditorOpen(false)
     loadSkills()
   }
 
   const handleDelete = async (name: string) => {
     if (!isElectron()) return
-    await getAPI().files.deleteSkill(name)
+    try {
+      await getAPI().files.deleteSkill(name)
+    } catch (err) {
+      useUIStore.getState().addToast(`删除失败: ${err instanceof Error ? err.message : '未知错误'}`, 'error')
+      return
+    }
     if (selectedId === name) setSelectedId(null)
     loadSkills()
   }

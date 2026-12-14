@@ -118,7 +118,9 @@ function planConfig(data, keys, params, modelsByProvider, store) {
       const def = cfg.provider[pid]
       if (!isRecord(def.options)) def.options = {}
       if (typeof p.baseURL === 'string' && p.baseURL.trim()) def.options.baseURL = p.baseURL.trim()
-      else if (p.baseURL !== undefined) delete def.options.baseURL
+      // 面板清空字段时传的是 undefined（显式置空），不能用 p.baseURL !== undefined 判断 ——
+      // 那样 undefined 会被当成「没传这个字段」，旧 baseURL 永远摘不掉
+      else if (Object.prototype.hasOwnProperty.call(p, 'baseURL')) delete def.options.baseURL
       if (!isRecord(def.models)) def.models = {}
 
       // 自定义模型条目（内核目录里没有的新模型）：写入 { name }，并摘除已删除的旧条目
@@ -159,7 +161,8 @@ function planConfig(data, keys, params, modelsByProvider, store) {
         const lo = Number(p.limit?.output)
         if (Number.isFinite(lc) && Number.isFinite(lo) && lc > 0 && lo > 0) {
           entry.limit = { context: lc, output: lo }
-        } else if (p.limit !== undefined) {
+        } else if (Object.prototype.hasOwnProperty.call(p, 'limit')) {
+          // 同上：清空 limit 时面板传 { limit: undefined }，键存在就该摘除
           delete entry.limit
         }
         def.models[mid] = entry

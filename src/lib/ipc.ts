@@ -104,7 +104,17 @@ export interface ElectronAPI {
     commandSave: (input: KernelCommandInput) => Promise<KernelConfigWriteResult>
     commandRemove: (name: string) => Promise<KernelConfigWriteResult>
     syncConfig: (payload: {
-      params: Record<string, { baseURL?: string; temperature?: number; maxTokens?: number }>
+      params: Record<
+        string,
+        {
+          baseURL?: string
+          temperature?: number
+          maxTokens?: number
+          topP?: number
+          limit?: { context?: number; output?: number }
+          customModels?: { id: string; name?: string }[]
+        }
+      >
       modelsByProvider?: Record<string, string[]>
     }) => Promise<{ ok: boolean; error?: string }>
     // 定时任务（内核自动化）：一次性 / 间隔 / cron / MCP 事件触发
