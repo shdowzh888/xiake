@@ -12,6 +12,10 @@ import type {
   SessionInfo,
   InboxItem,
   RevertState,
+  FormInfo,
+  FormDetail,
+  FormAnswer,
+  FormActionResult,
   MessageWithParts,
   PartInput,
   SkillInfo,
@@ -85,6 +89,15 @@ export interface EngineClient {
   clearRevert(sessionID: string): Promise<void>
   /** 确认回滚：内核删除这条**及之后**的消息 */
   commitRevert(sessionID: string): Promise<void>
+
+  // === 提问表单（session.form / question 工具）===
+  /** 当前会话里待回答的表单（内核只返回 pending；没答完这一轮一直是忙态） */
+  listForms(sessionID: string): Promise<FormInfo[]>
+  getForm(sessionID: string, formID: string): Promise<FormDetail | null>
+  /** 提交答案；结果形状与 cancelForm 一致，AlreadySettled 等分类交给调用方分流 */
+  replyForm(sessionID: string, formID: string, answer: FormAnswer): Promise<FormActionResult>
+  /** 取消（跳过）表单；带 message 时内核会把它作为工具失败回给模型 */
+  cancelForm(sessionID: string, formID: string, message?: string): Promise<FormActionResult>
 
   // === Permission API ===
   replyPermission(sessionID: string, permissionID: string, reply: PermissionReply, message?: string): Promise<void>

@@ -10,6 +10,7 @@ import type {
 import { partsEqual as partEqual, deepEqual } from '@/lib/engine/partEqual'
 import { normalizeInboxItem, mergeInboxItem, removeInboxItem } from '@/lib/engine/inbox'
 import { normalizeRevert } from '@/lib/engine/revert'
+import { normalizeFormInfo } from '@/lib/engine/form'
 import type { ChatState } from './chatStore'
 import { translateModelError, formatTranslatedError, toErrorInfo, appendSessionError } from '@/lib/errorTranslate'
 import {
@@ -317,11 +318,14 @@ export function handleSessionDeleted(
   delete newPaused[sessionID]
   const newRevert = { ...(state.sessionRevert || {}) }
   delete newRevert[sessionID]
+  const newForms = { ...(state.sessionForms || {}) }
+  delete newForms[sessionID]
   return {
     sessions: state.sessions.filter(s => s.id !== sessionID),
     sessionInbox: newInbox,
     inboxPaused: newPaused,
     sessionRevert: newRevert,
+    sessionForms: newForms,
     messages: newMessages,
     sessionStatus: newStatus,
     sessionErrors: newErrors,
@@ -394,6 +398,35 @@ export function handleRevertCleared(state: ChatState, payload: SSEEventPayload):
   const next = { ...state.sessionRevert }
   delete next[sessionID]
   return { sessionRevert: next }
+}
+
+// ── 提问表单（session.form）：created 入列，replied / cancelled 出列 ──
+
+export function handleFormCreated(state: ChatState, payload: SSEEventPayload): Partial<ChatState> | null {
+  const props = (payload.properties || {}) as any
+  // form.created 的载荷是 { form }；容错直接给表单对象
+  const form = normalizeFormInfo(props.form ?? props)
+  if (!form) return null
+  const list = state.sessionForms?.[form.sessionID] || []
+  // 同一张表单重复到达（事件 + list 补齐）不重复入列
+  if (list.some((f) => f.id === form.id)) return null
+  return { sessionForms: { ...state.sessionForms, [form.sessionID]: [...list, form] } }
+}
+
+export function handleFormRemoved(state: ChatState, payload: SSEEventPayload): Partial<ChatState> | null {
+  const props = (payload.properties || {}) as any
+  const { id, sessionID } = props
+  if (!id || !sessionID) return null
+  const list = state.sessionForms?.[sessionID]
+  if (!list?.length) return null
+  const next = list.filter((f) => f.id !== id)
+  if (next.length === list.length) return null
+  if (next.length === 0) {
+    const rest = { ...state.sessionForms }
+    delete rest[sessionID]
+    return { sessionForms: rest }
+  }
+  return { sessionForms: { ...state.sessionForms, [sessionID]: next } }
 }
 
 export function handleSessionStatus(
@@ -516,9 +549,9 @@ export const SSE_HANDLER_MAP: Record<string, SseHandler> = {
   'plugin.updated': handleKernelSignal,
   'job.updated': handleKernelSignal,
   'artifact.updated': handleKernelSignal,
-  'form.created': handleKernelSignal,
-  'form.replied': handleKernelSignal,
-  'form.cancelled': handleKernelSignal,
+  'form.created': handleFormCreated,
+  'form.replied': handleFormRemoved,
+  'form.cancelled': handleFormRemoved,
   'worktree.updated': handleKernelSignal,
   'worktree.resolved': handleKernelSignal,
   'pty.created': handleKernelSignal,

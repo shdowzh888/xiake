@@ -238,6 +238,19 @@ describe('白名单信号（Phase 0 扩容）', () => {
     ])
   })
 
+  it('提问表单三条事件原样转发（form.created 带 form；replied / cancelled 带 id 与 sessionID）', () => {
+    const form = { id: 'frm_1', sessionID: S, title: 'Questions', fields: [{ key: 'q0', type: 'string' }] }
+    expect(translateEvent({ type: 'form.created', data: { form } })).toEqual([
+      { type: 'form.created', properties: { form } },
+    ])
+    expect(translateEvent({ type: 'form.replied', data: { id: 'frm_1', sessionID: S, answer: { q0: 'A' } } })).toEqual([
+      { type: 'form.replied', properties: { id: 'frm_1', sessionID: S, answer: { q0: 'A' } } },
+    ])
+    expect(translateEvent({ type: 'form.cancelled', data: { id: 'frm_1', sessionID: S } })).toEqual([
+      { type: 'form.cancelled', properties: { id: 'frm_1', sessionID: S } },
+    ])
+  })
+
   it('内核自己的 session.status 事件归一化成界面认识的形状', () => {
     expect(translateEvent({ type: 'session.status', data: { sessionID: S, status: { type: 'busy' } } })).toEqual([
       { type: 'session.status', properties: { sessionID: S, status: { type: 'busy' } } },

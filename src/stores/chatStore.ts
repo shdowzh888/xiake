@@ -11,6 +11,7 @@ import { translateModelError, toErrorInfo, appendSessionError, type ChatErrorInf
 import { SSE_HANDLER_MAP, applyMergedDelta } from './sseHandlers'
 import { buildProjectLookup, findProjectByLookup } from './projectIndex'
 import { normalizeRevert } from '@/lib/engine/revert'
+import { SKIP_FORM_MESSAGE } from '@/lib/engine/form'
 import type {
   SessionInfo,
   MessageWithParts,
@@ -21,6 +22,9 @@ import type {
   KernelProject,
   InboxItem,
   RevertState,
+  FormInfo,
+  FormAnswer,
+  FormActionResult,
 } from '@/lib/xiakeTypes'
 
 // === 本地 Session 追踪 ===
@@ -258,6 +262,8 @@ export interface ChatState {
   inboxPaused: Record<string, boolean>
   /** 检查点回滚：按会话存「已标记的回滚点」（内核 SessionInfo.revert 的精简版） */
   sessionRevert: Record<string, RevertState>
+  /** 提问表单（session.form）：按会话存「待回答的表单」—— 没答完这一轮一直是忙态 */
+  sessionForms: Record<string, FormInfo[]>
 
   // === 权限请求 ===
   permissionRequests: Record<string, PermissionRequest[]>
@@ -318,6 +324,12 @@ export interface ChatState {
   clearRevert: (sessionID: string) => Promise<void>
   /** 确认回滚：内核删除这条**及之后**的消息，之后重载消息列表 */
   commitRevert: (sessionID: string) => Promise<void>
+  /** 重新拉取待回答的表单（缺省当前会话）；宿主没就绪时保留上一次结果，不清空 */
+  refreshForms: (sessionID?: string | null) => Promise<void>
+  /** 提交表单答案；成功或表单已结束（already_settled / not_found）都会把卡片收起 */
+  replyForm: (sessionID: string, formID: string, answer: FormAnswer) => Promise<FormActionResult>
+  /** 跳过表单：「用户跳过了这个问题」作为 tool failure 回给模型 */
+  cancelForm: (sessionID: string, formID: string) => Promise<FormActionResult>
   replyPermission: (sessionID: string, permissionID: string, reply: 'once' | 'always' | 'reject') => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
   createSession: (title?: string, directory?: string) => Promise<SessionInfo | null>
@@ -392,8 +404,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   setCurrentSession: (id) => {
     sessionSwitchSeq++
     set({ currentSessionID: id })
-    // 切到有排队消息的会话要能立刻看到队列；失败不影响切换本身
-    if (id) void get().refreshInbox(id)
+    // 切到有排队消息 / 待答表单的会话要能立刻看到；失败不影响切换本身
+    if (id) {
+      void get().refreshInbox(id)
+      void get().refreshForms(id)
+    }
   },
 
   // === Session 列表 ===
@@ -415,6 +430,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   sessionInbox: {},
   inboxPaused: {},
   sessionRevert: {},
+  sessionForms: {},
 
   // === 权限请求 ===
   permissionRequests: {},
@@ -704,6 +720,111 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
   },
 
+  // === 提问表单（session.form）===
+  // 内核的 question 工具没答完之前这一轮一直是忙态：表单入列即出卡，答完 / 跳过 / 别的窗口答了都出列。
+
+  refreshForms: async (sessionID?: string | null) => {
+    const sid = sessionID ?? get().currentSessionID
+    if (!sid) return
+    if (!selectors.isAgentMode(get())) {
+      // 直连 fallback 没有内核表单：清掉残留，免得卡片挂在离线会话上
+      set((s) => {
+        if (!s.sessionForms[sid]) return {}
+        const next = { ...s.sessionForms }
+        delete next[sid]
+        return { sessionForms: next }
+      })
+      return
+    }
+    try {
+      const forms = await getEngine().listForms(sid)
+      set((s) => {
+        const prev = s.sessionForms[sid] || []
+        // 表单创建后内容不会变（只增删）：id 序列一致就不写回，避免无谓重建 store
+        const same = prev.length === forms.length && prev.every((p, i) => p.id === forms[i].id)
+        if (same) return {}
+        if (forms.length === 0) {
+          const next = { ...s.sessionForms }
+          delete next[sid]
+          return { sessionForms: next }
+        }
+        return { sessionForms: { ...s.sessionForms, [sid]: forms } }
+      })
+    } catch {
+      // 宿主没就绪就保留上一次的表单 —— 不能清空，否则卡片凭空消失（同陷阱 17 / 22 的列表降级口径）
+    }
+  },
+
+  replyForm: async (sessionID: string, formID: string, answer: FormAnswer) => {
+    // 出列：卡片收起（成功 / 已结束都走这里；失败保留卡片）
+    const remove = () =>
+      set((s) => {
+        const list = s.sessionForms[sessionID]
+        if (!list?.length) return {}
+        const next = list.filter((f) => f.id !== formID)
+        if (next.length === list.length) return {}
+        if (next.length === 0) {
+          const rest = { ...s.sessionForms }
+          delete rest[sessionID]
+          return { sessionForms: rest }
+        }
+        return { sessionForms: { ...s.sessionForms, [sessionID]: next } }
+      })
+    try {
+      const r = await getEngine().replyForm(sessionID, formID, answer)
+      if (r.ok) {
+        remove()
+        return { ok: true }
+      }
+      // 表单已被别处回答 / 已不存在：卡片收起，界面给一条轻提示（不写 lastError）
+      if (r.code === 'already_settled' || r.code === 'not_found') {
+        remove()
+        return {
+          ok: false,
+          code: r.code,
+          error: r.code === 'already_settled' ? '这张表单已经在别处回答了' : '这张表单已失效',
+        }
+      }
+      return { ok: false, error: r.error || '提交失败', code: r.code || 'error' }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e), code: 'error' }
+    }
+  },
+
+  cancelForm: async (sessionID: string, formID: string) => {
+    const remove = () =>
+      set((s) => {
+        const list = s.sessionForms[sessionID]
+        if (!list?.length) return {}
+        const next = list.filter((f) => f.id !== formID)
+        if (next.length === list.length) return {}
+        if (next.length === 0) {
+          const rest = { ...s.sessionForms }
+          delete rest[sessionID]
+          return { sessionForms: rest }
+        }
+        return { sessionForms: { ...s.sessionForms, [sessionID]: next } }
+      })
+    try {
+      const r = await getEngine().cancelForm(sessionID, formID, SKIP_FORM_MESSAGE)
+      if (r.ok) {
+        remove()
+        return { ok: true }
+      }
+      if (r.code === 'already_settled' || r.code === 'not_found') {
+        remove()
+        return {
+          ok: false,
+          code: r.code,
+          error: r.code === 'already_settled' ? '这张表单已经在别处回答了' : '这张表单已失效',
+        }
+      }
+      return { ok: false, error: r.error || '跳过失败', code: r.code || 'error' }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e), code: 'error' }
+    }
+  },
+
   abortSession: async () => {
     const state = get()
 
@@ -785,6 +906,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         delete newRevert[sessionID]
         const newErrors = { ...state.sessionErrors }
         delete newErrors[sessionID]
+        const newForms = { ...state.sessionForms }
+        delete newForms[sessionID]
         return {
           sessions: newSessions,
           archivedSessions: state.archivedSessions.filter((s) => s.id !== sessionID),
@@ -793,6 +916,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           sessionInbox: newInbox,
           inboxPaused: newPaused,
           sessionRevert: newRevert,
+          sessionForms: newForms,
           sessionErrors: newErrors,
           permissionRequests: newPerms,
           pinnedSessionIds: nextPinned,

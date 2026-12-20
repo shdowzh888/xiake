@@ -29,6 +29,10 @@ const h = vi.hoisted(() => {
     sessionRevertStage: vi.fn(async (): Promise<Record<string, unknown>> => ({ messageID: 'msg_1', files: [] })),
     sessionRevertClear: vi.fn(async () => undefined),
     sessionRevertCommit: vi.fn(async () => undefined),
+    sessionFormList: vi.fn(async (): Promise<unknown[]> => []),
+    sessionFormGet: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+    sessionFormReply: vi.fn(async (): Promise<{ ok: boolean; error?: string; code?: string }> => ({ ok: true })),
+    sessionFormCancel: vi.fn(async (): Promise<{ ok: boolean; error?: string; code?: string }> => ({ ok: true })),
     setAuth: vi.fn(async () => ({ ok: true })),
     onEvent: vi.fn((cb: (payload: Ev) => void) => {
       state.pushEvent = cb
@@ -81,6 +85,14 @@ beforeEach(() => {
   h.api.sessionInboxCancel.mockClear()
   h.api.sessionInboxList.mockResolvedValue([])
   h.api.sessionInboxCancel.mockResolvedValue({ ok: true })
+  h.api.sessionFormList.mockClear()
+  h.api.sessionFormGet.mockClear()
+  h.api.sessionFormReply.mockClear()
+  h.api.sessionFormCancel.mockClear()
+  h.api.sessionFormList.mockResolvedValue([])
+  h.api.sessionFormGet.mockResolvedValue(null)
+  h.api.sessionFormReply.mockResolvedValue({ ok: true })
+  h.api.sessionFormCancel.mockResolvedValue({ ok: true })
   engine = new OpencodeV2Engine()
   engine.connect({})
   onIdle = vi.fn<Handler>()
@@ -512,3 +524,52 @@ describe('消息排队', () => {
   })
 })
 
+
+// ── 提问表单（session.form）──
+
+describe('提问表单', () => {
+  const rawForm = {
+    id: 'f1',
+    sessionID: S,
+    title: 'Questions',
+    fields: [{ key: 'q0', title: '选一个', type: 'string', options: [{ value: 'A', label: 'A' }], custom: true }],
+  }
+
+  it('listForms 把内核表单归一化（丢弃非法条目），IPC 只传 sessionID', async () => {
+    h.api.sessionFormList.mockResolvedValueOnce([rawForm, { id: 'bad' }])
+    const list = await engine.listForms(S)
+    expect(h.api.sessionFormList).toHaveBeenCalledWith(S)
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({ id: 'f1', sessionID: S })
+    expect(list[0].fields[0]).toMatchObject({ key: 'q0', type: 'string' })
+  })
+
+  it('getForm 兼容 { data } 包装并映射结算状态', async () => {
+    h.api.sessionFormGet.mockResolvedValueOnce({ data: { ...rawForm, state: { status: 'answered', answer: {} } } })
+    const d = await engine.getForm(S, 'f1')
+    expect(h.api.sessionFormGet).toHaveBeenCalledWith({ sessionID: S, formID: 'f1' })
+    expect(d?.state).toBe('answered')
+    expect(d?.title).toBe('Questions')
+  })
+
+  it('replyForm 透传 answer；内核回 ok:false 或抛错都收成结果对象', async () => {
+    expect(await engine.replyForm(S, 'f1', { q0: 'A' })).toEqual({ ok: true })
+    expect(h.api.sessionFormReply).toHaveBeenCalledWith({ sessionID: S, formID: 'f1', answer: { q0: 'A' } })
+
+    h.api.sessionFormReply.mockResolvedValueOnce({ ok: false, code: 'already_settled', error: 'Form already settled: f1' })
+    expect(await engine.replyForm(S, 'f1', { q0: 'A' })).toEqual({ ok: false, code: 'already_settled', error: 'Form already settled: f1' })
+
+    h.api.sessionFormReply.mockRejectedValueOnce(new Error('Form already settled: f1'))
+    const r = await engine.replyForm(S, 'f1', { q0: 'A' })
+    expect(r.ok).toBe(false)
+    expect(r.code).toBe('already_settled')
+  })
+
+  it('cancelForm 透传 message（跳过文案）；抛错不外泄', async () => {
+    expect(await engine.cancelForm(S, 'f1', '用户跳过了这个问题')).toEqual({ ok: true })
+    expect(h.api.sessionFormCancel).toHaveBeenCalledWith({ sessionID: S, formID: 'f1', message: '用户跳过了这个问题' })
+
+    h.api.sessionFormCancel.mockRejectedValueOnce(new Error('host not running'))
+    expect(await engine.cancelForm(S, 'f1')).toMatchObject({ ok: false, error: 'host not running', code: 'error' })
+  })
+})

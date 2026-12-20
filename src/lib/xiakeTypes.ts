@@ -694,6 +694,85 @@ export interface InboxItem {
   createdAt: number
 }
 
+// ============================================================
+// 提问与表单（内核 session.form / question 工具）
+// ============================================================
+//
+// 模型调 question 工具后内核先 form.create 再 Deferred.await 答案 —— 没答完这一轮一直是忙态。
+// 内核 FormInfo 只是「id + sessionID + title + fields」，界面侧把六种字段类型收成单一结构。
+
+/** 表单字段的可填答案值（内核 FormAnswer 的 value 联合） */
+export type FormValue = string | number | boolean | string[]
+
+export interface FormOption {
+  value: string
+  label: string
+  description?: string
+}
+
+/** 条件联动：依赖另一个字段的当前值（比字符串 / 数字 / 布尔） */
+export interface FormWhen {
+  key: string
+  op: 'eq' | 'neq'
+  value: string | number | boolean
+}
+
+export type FormFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'multiselect' | 'external'
+
+/** 界面渲染用的表单字段（内核字段定义的归一化；未知 type 在归一化时丢弃） */
+export interface FormField {
+  key: string
+  type: FormFieldType
+  title: string
+  description?: string
+  required: boolean
+  hidden: boolean
+  when: FormWhen[]
+  // string
+  format?: 'email' | 'uri' | 'date' | 'date-time'
+  minLength?: number
+  maxLength?: number
+  pattern?: string
+  placeholder?: string
+  default?: FormValue
+  options?: FormOption[]
+  custom: boolean
+  // number / integer
+  minimum?: number
+  maximum?: number
+  // multiselect
+  minItems?: number
+  maxItems?: number
+  // external（只给「打开链接」按钮，不做 iframe）
+  url?: string
+}
+
+/** 一张待回答的表单（内核 FormInfo 的界面形态） */
+export interface FormInfo {
+  id: string
+  sessionID: string
+  title: string
+  fields: FormField[]
+}
+
+export type FormState = 'pending' | 'answered' | 'cancelled'
+
+/** 带结算状态的表单（session.form.get 的返回） */
+export interface FormDetail extends FormInfo {
+  state: FormState
+}
+
+export type FormAnswer = Record<string, FormValue>
+
+/** 表单提交 / 跳过失败的分类：already_settled / not_found 说明表单已结束，卡片应收起 */
+export type FormErrorCode = 'already_settled' | 'not_found' | 'invalid_answer' | 'error'
+
+export interface FormActionResult {
+  ok: boolean
+  error?: string
+  code?: FormErrorCode
+}
+
 export interface SessionDiffPayload {
   type: 'session.diff'
   properties: {

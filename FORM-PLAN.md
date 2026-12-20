@@ -1,7 +1,7 @@
 # 提问与表单（session.form）实现方案
 
-> 状态：未开工。内核通道已具备，界面侧零接入。本文是排期第三项「表单」的施工图，
-> 与 `FEATURE-GAP-PLAN.md` 的 P2-5、`PROJECT.md` 的「消息排队」「检查点回滚」同一系列。
+> 状态：**已实现**（2026-12-20，未发版；落地记录见 §9）。内核通道已具备，界面侧此前为零接入。
+> 本文是排期第三项「表单」的施工图，与 `FEATURE-GAP-PLAN.md` 的 P2-5、`PROJECT.md` 的「消息排队」「检查点回滚」同一系列。
 
 ## 1. 要解决什么
 
@@ -104,3 +104,29 @@
 2. 留痕：答完收起（默认）/ 流内留一条折叠记录。
 3. 范围：`question` 的单选 / 多选 / 自由输入做透 + 通用类型 number/integer/boolean 一并支持，
    `external` 只给链接 —— 默认按此切分。
+
+## 9. 落地记录（2026-12-20）
+
+按方案 A 实现，改动面与 §5 的清单一致（多出的 `scripts/electron-dev.cjs` 与本文无关，见 PROJECT.md）：
+
+- 主进程 `electron/services/opencodeHost.cjs`：`engine:session:form:list` 走 `requireHostForList`，
+  `get / reply / cancel` 走 `requireHost`；reply / cancel 捕获内核错误后分类为
+  `already_settled / not_found / invalid_answer / error` 返回（`classifyFormError`），不往外抛。
+- 桥接：`electron/preload.cjs` 四个桥 + `src/lib/ipc.ts` 四个类型。
+- 引擎：`src/lib/engine/types.ts` 接口 + `opencodev2.ts` 的 `listForms / getForm / replyForm / cancelForm`。
+- 归一化 / 校验：`src/lib/engine/form.ts`（含 `SKIP_FORM_MESSAGE`、`FormValues`、
+  `isFieldVisible`、`validateField`、`validateFormAnswer`、`buildFormAnswer`、`classifyFormError`）。
+  - 隐藏字段（`hidden` 或 `when` 不满足）不校验、不提交；`when` 的 `neq` 在源字段未填时判不匹配（与内核 `matches` 同口径）。
+  - **external 字段提交时自动带 `true`**：内核 `validateAnswer2` 对 external 只认 `value === true`（「已确认」），
+    不带会返回 `External form field must be acknowledged`。
+- store：`sessionForms` + `refreshForms / replyForm / cancelForm`；`setCurrentSession` 拉 `form.list` 补位
+  （宿主不可用保留旧值）；成功 / `already_settled` / `not_found` 都把卡片出列，其余失败保留卡片返回原因，
+  不写 `lastError`；`deleteSession` 与 `session.deleted` 一并清。
+- 事件：`sseHandlers.ts` 的 `form.created` 入列（`{ form }` 载荷，重复 id 忽略）、
+  `form.replied / form.cancelled` 出列。
+- UI：`src/views/ChatView/FormPanel.tsx` 贴在输入框上方（表单卡 > 回滚条 > 排队条，`MessageInput.tsx` 挂载）；
+  `PermissionDialog.tsx` 给 `question` 补了中文标签与图标。
+- 测试：`src/lib/engine/form.test.ts`（归一化 / 联动 / 校验 / 提交载荷 / 错误分类）、
+  `chatStore.test.ts`（refresh / reply / cancel / 删会话）、`sseHandlers.test.ts`（created / replied / cancelled / 删会话）、
+  `opencodev2.test.ts`（四个方法透传与错误收敛）。
+- 未做真机验证（需要模型实际调用 `question` 工具）；权限弹窗是否真的出现也待真机复核（§2 已注明）。

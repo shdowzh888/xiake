@@ -21,6 +21,8 @@ import {
   handleRevertCleared,
   handleInboxRemoved,
   handleInboxDeliveryChanged,
+  handleFormCreated,
+  handleFormRemoved,
   handlePermissionAsked,
   handlePermissionReplied,
   SSE_HANDLER_MAP,
@@ -65,6 +67,7 @@ function makeState(over: Partial<ChatState> = {}): ChatState {
     sessionInbox: {},
     inboxPaused: {},
     sessionRevert: {},
+    sessionForms: {},
     permissionRequests: {},
     sessionDiffs: {},
     lastError: null,
@@ -504,7 +507,10 @@ describe('inbox 事件归约', () => {
     const state = makeState({ sessionInbox: { [SID]: [item] }, inboxPaused: { [SID]: true } })
     const r = handleInboxRemoved(state, payload({ sessionID: SID, inboxID: 'i1' }))
     expect(r?.sessionInbox?.[SID]).toEqual([])
-    expect(r?.inboxPaused?.[SID]).toBeUndefined()
+    // 断言必须合并进 state 后看结果：只看 partial 的话，旧实现压根不返回 inboxPaused，
+    // 可选链拿到 undefined 也会通过 —— 用例就锁不住「清标记」这个行为
+    const next = { ...state, ...r }
+    expect(next.inboxPaused?.[SID]).toBeUndefined()
 
     const two = makeState({
       sessionInbox: { [SID]: [item, { ...item, id: 'i2' }] },
@@ -512,8 +518,8 @@ describe('inbox 事件归约', () => {
     })
     const r2 = handleInboxRemoved(two, payload({ sessionID: SID, inboxID: 'i1' }))
     expect(r2?.sessionInbox?.[SID]).toHaveLength(1)
-    // 没动暂停态：返回值里不应带 inboxPaused
-    expect(r2?.inboxPaused).toBeUndefined()
+    // 还有剩余：暂停态保留（合并后的 state 里仍然为 true）
+    expect({ ...two, ...r2 }.inboxPaused?.[SID]).toBe(true)
   })
 
   it('delivery.changed 只改投递方式；没变化返回 null', () => {
@@ -524,16 +530,82 @@ describe('inbox 事件归约', () => {
     expect(handleInboxDeliveryChanged(state, payload({ sessionID: SID, inboxID: 'i1', delivery: 'queue' }))).toBeNull()
   })
 
-  it('删除会话时清掉该会话的队列、暂停态与回滚点', () => {
+  it('删除会话时清掉该会话的队列、暂停态、回滚点与待答表单', () => {
     const state = makeState({
       sessionInbox: { [SID]: [] },
       inboxPaused: { [SID]: true },
       sessionRevert: { [SID]: { messageID: 'msg_1', fileCount: 0 } },
+      sessionForms: {
+        [SID]: [{ id: 'f1', sessionID: SID, title: 'Q', fields: [] }],
+      },
     })
     const r = handleSessionDeleted(state, payload({ sessionID: SID }))
     expect(r?.sessionInbox?.[SID]).toBeUndefined()
     expect(r?.inboxPaused?.[SID]).toBeUndefined()
     expect(r?.sessionRevert?.[SID]).toBeUndefined()
+    expect(r?.sessionForms?.[SID]).toBeUndefined()
+  })
+})
+
+// ── 提问表单（session.form）──
+
+describe('form 事件归约', () => {
+  const rawForm = {
+    id: 'f1',
+    sessionID: SID,
+    title: 'Questions',
+    fields: [{ key: 'q0', title: '选一个', type: 'string', options: [{ value: 'A', label: 'A' }], custom: true }],
+  }
+
+  it('created 入列（真机载荷：{ form } 在 properties 上），并归一化字段', () => {
+    const r = handleFormCreated(makeState(), payload({ form: rawForm }))
+    const list = r?.sessionForms?.[SID]
+    expect(list).toHaveLength(1)
+    expect(list?.[0]).toMatchObject({ id: 'f1', sessionID: SID, title: 'Questions' })
+    expect(list?.[0].fields[0]).toMatchObject({ key: 'q0', type: 'string', custom: true })
+  })
+
+  it('多张表单按到达顺序堆叠；重复 id 不重复入列', () => {
+    const first = handleFormCreated(makeState(), payload({ form: rawForm }))!
+    const second = handleFormCreated({ ...makeState(), ...first }, payload({ form: { ...rawForm, id: 'f2' } }))!
+    const list = second.sessionForms?.[SID] || []
+    expect(list.map((f) => f.id)).toEqual(['f1', 'f2'])
+    // 同一张表单再次到达（事件 + list 补齐）→ 无事发生
+    expect(handleFormCreated({ ...makeState(), ...second }, payload({ form: rawForm }))).toBeNull()
+  })
+
+  it('created 载荷缺 id / sessionID 时丢弃', () => {
+    expect(handleFormCreated(makeState(), payload({ form: { ...rawForm, id: '' } }))).toBeNull()
+    expect(handleFormCreated(makeState(), payload({}))).toBeNull()
+  })
+
+  it('replied 按 id 出列；最后一张移除后清掉该会话的键', () => {
+    const state = makeState({
+      sessionForms: {
+        [SID]: [
+          { id: 'f1', sessionID: SID, title: 'A', fields: [] },
+          { id: 'f2', sessionID: SID, title: 'B', fields: [] },
+        ],
+      },
+    })
+    const one = handleFormRemoved(state, payload({ id: 'f1', sessionID: SID }))
+    expect(one?.sessionForms?.[SID]?.map((f) => f.id)).toEqual(['f2'])
+    const two = handleFormRemoved({ ...state, ...one }, payload({ id: 'f2', sessionID: SID }))
+    expect(two?.sessionForms?.[SID]).toBeUndefined()
+  })
+
+  it('cancelled 走同一条出列路径（跳过 / 中断都靠它收起卡片）', () => {
+    const state = makeState({ sessionForms: { [SID]: [{ id: 'f1', sessionID: SID, title: 'A', fields: [] }] } })
+    expect(SSE_HANDLER_MAP['form.cancelled'](state, payload({ id: 'f1', sessionID: SID }))?.sessionForms?.[SID]).toBeUndefined()
+    expect(SSE_HANDLER_MAP['form.replied'](state, payload({ id: 'f1', sessionID: SID }))?.sessionForms?.[SID]).toBeUndefined()
+    expect(SSE_HANDLER_MAP['form.created'](state, payload({ form: { ...rawForm, id: 'f2' } }))?.sessionForms?.[SID]).toHaveLength(2)
+  })
+
+  it('未知 id / 缺参数时返回 null（不动列表）', () => {
+    const state = makeState({ sessionForms: { [SID]: [{ id: 'f1', sessionID: SID, title: 'A', fields: [] }] } })
+    expect(handleFormRemoved(state, payload({ id: 'nope', sessionID: SID }))).toBeNull()
+    expect(handleFormRemoved(state, payload({ id: 'f1' }))).toBeNull()
+    expect(handleFormRemoved(makeState(), payload({ id: 'f1', sessionID: SID }))).toBeNull()
   })
 })
 

@@ -16,6 +16,9 @@ const engineMock = vi.hoisted(() => ({
   stageRevert: vi.fn((): Promise<any> => Promise.resolve({ messageID: 'msg_1', fileCount: 0 })),
   clearRevert: vi.fn(() => Promise.resolve()),
   commitRevert: vi.fn(() => Promise.resolve()),
+  listForms: vi.fn((): Promise<any[]> => Promise.resolve([])),
+  replyForm: vi.fn((): Promise<{ ok: boolean; error?: string; code?: string }> => Promise.resolve({ ok: true })),
+  cancelForm: vi.fn((): Promise<{ ok: boolean; error?: string; code?: string }> => Promise.resolve({ ok: true })),
   abortSession: vi.fn(() => Promise.resolve()),
   deleteSession: vi.fn(() => Promise.resolve()),
   setAuth: vi.fn(() => Promise.resolve()),
@@ -53,6 +56,7 @@ vi.mock('@/lib/secret', () => ({
 
 import { useChatStore } from '@/stores/chatStore'
 import { directChat, getDefaultProvider } from '@/lib/directChat'
+import type { FormInfo } from '@/lib/xiakeTypes'
 
 describe('chatStore fallback 决策', () => {
   beforeEach(() => {
@@ -418,6 +422,7 @@ describe('deleteSession 本地状态清理', () => {
       sessionInbox: { 'sess-1': [] },
       inboxPaused: { 'sess-1': true },
       sessionRevert: { 'sess-1': { messageID: 'm', fileCount: 0 } },
+      sessionForms: { 'sess-1': [{ id: 'f1', sessionID: 'sess-1', title: 'Q', fields: [] }] },
       sessionErrors: { 'sess-1': [] },
       permissionRequests: {},
     })
@@ -426,7 +431,110 @@ describe('deleteSession 本地状态清理', () => {
     expect(st.sessions.find((s) => s.id === 'sess-1')).toBeUndefined()
     expect(st.sessionRevert['sess-1']).toBeUndefined()
     expect(st.inboxPaused['sess-1']).toBeUndefined()
+    expect(st.sessionForms['sess-1']).toBeUndefined()
     expect(st.sessionErrors['sess-1']).toBeUndefined()
+  })
+})
+
+describe('提问表单（session.form）', () => {
+  const formInfo: FormInfo = {
+    id: 'f1',
+    sessionID: 'sess-1',
+    title: 'Questions',
+    fields: [{ key: 'q0', type: 'string', title: '选一个', required: false, hidden: false, when: [], custom: false }],
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useChatStore.setState({
+      serverState: { status: 'ready', port: 0, password: '', mode: 'opencode-v2' },
+      currentSessionID: 'sess-1',
+      lastError: null,
+      lastErrorInfo: null,
+      sessionForms: {},
+      sessionInbox: {},
+      inboxPaused: {},
+    })
+    engineMock.isConnected = true
+    engineMock.listForms.mockResolvedValue([])
+    engineMock.listInbox.mockResolvedValue([])
+    engineMock.replyForm.mockResolvedValue({ ok: true })
+    engineMock.cancelForm.mockResolvedValue({ ok: true })
+  })
+
+  it('refreshForms 拉取待答表单并写入 store；宿主不可用时保留上一次的结果', async () => {
+    engineMock.listForms.mockResolvedValueOnce([formInfo])
+    await useChatStore.getState().refreshForms('sess-1')
+    expect(engineMock.listForms).toHaveBeenCalledWith('sess-1')
+    expect(useChatStore.getState().sessionForms['sess-1']).toHaveLength(1)
+
+    engineMock.listForms.mockRejectedValueOnce(new Error('内核宿主未就绪'))
+    await useChatStore.getState().refreshForms('sess-1')
+    expect(useChatStore.getState().sessionForms['sess-1']).toHaveLength(1)
+  })
+
+  it('切换会话时拉取该会话的表单', async () => {
+    engineMock.listForms.mockResolvedValueOnce([formInfo])
+    useChatStore.getState().setCurrentSession('sess-1')
+    await vi.waitFor(() => expect(useChatStore.getState().sessionForms['sess-1']).toHaveLength(1))
+    expect(engineMock.listForms).toHaveBeenCalledWith('sess-1')
+  })
+
+  it('非 Agent 模式：清掉残留表单，不去打扰内核', async () => {
+    useChatStore.setState({
+      serverState: { status: 'disconnected' },
+      sessionForms: { 'sess-1': [formInfo] },
+    })
+    await useChatStore.getState().refreshForms('sess-1')
+    expect(useChatStore.getState().sessionForms['sess-1']).toBeUndefined()
+    expect(engineMock.listForms).not.toHaveBeenCalled()
+  })
+
+  it('replyForm 成功 → 卡片收起，答案原样透传', async () => {
+    useChatStore.setState({ sessionForms: { 'sess-1': [formInfo] } })
+    const res = await useChatStore.getState().replyForm('sess-1', 'f1', { q0: 'A' })
+    expect(res).toEqual({ ok: true })
+    expect(engineMock.replyForm).toHaveBeenCalledWith('sess-1', 'f1', { q0: 'A' })
+    expect(useChatStore.getState().sessionForms['sess-1']).toBeUndefined()
+  })
+
+  it('replyForm 撞上 AlreadySettled → 卡片也收起，返回分类给界面轻提示，不写 lastError', async () => {
+    useChatStore.setState({ sessionForms: { 'sess-1': [formInfo] } })
+    engineMock.replyForm.mockResolvedValueOnce({ ok: false, code: 'already_settled', error: 'Form already settled: f1' })
+    const res = await useChatStore.getState().replyForm('sess-1', 'f1', { q0: 'A' })
+    expect(res.ok).toBe(false)
+    expect(res.code).toBe('already_settled')
+    expect(useChatStore.getState().sessionForms['sess-1']).toBeUndefined()
+    expect(useChatStore.getState().lastError).toBeNull()
+  })
+
+  it('replyForm 撞上 InvalidAnswer → 保留卡片并返回原因（不写 lastError）', async () => {
+    useChatStore.setState({ sessionForms: { 'sess-1': [formInfo] } })
+    engineMock.replyForm.mockResolvedValueOnce({
+      ok: false,
+      code: 'invalid_answer',
+      error: 'Missing required form field: q0',
+    })
+    const res = await useChatStore.getState().replyForm('sess-1', 'f1', {})
+    expect(res).toMatchObject({ ok: false, code: 'invalid_answer', error: 'Missing required form field: q0' })
+    expect(useChatStore.getState().sessionForms['sess-1']).toHaveLength(1)
+    expect(useChatStore.getState().lastError).toBeNull()
+  })
+
+  it('cancelForm（跳过）带固定 message 透传，成功后卡片收起', async () => {
+    useChatStore.setState({ sessionForms: { 'sess-1': [formInfo] } })
+    const res = await useChatStore.getState().cancelForm('sess-1', 'f1')
+    expect(res).toEqual({ ok: true })
+    expect(engineMock.cancelForm).toHaveBeenCalledWith('sess-1', 'f1', '用户跳过了这个问题')
+    expect(useChatStore.getState().sessionForms['sess-1']).toBeUndefined()
+  })
+
+  it('多张表单：答完一张只收那一张，其余保留', async () => {
+    useChatStore.setState({
+      sessionForms: { 'sess-1': [formInfo, { ...formInfo, id: 'f2' }] },
+    })
+    await useChatStore.getState().replyForm('sess-1', 'f1', { q0: 'A' })
+    expect(useChatStore.getState().sessionForms['sess-1']?.map((f) => f.id)).toEqual(['f2'])
   })
 })
 

@@ -417,6 +417,20 @@ async function shutdown() {
   }
 }
 
+// 表单报错的分类（渲染层据此决定「收起卡片并轻提示」还是「保留卡片标红」）：
+// 内核的 TaggedError 带 _tag（Form.AlreadySettledError 等），IPC 序列化会丢 name，所以在这里先归类
+function classifyFormError(e) {
+  const tag = String(e?._tag || e?.name || (e && e.constructor && e.constructor.name) || '')
+  const msg = String(e?.message || e || '')
+  if (/AlreadySettled/i.test(tag)) return 'already_settled'
+  if (/NotFound/i.test(tag)) return 'not_found'
+  if (/InvalidAnswer/i.test(tag)) return 'invalid_answer'
+  if (/already settled/i.test(msg)) return 'already_settled'
+  if (/^Form not found/i.test(msg)) return 'not_found'
+  if (/form field|Missing required form|Invalid option|Expected /i.test(msg)) return 'invalid_answer'
+  return 'error'
+}
+
 // === IPC 注册 ===
 
 function register() {
@@ -651,6 +665,47 @@ function register() {
     const oc = await requireHost()
     await oc.session.revert.commit({ sessionID })
     return { ok: true }
+  })
+
+  // 提问表单（session.form.*）：模型调 question 工具时内核先建表单、等答案（Deferred.await）——
+  // 这一轮在答完之前一直是忙态。list 走列表刷新档（不主动起宿主，失败渲染层保留旧值）；
+  // get / reply / cancel 走用户动作档（点一下就要结果），错误分类后返回给渲染层分流
+  ipcMain.handle('engine:session:form:list', async (_e, sessionID) => {
+    const oc = await requireHostForList()
+    const r = await oc.session.form.list({ sessionID })
+    return r?.data ?? r ?? []
+  })
+
+  ipcMain.handle('engine:session:form:get', async (_e, args) => {
+    const oc = await requireHost()
+    const r = await oc.session.form.get({ sessionID: args?.sessionID, formID: args?.formID })
+    return r?.data ?? r ?? null
+  })
+
+  ipcMain.handle('engine:session:form:reply', async (_e, args) => {
+    try {
+      const oc = await requireHost()
+      await oc.session.form.reply({
+        sessionID: args?.sessionID,
+        formID: args?.formID,
+        answer: args?.answer ?? {},
+      })
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e), code: classifyFormError(e) }
+    }
+  })
+
+  ipcMain.handle('engine:session:form:cancel', async (_e, args) => {
+    try {
+      const oc = await requireHost()
+      const input = { sessionID: args?.sessionID, formID: args?.formID }
+      if (typeof args?.message === 'string' && args.message) input.message = args.message
+      await oc.session.form.cancel(input)
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e), code: classifyFormError(e) }
+    }
   })
 
   // tail：只要最新 N 条。内核 message.list 按 seq 排序并支持 order / limit（SQL LIMIT），

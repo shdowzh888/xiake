@@ -4,7 +4,7 @@
 
 import type { PermissionRequest } from '@/lib/xiakeTypes'
 import { useChatStore } from '@/stores/chatStore'
-import { Shield, ShieldCheck, ShieldX, Terminal, FileText, Eye } from 'lucide-react'
+import { Shield, ShieldCheck, ShieldX, Terminal, FileText, Eye, MessageCircleQuestion } from 'lucide-react'
 import Button from '@/components/ui/Button'
 
 export default function PermissionDialog() {
@@ -28,6 +28,7 @@ export default function PermissionDialog() {
 
 /** 根据权限类型返回图标 */
 function getPermissionIcon(permission: string) {
+  if (permission.includes('question')) return MessageCircleQuestion
   if (permission.includes('bash') || permission.includes('shell') || permission.includes('exec')) return Terminal
   if (permission.includes('write') || permission.includes('create')) return FileText
   if (permission.includes('read')) return Eye
@@ -52,7 +53,15 @@ function PermissionCard({ request, onReply }: { request: PermissionRequest; onRe
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold text-mc-text">需要你的确认</div>
           <p className="mt-1 text-xs leading-relaxed text-mc-text-secondary">
-            Agent 想执行 <span className="font-medium text-mc-text">{permission}</span>
+            {permission === 'question' ? (
+              <>
+                Agent 想<span className="font-medium text-mc-text">向你提问</span>（question）
+              </>
+            ) : (
+              <>
+                Agent 想执行 <span className="font-medium text-mc-text">{permission}</span>
+              </>
+            )}
           </p>
           {target && (
             <pre className="mt-2 rounded-lg bg-mc-elevated px-2.5 py-1.5 text-xs font-mono text-mc-text whitespace-pre-wrap break-all max-h-24 overflow-y-auto">

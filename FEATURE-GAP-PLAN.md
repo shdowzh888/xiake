@@ -1,7 +1,7 @@
 # 暇客（Xiake）功能入口补齐方案
 
 > 制定日期：2026-12-06 ｜ 依据：本仓库代码实读 + `@opencode/sdk` 2.4.5 类型定义 + 外部双源调研
-> 状态：**方案已定稿**（4 项决策见下），Phase 0 实施中。
+> 状态：**方案已定稿**（4 项决策见下）。落地进度以 README / PROJECT.md 为准：Phase 0 基建与 Phase 1 的定时任务、插件、后台任务、用量、权限，以及 Phase 2 的回滚、消息排队已上线（v1.8.0 / v1.9.0）；提问表单已在 main 接入（未发版，见 `FORM-PLAN.md` §9 与 PROJECT.md）；终端、worktree 等其余项未做。
 
 ## 决策定稿（2026-12-06，用户拍板）
 
@@ -187,7 +187,7 @@
 - **P2-2 Worktree**（`worktree.list/create/remove/refresh` + 事件）：新建会话可选"在 worktree 中运行"；会话列表显示 worktree 标记；删除需处理 `forceRequired` 二次确认。
 - **P2-3 检查点与回滚**（`session.revert.stage/clear/commit` + 事件）：消息悬停 → "回退到这里"，stage 预览 → commit 落盘 / clear 放弃，配合现有 `SessionDiffModal`。对标 Claude Code checkpoints。
 - **P2-4 消息排队**（`session.inbox.list/cancel/update` + 事件）：忙碌时发送不报错，改为"排队 / 插队（steer）"，输入框上方显示待发队列，可取消、可改投递方式。需先确认 `chatFlow` 现在的忙碌行为。
-- **P2-5 提问与表单**（`form.created/replied/cancelled` 事件 + `generate.decisions` + schema `Question`）：**通道已打通**——2.4.5 提供 `session.form.{list,create,get,reply,cancel}`（2.4.2 只有 `form.list`）。形态：Agent 提问 → 结构化选项（单选 / 多选）；表单按字段类型渲染。
+- **P2-5 提问与表单**（`form.created/replied/cancelled` 事件 + `generate.decisions` + schema `Question`）：**已实现（2026-12-20，未发版）**——2.4.5 提供 `session.form.{list,create,get,reply,cancel}`（2.4.2 只有 `form.list`）；界面侧接入见 `FORM-PLAN.md` §9 与 `CLAUDE.md` 陷阱 37。形态：Agent 提问 → 输入框上方表单卡（单选 / 多选 / 自由输入 / boolean / 数字 / external 链接，含 `when` 联动与校验）。
 - **P2-6 Artifacts 预览**（`experimental.artifacts.*` + `artifact.updated`）：右侧面板预览（iframe 或 WebContentsView）+ 列表；provider 能力 `static / server-code / sqlite / durable-objects`。风险：预览沙箱与 CSP，且当前 `webSecurity:false` 是已知取舍（见 PROJECT.md 11.5）。
 
 ### Phase 3 — 生态与长尾

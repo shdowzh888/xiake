@@ -22,7 +22,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && node scripts/electron-dev.cjs\"",
     "electron:build": "vite build && electron-builder --publish never",
     "electron:build:win": "vite build && node scripts/build-sdk-bundle.cjs && electron-builder --win --publish never",
     "electron:build:mac": "vite build && node scripts/build-sdk-bundle.cjs && electron-builder --mac --publish never",

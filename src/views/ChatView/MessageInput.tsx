@@ -31,6 +31,7 @@ import ProjectPicker from '@/components/ui/ProjectPicker'
 import TodoPanel from '@/components/ChatView/TodoPanel'
 import QueuedMessages from './QueuedMessages'
 import RevertBar from './RevertBar'
+import FormPanel from './FormPanel'
 import { IMAGE_ATTACH_EVENT, type ImageAttachDetail } from '@/components/ChatView/ImageGenDialog'
 
 // 空数组常量：zustand selector 返回值需保持引用稳定，否则每次渲染返回新 [] 触发无限重渲染
@@ -318,6 +319,8 @@ export default function MessageInput() {
       <div className="mc-reading-col">
         {/* todo 清单：停靠在输入框正上方（没有 todo 时组件自身不渲染）*/}
         <TodoPanel />
+        {/* 提问表单：模型用 question 工具提问时停靠在这里等回答（没有待答表单时不渲染）*/}
+        <FormPanel />
         {/* 回滚点：标记后这里给出撤销 / 确认（没有回滚点时不渲染）*/}
         <RevertBar />
         {/* 排队消息：忙碌时发出的消息在这里等这一轮结束（没有排队时不渲染）*/}

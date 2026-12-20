@@ -2450,3 +2450,20 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 
 
 
+
+---
+
+## 提问表单（session.form / question 工具）+ 三处收尾修复（2026-12-20，未发版）
+
+**背景**：逐项复核 v1.9.1 之后遗留的几条问题，确认三条真问题并全部修掉：① 内核 `question` 工具没接入界面（见 `FORM-PLAN.md` 方案与陷阱 37）；② v1.9.1 新增的 `sseHandlers` 回归用例锁不住行为；③ `npm run electron:dev` 不加载 Vite dev server。另清了几处文档漂移。
+
+**改动**：
+
+- **提问表单**（`src/lib/engine/form.ts`、`electron/services/opencodeHost.cjs`、`electron/preload.cjs`、`src/lib/ipc.ts`、`src/lib/engine/{types,opencodev2}.ts`、`src/stores/{chatStore,sseHandlers}.ts`、新增 `src/views/ChatView/FormPanel.tsx`、`MessageInput.tsx`、`PermissionDialog.tsx`）：按 `FORM-PLAN.md` 方案 A 落地 —— 四个 IPC（list 走列表刷新档，get / reply / cancel 走用户动作档）、`sessionForms` 状态与 `refreshForms / replyForm / cancelForm`、`form.created / replied / cancelled` 事件归约、输入框上方表单卡（单选 / 多选 / 自由输入 / boolean / 数字 / external 链接，`when` 联动与客户端校验）。细节与口径见 `FORM-PLAN.md` §9 与 CLAUDE.md 陷阱 37。
+- **回归用例补强**（`src/stores/sseHandlers.test.ts`）：`队列最后一条被事件移除时顺带清掉「已停止」标记` 原先断言 `r?.inboxPaused?.[SID]` —— 旧实现根本不返回该字段，可选链恒得 undefined，回退到 `43081be^` 仍绿。改为合并 state 后再断言；临时拿掉 `handleInboxRemoved` 的清标记分支验证变红（收到 `true`、期望 `undefined`），恢复后绿。
+- **`electron:dev` 修复**（`scripts/electron-dev.cjs`、`package.json`）：原来 `concurrently "vite" "wait-on ... && electron ."` 没设 `NODE_ENV` / `VITE_DEV_SERVER_URL`，main.cjs 的 dev 判定永远为假 → 加载旧的 `xiake-app://app/dist/index.html`（Vite 热更新不生效）。新增 `scripts/electron-dev.cjs`（spawn electron 前设 `NODE_ENV=development` / `VITE_DEV_SERVER_URL=http://localhost:5173`，避免新增 cross-env 依赖）。注：若 5173 已被别的进程占用，`wait-on` 会误判就绪、vite 退到 5174 —— 属环境冲突，不是脚本问题。
+- **文档**：`CLAUDE.md` / `AGENTS.md`（两份保持字节一致）的 `PROJECT.md` 大小（92KB → 约 220KB）与陷阱 37；`FORM-PLAN.md` 状态改「已实现」并补 §9 落地记录；`FEATURE-GAP-PLAN.md` 状态行按已落地项更新。
+
+**验证**：typecheck 0 错；lint 0 error / 163 warnings；vitest 27 文件 436 passed / 2 skipped（较改动前 +48 例）；`npm run build` 通过；`scripts/electron-dev.cjs` 经 spawn 探针确认向子进程传入 `NODE_ENV=development` / `VITE_DEV_SERVER_URL=http://localhost:5173`。
+
+**未做**：`question` 工具的真机验证（需要模型实际调用才会触发；本次未起模型会话）；`question` 是否真的会弹权限卡待真机复核（`PermissionDialog` 已补中文标签与图标）。

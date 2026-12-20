@@ -21,6 +21,8 @@ import type {
   PermissionSavedInfo,
   GenerateImageInput,
   ZenCatalogEntry,
+  FormAnswer,
+  FormActionResult,
 } from './xiakeTypes'
 
 export interface ElectronAPI {
@@ -72,6 +74,11 @@ export interface ElectronAPI {
     sessionRevertStage: (args: { sessionID: string; messageID: string; files?: boolean }) => Promise<any>
     sessionRevertClear: (sessionID: string) => Promise<{ ok: boolean }>
     sessionRevertCommit: (sessionID: string) => Promise<{ ok: boolean }>
+    /** 提问表单（内核 session.form）：list 只返回 pending；reply / cancel 返回分类后的结果 */
+    sessionFormList: (sessionID: string) => Promise<any[]>
+    sessionFormGet: (args: { sessionID: string; formID: string }) => Promise<any>
+    sessionFormReply: (args: { sessionID: string; formID: string; answer: FormAnswer }) => Promise<FormActionResult>
+    sessionFormCancel: (args: { sessionID: string; formID: string; message?: string }) => Promise<FormActionResult>
     skills: () => Promise<any[]>
     providers: () => Promise<any[]>
     models: () => Promise<any[]>

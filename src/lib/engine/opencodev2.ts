@@ -11,10 +11,15 @@
 import type { EngineClient, EngineConnectOptions, EngineSendMessageOptions } from './types'
 import { normalizeInboxList } from './inbox'
 import { normalizeRevert } from './revert'
+import { normalizeFormList, normalizeFormDetail, classifyFormError } from './form'
 import type {
   SessionInfo,
   InboxItem,
   RevertState,
+  FormInfo,
+  FormDetail,
+  FormAnswer,
+  FormActionResult,
   MessageWithParts,
   PartInput,
   SkillInfo,
@@ -528,6 +533,38 @@ export class OpencodeV2Engine implements EngineClient {
 
   async commitRevert(sessionID: string): Promise<void> {
     await this.api().sessionRevertCommit(sessionID)
+  }
+
+  // === 提问表单（session.form）===
+
+  async listForms(sessionID: string): Promise<FormInfo[]> {
+    const r = await this.api().sessionFormList(sessionID)
+    return normalizeFormList(r)
+  }
+
+  async getForm(sessionID: string, formID: string): Promise<FormDetail | null> {
+    const r = await this.api().sessionFormGet({ sessionID, formID })
+    return normalizeFormDetail((r as any)?.data ?? r)
+  }
+
+  async replyForm(sessionID: string, formID: string, answer: FormAnswer): Promise<FormActionResult> {
+    try {
+      const r = await this.api().sessionFormReply({ sessionID, formID, answer })
+      if (r && r.ok === false) return { ok: false, error: r.error, code: r.code }
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e), code: classifyFormError(e) }
+    }
+  }
+
+  async cancelForm(sessionID: string, formID: string, message?: string): Promise<FormActionResult> {
+    try {
+      const r = await this.api().sessionFormCancel({ sessionID, formID, message })
+      if (r && r.ok === false) return { ok: false, error: r.error, code: r.code }
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e), code: classifyFormError(e) }
+    }
   }
 
   // === Permission API ===

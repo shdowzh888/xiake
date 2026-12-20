@@ -10,7 +10,7 @@
 - 产品名自 v1.7.0 起改为暇客（2026-11-29，提交 `09e0b1c`）。2026-12-06 起项目标识（npm 包名 / 仓库名 / 本地目录 / 自定义协议 / 用户数据目录 / 文件日志 / 类型文件）统一为 `xiake`，旧标识已全部清除；旧数据目录在启动时自动迁移到 `~/.xiake`
 
 - 代码主仓库在 **Gitee**（`https://gitee.com/shdowzh/xiake`，代码 + 国内下载源）；**唯一发布仓在 GitHub `shdowzh888/xiake`**（CI 构建 + Release + 自动更新 feed）。旧镜像 `shdowzh/xiake` 已于 2026-12-06 弃用，本地 `github-mirror` remote 同步移除。
-- 当前版本见 `package.json`；详细历史与架构决策见 `PROJECT.md`（92KB，很全）和 `UI-REDESIGN-PLAN.md`。
+- 当前版本见 `package.json`；详细历史与架构决策见 `PROJECT.md`（约 220KB，很全）和 `UI-REDESIGN-PLAN.md`。
 
 ## 常用命令
 
@@ -204,6 +204,8 @@ AppHeader（44px，拖拽区 + 全局搜索 + 主题 + 窗口控件）
 35. **「已停止」是显式标记，别从 idle + 队列非空派生** — 内核只在**正常收尾**时排空 inbox：用户点停止后排队项不会立刻发，要留到下一次正常结束（真机 2026-12-13 实测 21:11 停止、21:12 那轮跑完才发）。文案若继续写「当前回答结束后自动发送」就是直接说错。现在 `chatStore.inboxPaused[sessionID]` 在 `abortSession` 的两条退出路径上置位（仅当该会话队列非空）、新一轮发送时清位、队列被清空时清位，`QueuedMessages` 据此换成「本轮已停止，下一次回答结束后发送」。**不要用 `status === 'idle' && 队列非空` 派生** —— 「正常结束 → 内核投递」之间会闪一次错误文案。**admission 窗口也要能标上**：内核收下排队消息要 2.4–3.3 秒，入队事件还没到就按停止时 `sessionInbox` 为空，靠 `chatFlow` 的 `pendingQueuedSends` 在途计数（`pendingQueuedSendCount`）兜底；队列被事件清空（`delivered` / `cancelled`）时 `handleInboxRemoved` 同步清 `inboxPaused`，空列表的 `refreshInbox` 要先清标记再走 `same` 短路。用例在 `src/stores/chatStore.test.ts` 与 `src/stores/sseHandlers.test.ts`。
 
 36. **技能目录名与设置页写入按不可信输入处理** — 技能名来自编辑器 frontmatter 与下载的 `SKILL.md`：`electron/services/files.cjs` 的 `skillDirFor` 必须拒绝路径分隔符、`..`、Windows 非法字符，`path.resolve` 后还要校验仍在 skills 目录内（否则 `writeSkill` 可以把文件写出目录、`deleteSkill` 可以递归删任意目录）；非法名称抛错，`SkillsView` 捕获后弹 toast。设置页 API Key 用 `ProviderCard` 本地 draft，只在失焦 / 回车提交（原来 `onChange` 每敲一个字符就写 `opencode.jsonc` 并重启宿主）；`ProvidersTab` 等 Key 与参数都读回（`loaded`）后才挂载卡片，否则 `ParamsEditor` 拿空初值渲染且「+ 添加模型」会覆盖已保存的自定义模型；清空 `baseURL` / `limit` 时面板传的是 `undefined`，`planConfig` 必须用 `Object.prototype.hasOwnProperty` 按键存在判定摘除（`!== undefined` 永远不成立）；自定义 Provider 添加要把 baseURL 与模型条目经 `syncConfig` 同步进 `opencode.jsonc`，只写 apiKey 在内核模式下等于不可用。
+
+37. **提问表单（session.form / question 工具）没答完这一轮会一直挂住** — 内核内置 `question` 工具，默认 Build / Plan agent 都 `allow`（`opencode.agent` 预设）；工具体调 `forms.ask()`：`form.create` 后 `Deferred.await`，**没有超时**，只有 reply / cancel / interrupt 才放行 —— 界面侧此前把 `form.created/replied/cancelled` 当空信号丢掉，模型一提问就只剩一个 running 的工具卡、没有任何入口回答，只能点停止。现在 `src/lib/engine/form.ts` 归一化字段（未知 type 丢弃）+ `when` / `hidden` 联动求值 + 校验（与内核 `validateAnswer` 同口径：required / 长度 / pattern / format / minimum / maximum / minItems / maxItems）+ 构建提交答案；`chatStore.sessionForms` 存待答表单（`form.*` 事件入列 / 出列，`setCurrentSession` 用 `form.list` 首屏补齐，宿主没就绪保留旧值）；`FormPanel` 贴在输入框上方（**表单卡 > 回滚条 > 排队条**）。四条别踩：① 内核 `validateAnswer` 要求 **external 字段带 `true`**（「已确认」），`buildFormAnswer` 自动补；② `hidden` 与 `when` 不满足的字段**不校验也不提交**；③ `AlreadySettled` / `NotFound`（别的窗口已答 / 已失效）→ 卡片收起 + 轻提示（toast），`InvalidAnswer` → 保留卡片红字提示，两者都**不写 `lastError`**；④ 内核 `session.form.list` 走列表刷新档（`requireHostForList`），get / reply / cancel 走用户动作档（`requireHost`）。用例在 `src/lib/engine/form.test.ts`、`src/stores/sseHandlers.test.ts`、`src/stores/chatStore.test.ts`、`src/lib/engine/opencodev2.test.ts`。
 
 ## 发布（详见记忆 `release-workflow`）
 
