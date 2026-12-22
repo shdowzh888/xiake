@@ -94,8 +94,11 @@ export function mimeFromFilename(filename: string): string {
   return 'application/octet-stream'
 }
 
+const ALLOWED_IMAGE_MIMES = new Set(Object.values(IMAGE_MIME))
+
 export function kindFromMime(mime: string): 'image' | 'text' | 'binary' {
-  if (mime.startsWith('image/')) return 'image'
+  // 只放行多模态模型普遍支持的白名单图片格式，避免 image/svg+xml、image/heic 等作为图片内联发送报错
+  if (ALLOWED_IMAGE_MIMES.has(mime.toLowerCase())) return 'image'
   if (mime === 'text/plain') return 'text'
   // application/octet-stream、application/vnd.* 等都是二进制，
   // 服务端 Read tool 只认 text/plain，发过去会报 UnknownError

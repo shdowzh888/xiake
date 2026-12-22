@@ -27,24 +27,45 @@ export default function MemoryView() {
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!isElectron()) { setLoading(false); return }
-    getAPI().files.readMemory(activeType).then((data) => {
-      setContent(data || getDefaultContent(activeType))
-      setLoading(false)
-      setSaved(false)
-      setLastSavedAt(null)
-    })
+    let alive = true
+    setLoading(true)
+    getAPI().files.readMemory(activeType)
+      .then((data) => {
+        if (!alive) return
+        setContent(data || getDefaultContent(activeType))
+        setSaved(false)
+        setLastSavedAt(null)
+      })
+      .catch((err) => {
+        if (!alive) return
+        console.error('[MemoryView] readMemory failed:', err)
+        setContent(getDefaultContent(activeType))
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
+    return () => { alive = false }
   }, [activeType])
 
   const handleSave = useCallback(async () => {
-    if (!isElectron()) return
+    // 加载中禁止保存：切 Tab 后新文件内容尚未读回时 content 仍是旧文件，允许保存会串写覆盖
+    if (!isElectron() || loading) return
     await getAPI().files.writeMemory(activeType, content)
     setSaved(true)
     setLastSavedAt(Date.now())
-    setTimeout(() => setSaved(false), 2000)
-  }, [activeType, content])
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+    savedTimerRef.current = setTimeout(() => setSaved(false), 2000)
+  }, [activeType, content, loading])
 
   // Cmd+S / Ctrl+S 保存
   useEffect(() => {
@@ -92,7 +113,7 @@ export default function MemoryView() {
             {tabs.map(({ type, icon: Icon, label }) => (
               <button
                 key={type}
-                onClick={() => { setActiveType(type); setLoading(true) }}
+                onClick={() => { if (type !== activeType) setActiveType(type) }}
                 className={`mc-press flex items-center gap-1.5 px-2.5 h-6 rounded-[6px] text-xs cursor-pointer ${
                   activeType === type
                     ? 'mc-segment-thumb text-mc-text font-medium'

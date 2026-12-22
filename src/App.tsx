@@ -1,4 +1,4 @@
-import { useEffect, useState, lazy, Suspense } from 'react'
+import { Component, useEffect, useState, lazy, Suspense, type ReactNode } from 'react'
 import AppLayout from '@/components/Layout/AppLayout'
 import Toast from '@/components/ui/Toast'
 import Onboarding from '@/components/Onboarding'
@@ -13,6 +13,53 @@ import { useChatStore } from '@/stores/chatStore'
 import { connectToServer } from '@/lib/api'
 import ChatView from '@/views/ChatView'
 import type { ViewId } from '@/lib/types'
+
+// 视图级错误边界：任意视图渲染崩溃或懒加载失败时不把整窗白屏，给用户恢复入口
+class ViewErrorBoundary extends Component<
+  { children: ReactNode; resetKey?: string },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  componentDidUpdate(prevProps: { resetKey?: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null })
+    }
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center bg-mc-surface">
+        <div className="text-sm font-medium text-mc-text">页面渲染出现异常</div>
+        <div className="max-w-md text-xs text-mc-text-muted break-words">{this.state.error.message}</div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="mc-press px-3 py-1.5 rounded-lg text-xs bg-mc-accent text-white cursor-pointer"
+          >
+            重试
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              useUIStore.getState().setCurrentView('chat')
+              this.setState({ error: null })
+            }}
+            className="mc-press px-3 py-1.5 rounded-lg text-xs border border-mc-separator text-mc-text hover:bg-mc-hover cursor-pointer"
+          >
+            返回聊天
+          </button>
+        </div>
+      </div>
+    )
+  }
+}
 
 // 非默认视图懒加载，减少首屏 JS 解析量
 const AutomationsView = lazy(() => import('@/views/AutomationsView'))
@@ -46,10 +93,9 @@ function App() {
       if (connected) {
         const prev = state.serverState
         if (prev.status === 'disconnected') {
-          useChatStore.getState().setServerState({ status: 'initializing', port: 0, password: '', mode: 'unknown' })
-          // 直接开始 checkReady 轮询（不依赖 server.connected SSE 事件）
-          const retryInit = useChatStore.getState().retryInit
-          retryInit()
+          // 引擎已回报连接成功：直接置 ready 并拉会话，不再重复调用 retryInit → connectToServer
+          useChatStore.getState().setServerState({ status: 'ready', port: 0, password: '', mode: 'opencode-v2' })
+          void useChatStore.getState().loadSessions()
         }
       } else {
         useChatStore.getState().setServerState({ status: 'disconnected' })
@@ -123,17 +169,19 @@ function App() {
   }, [])
 
   return (
-    <>
+    <ViewErrorBoundary>
       <AppLayout>
-        <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-mc-text-muted">加载中...</div>}>
-          <CurrentView />
-        </Suspense>
+        <ViewErrorBoundary resetKey={currentView}>
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-mc-text-muted">加载中...</div>}>
+            <CurrentView />
+          </Suspense>
+        </ViewErrorBoundary>
       </AppLayout>
       <Toast />
       {showOnboarding && (
         <Onboarding onComplete={() => setShowOnboarding(false)} />
       )}
-    </>
+    </ViewErrorBoundary>
   )
 }
 

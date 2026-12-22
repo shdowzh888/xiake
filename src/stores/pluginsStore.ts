@@ -56,6 +56,8 @@ function mergeDisabled(loaded: PluginInfo[], entries: PluginConfigEntry[]): Plug
   ]
 }
 
+let pluginsLoadSeq = 0
+
 export const usePluginsStore = create<PluginsState>()((set, get) => {
   // 失败统一出口：写 error 给页面内联展示，再弹一次 toast
   const fail = (message: string): false => {
@@ -83,27 +85,32 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
         if (!silent) set({ loading: false })
         return false
       }
+      const seq = ++pluginsLoadSeq
       if (!silent) set({ loading: true })
       try {
         const api = getAPI().engine.plugin
         const [listRes, cfgRes] = await Promise.all([api.list(), api.config()])
+        if (seq !== pluginsLoadSeq) return false
         if (!listRes.ok) return fail(listRes.error ?? '读取插件列表失败')
         if (!cfgRes.ok) return fail(cfgRes.error ?? '读取插件配置失败')
         const entries = cfgRes.entries ?? []
         set({ plugins: mergeDisabled(listRes.data ?? [], entries), entries, error: null })
         return true
       } catch (e) {
+        if (seq !== pluginsLoadSeq) return false
         return fail(e instanceof Error ? e.message : '读取插件列表失败')
       } finally {
-        if (!silent) set({ loading: false })
+        if (!silent && seq === pluginsLoadSeq) set({ loading: false })
       }
     },
 
     check: async () => {
-      if (!isElectron()) return false
+      if (!isElectron() || get().checking) return false
+      const seq = ++pluginsLoadSeq
       set({ checking: true })
       try {
         const r = await getAPI().engine.plugin.check()
+        if (seq !== pluginsLoadSeq) return false
         if (!r.ok) return fail(r.error ?? '检查更新失败')
         const plugins = mergeDisabled(r.data ?? get().plugins, get().entries)
         set({ plugins, error: null })
@@ -123,7 +130,7 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
     },
 
     update: async (id, target) => {
-      if (!isElectron()) return false
+      if (!isElectron() || get().busy) return false
       set({ busy: id })
       try {
         // 内核 plugin.update 校验的是包 target（source.target），不是插件 id：
@@ -144,7 +151,7 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
     install: async (input) => {
       const target = input.trim()
       if (!target) return fail('请填写插件包名或路径')
-      if (!isElectron()) return false
+      if (!isElectron() || get().busy) return false
       set({ busy: PLUGIN_INSTALL_BUSY })
       try {
         const r = await getAPI().engine.plugin.install(target)
@@ -165,7 +172,7 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
     },
 
     remove: async (id, target) => {
-      if (!isElectron()) return false
+      if (!isElectron() || get().busy) return false
       set({ busy: id })
       try {
         const r = await getAPI().engine.plugin.remove({ id, target })
@@ -183,7 +190,7 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
 
     // 启用 / 禁用：后端按 opencode.jsonc 的 `-id` 约定改写
     setEnabled: async (id, enabled) => {
-      if (!isElectron()) return false
+      if (!isElectron() || get().busy) return false
       set({ busy: id })
       try {
         const r = await getAPI().engine.plugin.setEnabled({ id, enabled })

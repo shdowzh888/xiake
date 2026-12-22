@@ -147,11 +147,18 @@ async function sendViaAgent(
 
   // 发出去就置忙：内核从收下消息到开始执行有两三秒，这期间界面要是还能发送，连按两次就是两条消息。
   // 忙态随后由内核的 execution.started 事件兜底，收尾由引擎的 session.idle 恢复
-  deps.set((s) => ({
-    sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'busy' as const } },
-    // 新一轮开始：之前「停止」留下的暂停标记作废 —— 这批排队消息会在本轮正常结束时排到
-    ...(s.inboxPaused?.[sessionID!] ? { inboxPaused: { ...s.inboxPaused, [sessionID!]: false } } : {}),
-  }))
+  deps.set((s) => {
+    const patch: Partial<import('./chatStore').ChatState> = {
+      sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'busy' as const } },
+    }
+    // 新一轮开始：之前「停止」留下的暂停标记直接 delete 清位，不残留 false 键
+    if (s.inboxPaused?.[sessionID!] !== undefined) {
+      const nextPaused = { ...s.inboxPaused }
+      delete nextPaused[sessionID!]
+      patch.inboxPaused = nextPaused
+    }
+    return patch
+  })
 
   try {
     console.log('[chatFlow] sendViaAgent', {
@@ -416,19 +423,39 @@ async function sendViaDirectChat(
     )
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      // 用户主动中止
+      // 用户主动中止或同会话被新请求打断：确保恢复空闲，且移除空壳占位
+      deps.set((s) => {
+        const sessionMsgs = s.messages[sessionID!] || []
+        const cleaned = sessionMsgs.filter((m) => {
+          if (m.info.id !== assistantMsgId) return true
+          return m.parts.some((p) => p.type === 'text' && p.text.length > 0)
+        })
+        return {
+          messages: { ...s.messages, [sessionID!]: cleaned },
+          sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' } },
+        }
+      })
     } else {
       const raw = err instanceof Error ? err.message : String(err)
       const hasImage = attachments.some((a) => a.kind === 'image')
       const translated = translateModelError(raw, { hasImage })
       const friendly = formatTranslatedError(translated)
       const info = toErrorInfo(translated, sessionID)
-      deps.set((s) => ({
-        lastError: `发送消息失败: ${friendly}`,
-        lastErrorInfo: info,
-        sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: appendSessionError(s.sessionErrors?.[sessionID!], info) },
-        sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' } },
-      }))
+      deps.set((s) => {
+        const sessionMsgs = s.messages[sessionID!] || []
+        // 移除预插的空壳助手占位（或保留已有流式文本），失败原因由状态栏与失败引导卡展示
+        const cleaned = sessionMsgs.filter((m) => {
+          if (m.info.id !== assistantMsgId) return true
+          return m.parts.some((p) => p.type === 'text' && p.text.length > 0)
+        })
+        return {
+          messages: { ...s.messages, [sessionID!]: cleaned },
+          lastError: `发送消息失败: ${friendly}`,
+          lastErrorInfo: info,
+          sessionErrors: { ...(s.sessionErrors || {}), [sessionID!]: appendSessionError(s.sessionErrors?.[sessionID!], info) },
+          sessionStatus: { ...s.sessionStatus, [sessionID!]: { type: 'idle' } },
+        }
+      })
     }
   }
 }

@@ -10,6 +10,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const crypto = require('crypto')
 const { parse, modify, applyEdits } = require('jsonc-parser')
 
 // legacy 形状下 mcp 的这两个键有特殊含义（servers / timeout），不能当服务器名
@@ -187,9 +188,31 @@ function buildEntry(existing, input, shape) {
   return { entry: next }
 }
 
-// 原子写：先写临时文件再改名，中途失败不会留下半截配置
+// 键序无关深度判等：对象属性顺序不同但语义等价时视为未变化，避免无意义写盘或复核误报
+function deepEqual(a, b) {
+  if (a === b) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a)) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false
+    if (!deepEqual(a[k], b[k])) return false
+  }
+  return true
+}
+
+// 原子写：使用进程 + 随机后缀临时文件再改名，避免多实例并发写同一 .tmp 互相踩踏
 function atomicWrite(target, text) {
-  const tmp = target + '.tmp'
+  const tmp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(tmp, text, 'utf-8')
@@ -208,7 +231,7 @@ function writeNode(text, jsonPath, value, configPath) {
   let next = applyEdits(text, edits)
   if (next === text) return { ok: true, changed: false }
   // 语义无变化就不落盘：modify 可能把紧凑写法重排成多行，别为这种噪音写盘 + 重启宿主
-  if (JSON.stringify(parseJsonc(text).data) === JSON.stringify(parseJsonc(next).data)) {
+  if (deepEqual(parseJsonc(text).data, parseJsonc(next).data)) {
     return { ok: true, changed: false }
   }
   if (!next.endsWith('\n')) next += formattingOptions.eol
@@ -220,7 +243,9 @@ function writeNode(text, jsonPath, value, configPath) {
 
 function saveServer(input, configPath) {
   const target = configPath || opencodeConfigPath()
-  const text = readText(target)
+  // 首次启动文件不存在或为空时按 '{}' 起步（jsonc-parser 对空串报 ValueExpected 且 modify 不产出编辑）
+  const raw = readText(target)
+  const text = raw.trim() === '' ? '{}' : raw
   const parsed = parseJsonc(text)
   if (parsed.errors.length) {
     return { ok: false, error: '配置文件不是合法 JSONC，已放弃写入以免损坏：' + target }
@@ -242,7 +267,8 @@ function saveServer(input, configPath) {
 
 function removeServer(name, configPath) {
   const target = configPath || opencodeConfigPath()
-  const text = readText(target)
+  const raw = readText(target)
+  const text = raw.trim() === '' ? '{}' : raw
   const parsed = parseJsonc(text)
   if (parsed.errors.length) {
     return { ok: false, error: '配置文件不是合法 JSONC，已放弃写入以免损坏：' + target }
@@ -250,21 +276,28 @@ function removeServer(name, configPath) {
   const mcp = isRecord(parsed.data.mcp) ? parsed.data.mcp : null
   const shape = isNativeShape(mcp) ? 'native' : 'legacy'
   const key = typeof name === 'string' ? name.trim() : ''
-  const existing = shape === 'native'
-    ? (mcp && isRecord(mcp.servers) ? mcp.servers[key] : undefined)
-    : (mcp ? mcp[key] : undefined)
+  if (shape === 'native') {
+    if (mcp && isRecord(mcp.servers) && isRecord(mcp.servers[key])) {
+      return writeNode(text, ['mcp', 'servers', key], undefined, target)
+    }
+    // 混合形态兜底：listServers 同时展示 mcp.servers 与扁平 mcp.<name>，删除也须能删掉扁平项
+    if (mcp && isRecord(mcp[key]) && (!RESERVED_LEGACY_KEYS.has(key) || isDirectLegacyServer(mcp[key]))) {
+      return writeNode(text, ['mcp', key], undefined, target)
+    }
+    return { ok: false, error: '未找到服务器 ' + key }
+  }
+  const existing = mcp ? mcp[key] : undefined
   if (!isRecord(existing)) return { ok: false, error: '未找到服务器 ' + key }
-  const container = shape === 'native' ? ['mcp', 'servers'] : ['mcp']
-  return writeNode(text, container.concat(key), undefined, target)
+  return writeNode(text, ['mcp', key], undefined, target)
 }
 
 function readSnapshot(configPath) {
   const target = configPath || opencodeConfigPath()
-  const text = readText(target)
-  const listed = listServers(text)
+  const raw = readText(target)
+  const listed = listServers(raw.trim() === '' ? '{}' : raw)
   return {
     path: target,
-    exists: text.length > 0,
+    exists: raw.length > 0,
     shape: listed.shape,
     servers: listed.servers,
     parseErrors: listed.errors.length,
@@ -276,6 +309,7 @@ module.exports = {
   readText,
   parseJsonc,
   detectFormatting,
+  deepEqual,
   atomicWrite,
   isNativeShape,
   listServers,

@@ -505,4 +505,53 @@ describe('agents / commands 条目构造', () => {
     expect(cfg.normalizePluginTarget('github:owner/repo')).toBe('owner/repo')
     expect(cfg.normalizePluginTarget('')).toBe('')
   })
+
+  it('嵌套对象键序不同时 syncProviderConfig 仍可正常落盘，不会误报合并结果不一致', () => {
+    const store = cfg.memoryStore()
+    // 故意用 output 在前、context 在后的键序
+    write(JSON.stringify({
+      provider: {
+        deepseek: {
+          npm: '@ai-sdk/openai-compatible',
+          name: 'deepseek',
+          options: { baseURL: 'https://api.deepseek.com/v1', apiKey: 'old-key' },
+          models: {
+            'deepseek-chat': {
+              options: { temperature: 0.7 },
+              limit: { output: 8192, context: 65536 },
+            },
+          },
+        },
+      },
+    }, null, 2))
+    const r = cfg.syncProviderConfig(
+      { deepseek: 'new-key' },
+      { deepseek: { temperature: 0.7, limit: { context: 65536, output: 8192 } } },
+      { deepseek: ['deepseek-chat'] },
+      cfgPath,
+      store,
+    )
+    expect(r.ok).toBe(true)
+    expect(r.changed).toBe(true)
+    const snap = cfg.readSnapshot(cfgPath)
+    expect(snap.data.provider.deepseek.options.apiKey).toBe('new-key')
+  })
+
+  it('skipRemoveProviders 保护解密失败的 provider 不被误删磁盘 apiKey', () => {
+    const store = cfg.memoryStore()
+    store.setManagedProviders(['openai', 'deepseek'])
+    write(JSON.stringify({
+      provider: {
+        openai: { options: { apiKey: 'keep-me' } },
+        deepseek: { options: { apiKey: 'del-me' } },
+      },
+    }, null, 2))
+    const r = cfg.syncProviderConfig({}, undefined, undefined, cfgPath, store, {
+      skipRemoveProviders: ['openai'],
+    })
+    expect(r.ok).toBe(true)
+    const snap = cfg.readSnapshot(cfgPath)
+    expect(snap.data.provider.openai.options.apiKey).toBe('keep-me')
+    expect(snap.data.provider.deepseek.options.apiKey).toBeUndefined()
+  })
 })

@@ -40,15 +40,21 @@ export default function ArchivedSessionsModal({ onClose }: { onClose: () => void
 
   const unarchive = async (id: string) => {
     setBusyID(id)
-    const ok = await setSessionArchived(id, false)
-    setBusyID(null)
-    addToast(ok ? '已取消归档' : '取消归档失败', ok ? 'success' : 'error')
+    try {
+      const ok = await setSessionArchived(id, false)
+      addToast(ok ? '已取消归档' : '取消归档失败', ok ? 'success' : 'error')
+    } finally {
+      setBusyID(null)
+    }
   }
 
   const remove = async (id: string) => {
     setBusyID(id)
-    await deleteSession(id)
-    setBusyID(null)
+    try {
+      await deleteSession(id)
+    } finally {
+      setBusyID(null)
+    }
   }
 
   return (

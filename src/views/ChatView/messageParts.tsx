@@ -45,7 +45,15 @@ export const TextPartView = memo(function TextPartView({ part }: { part: { id: s
   }, [])
 
   // useMemo 必须在任何提前 return 之前调用（Hooks 调用次数不能变）
-  const html = useMemo(() => (parse ? parse(text) : escapeHtml(text)), [parse, text])
+  const html = useMemo(() => {
+    const safeText = typeof text === 'string' ? text : String(text ?? '')
+    if (!parse) return escapeHtml(safeText)
+    try {
+      return parse(safeText)
+    } catch {
+      return escapeHtml(safeText)
+    }
+  }, [parse, text])
   // 解析器还没就绪：这段先不渲染（空几十毫秒，比闪原文好）
   if (!parse && !failed) return null
   if (!text) return null

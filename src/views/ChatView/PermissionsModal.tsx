@@ -102,12 +102,16 @@ export default function PermissionsModal({ onClose }: { onClose: () => void }) {
 
   // 写规则统一走这里：内核 session.update 无返回值，写完回读一次
   const writeRules = async (next: KernelPermissionRule[], okMsg: string) => {
-    if (!currentSessionID) return false
+    const targetSessionID = currentSessionID
+    if (!targetSessionID) return false
     setBusy('rules')
     try {
-      await getEngine().updateSession(currentSessionID, { permissions: next })
-      const fresh = await getEngine().getSession(currentSessionID)
-      setRules(Array.isArray(fresh?.permissions) ? fresh.permissions : [])
+      await getEngine().updateSession(targetSessionID, { permissions: next })
+      const fresh = await getEngine().getSession(targetSessionID)
+      // 等待期间用户切了会话，不把旧会话规则写进当前弹窗
+      if (useChatStore.getState().currentSessionID === targetSessionID) {
+        setRules(Array.isArray(fresh?.permissions) ? fresh.permissions : [])
+      }
       addToast(okMsg, 'success')
       return true
     } catch (e) {
@@ -137,13 +141,18 @@ export default function PermissionsModal({ onClose }: { onClose: () => void }) {
 
   const revoke = async (id: string) => {
     setBusy(id)
-    const r = await getEngine().removeSavedPermission(id)
-    setBusy(null)
-    if (r.ok) {
-      setSaved((prev) => prev.filter((p) => p.id !== id))
-      addToast('已撤销这条授权', 'success')
-    } else {
-      addToast(`撤销失败：${r.error || '未知错误'}`, 'error')
+    try {
+      const r = await getEngine().removeSavedPermission(id)
+      if (r.ok) {
+        setSaved((prev) => prev.filter((p) => p.id !== id))
+        addToast('已撤销这条授权', 'success')
+      } else {
+        addToast(`撤销失败：${r.error || '未知错误'}`, 'error')
+      }
+    } catch (e) {
+      addToast(`撤销失败：${errText(e)}`, 'error')
+    } finally {
+      setBusy(null)
     }
   }
 

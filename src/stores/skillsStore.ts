@@ -12,6 +12,8 @@ export interface SkillsState {
   setServerConnected: (connected: boolean) => void
 }
 
+let pendingReload = false
+
 export const useSkillsStore = create<SkillsState>()((set, get) => ({
   skills: [],
   loading: false,
@@ -21,12 +23,16 @@ export const useSkillsStore = create<SkillsState>()((set, get) => ({
     const prev = get().serverConnected
     set({ serverConnected: connected })
     if (connected && !prev) {
-      get().loadSkills()
+      void get().loadSkills()
     }
   },
 
   loadSkills: async () => {
-    if (get().loading) return
+    if (get().loading) {
+      // 上一轮正在跑（可能是离线降级读盘）期间收到上线通知：记一笔，跑完立刻补拉内核全量
+      pendingReload = true
+      return
+    }
     set({ loading: true })
     try {
       const available = await getEngine().isAvailable()
@@ -51,6 +57,10 @@ export const useSkillsStore = create<SkillsState>()((set, get) => ({
       }
     } finally {
       set({ loading: false })
+      if (pendingReload) {
+        pendingReload = false
+        void get().loadSkills()
+      }
     }
   },
 }))

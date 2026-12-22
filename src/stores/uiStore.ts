@@ -31,11 +31,18 @@ interface UIState {
   openModal: (modal: string, data?: unknown) => void
   closeModal: () => void
 
+  // 跨视图触发「新建对话」项目选择器：从非聊天页点侧栏 + 时先置位，ConversationList 挂载后消费
+  pendingNewChatPicker: boolean
+  requestNewChatPicker: () => void
+  consumeNewChatPicker: () => void
+
   // Toast notifications
   toasts: Array<{ id: string; message: string; type: 'success' | 'error' | 'info' }>
   addToast: (message: string, type?: 'success' | 'error' | 'info') => void
   removeToast: (id: string) => void
 }
+
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export const useUIStore = create<UIState>()((set, get) => ({
   currentView: 'chat',
@@ -62,13 +69,26 @@ export const useUIStore = create<UIState>()((set, get) => ({
   openModal: (modal, data) => set({ activeModal: modal, modalData: data }),
   closeModal: () => set({ activeModal: null, modalData: null }),
 
+  pendingNewChatPicker: false,
+  requestNewChatPicker: () => set({ pendingNewChatPicker: true }),
+  consumeNewChatPicker: () => set({ pendingNewChatPicker: false }),
+
   toasts: [],
   addToast: (message, type = 'info') => {
     const id = Math.random().toString(36).slice(2)
     set((s) => ({ toasts: [...s.toasts, { id, message, type }] }))
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      toastTimers.delete(id)
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
     }, 4000)
+    toastTimers.set(id, timer)
   },
-  removeToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  removeToast: (id) => {
+    const timer = toastTimers.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      toastTimers.delete(id)
+    }
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
+  },
 }))

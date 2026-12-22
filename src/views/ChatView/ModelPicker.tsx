@@ -67,7 +67,18 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   // 上一次拿到的内核目录：兜底目录（模板 / 动态拉取）不许把它盖掉
   const kernelOptionsRef = useRef<ModelOption[]>([])
   const aliveRef = useRef(true)
-  useEffect(() => () => { aliveRef.current = false }, [])
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    // React StrictMode 会挂载 → 清理 → 再挂载，必须在 setup 里复位为 true
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = null
+      }
+    }
+  }, [])
   const [freeNote, setFreeNote] = useState('')
   const pickerRef = useRef<HTMLDivElement>(null)
 
@@ -161,7 +172,11 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
         // 宿主挂着一堆 MCP 启动时目录可能来得慢，不能试几次就永久停在兜底目录
         retryRef.current += 1
         const delay = retryRef.current <= 5 ? 3000 : 15000
-        setTimeout(() => { if (aliveRef.current) setReloadTick((t) => t + 1) }, delay)
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null
+          if (aliveRef.current) setReloadTick((t) => t + 1)
+        }, delay)
       }
     }
 
@@ -202,13 +217,15 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
     // ── 缺省模型：能力过滤 + 偏好名单（见 freeModelState.rankFreeModels）──
     // 免费模型优先（开箱即用）；官方免费端点会因每日额度 / 地区限制 / 下架而失效，
     // 失败过就记住（落盘，重启不重试），下次自动退到下一个可用免费模型，再退到已配置 Key 的 Provider。
-    const curOpt = list.find(o => o.providerId === currentProvider && o.modelId === currentModel)
+    // 从 store 读最新状态而非闭包捕获的旧值：加载可能持续数秒，期间用户可能已手动换了模型
+    const latest = useChatStore.getState()
+    const curOpt = list.find(o => o.providerId === latest.currentProvider && o.modelId === latest.currentModel)
     // 当前这个免费模型是不是已经站不住了：额度用完 / 失败过 / 已被下架
     const curDead =
       !!curOpt?.free &&
       (!freeModelsAvailable() || hasModelFailed(curOpt.providerId, curOpt.modelId) || curOpt.gone === true)
     // 用户显式选过就不碰 —— 例外：选的那个免费模型已经死了，自动换下一个并提示
-    if (modelPickedByUser && !curDead) return
+    if (latest.modelPickedByUser && !curDead) return
     // 已经有一个站得住的选择就别再动它：目录会随连接抖动反复刷新，每次都重算缺省会让模型来回跳
     if (curOpt && curOpt.source === 'kernel' && !curDead) return
     let defOpt: ModelOption | undefined
@@ -245,16 +262,24 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
     const freeOpt = freeOk ? rankFreeModels(list.filter(o => o.free))[0] : undefined
     // 免费全军覆没时，先认内核自己的默认（用户在 opencode.jsonc 里配的 model，比如 Go 计划），再退到有 Key 的
     const kernelDefault = defOpt && !hasModelFailed(defOpt.providerId, defOpt.modelId) ? defOpt : undefined
-    const picked = freeOpt ?? kernelDefault ?? keyed ?? (currentModel ? undefined : kernelOpts[0])
+    const latestAfter = useChatStore.getState()
+    const picked = freeOpt ?? kernelDefault ?? keyed ?? (latestAfter.currentModel ? undefined : kernelOpts[0])
     if (!picked) return
     if (stale()) return
-    if (picked.providerId === currentProvider && picked.modelId === currentModel) return
-    if (curDead && currentModel) {
+    // 若 await 期间用户已手动切到了其他有效模型，不再覆盖用户选择
+    if (
+      latestAfter.currentProvider !== latest.currentProvider ||
+      latestAfter.currentModel !== latest.currentModel
+    ) {
+      return
+    }
+    if (picked.providerId === latestAfter.currentProvider && picked.modelId === latestAfter.currentModel) return
+    if (curDead && latestAfter.currentModel) {
       const why = !freeModelsAvailable() ? '免费额度已用完' : curOpt?.gone ? '已从官方目录下架' : '刚才请求失败'
-      addToast(`${currentModel} ${why}，已自动切换到 ${picked.label}`, 'info')
+      addToast(`${latestAfter.currentModel} ${why}，已自动切换到 ${picked.label}`, 'info')
     }
     // 用户手动选过的模型被换掉：走 setModel（保持「用户显式选过」），否则走自动缺省
-    if (modelPickedByUser) setModel(picked.providerId, picked.modelId)
+    if (latestAfter.modelPickedByUser) setModel(picked.providerId, picked.modelId)
     else applyDefaultModel(picked.providerId, picked.modelId)
   }
 

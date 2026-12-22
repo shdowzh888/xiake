@@ -77,12 +77,14 @@ export function fingerprint(value: unknown): string {
     }
     if (p.type === 'tool') {
       const st = p.state ?? {}
+      // 字段间补分隔符并纳入 metadata / time，避免工具耗时或 metadata 更新被指纹拦截
       let h = hashString(5381, String(st.status ?? ''))
-      h = hashString(h, String(st.output ?? ''))
-      h = hashString(h, String(st.error ?? ''))
-      h = hashString(h, String(st.title ?? ''))
-      // input 是对象：走 JSON（体积小，且必须整体参与判定）
-      h = hashString(h, JSON.stringify(st.input ?? null) ?? 'null')
+      h = hashString(h, '\0' + String(st.output ?? ''))
+      h = hashString(h, '\0' + String(st.error ?? ''))
+      h = hashString(h, '\0' + String(st.title ?? ''))
+      h = hashString(h, '\0' + (JSON.stringify(st.input ?? null) ?? 'null'))
+      h = hashString(h, '\0' + (JSON.stringify(st.metadata ?? null) ?? 'null'))
+      h = hashString(h, '\0' + (JSON.stringify(st.time ?? null) ?? 'null'))
       return `o:${h}`
     }
   }
@@ -139,13 +141,16 @@ export class OpencodeV2Engine implements EngineClient {
       this.wakeups.get(sid)?.()
     }
     // 外部开启的新一轮（排队消息送达 / 定时任务 / 另一个客户端）：上一轮结束时轮询已停，
-    // 这里重新起拍，否则这一轮的内容没人回放，界面一直停在上一轮结尾
+    // 这里重新起拍，否则这一轮的内容没人回放，界面一直停在上一轮结尾。
+    // 若本会话正处于 sendMessage / runCommand / compactSession 在途提交中，已提前写好 turnSentAt，
+    // 不能用更晚的 Date.now() 覆写它或抹掉收尾信号，否则极速轮次的 idleRow 会被漏判
     const status = (payload.properties as any)?.status
     if (sid && status?.type === 'busy' && !this.polling.has(sid)) {
-      this.turnDone.delete(sid)
-      this.turnSentAt.set(sid, Date.now())
-      this.polling.add(sid)
-      void this.pollMessages(sid)
+      if (!this.inFlightTurns.has(sid)) {
+        this.turnDone.delete(sid)
+        this.turnSentAt.set(sid, Date.now())
+      }
+      this.startPoll(sid)
     }
     const typeHandlers = this.handlers.get(payload.type)
     if (typeHandlers) {
@@ -195,8 +200,13 @@ export class OpencodeV2Engine implements EngineClient {
   }
 
   disconnect() {
-    // 宿主是应用级单例，disconnect 只断开"连接"语义，不杀宿主
+    // 宿主是应用级单例，disconnect 只断开"连接"语义，不杀宿主；但需中止所有在途轮询并释放内存
     this.connected = false
+    for (const sid of Array.from(this.polling)) this.stopPoll(sid)
+    this.snapshots.clear()
+    this.turnSentAt.clear()
+    this.turnDone.clear()
+    this.inFlightTurns.clear()
     this.handlers.clear()
     this.wildcardHandlers.clear()
   }
@@ -313,6 +323,11 @@ export class OpencodeV2Engine implements EngineClient {
   }
 
   async deleteSession(sessionID: string): Promise<void> {
+    this.stopPoll(sessionID)
+    this.snapshots.delete(sessionID)
+    this.turnSentAt.delete(sessionID)
+    this.turnDone.delete(sessionID)
+    this.inFlightTurns.delete(sessionID)
     await this.api().sessionDelete(sessionID)
   }
 
@@ -332,6 +347,10 @@ export class OpencodeV2Engine implements EngineClient {
   // 工具条目也走这里：实测工具条目的 id（call_xxx）从 running 到 completed 不变，
   // 与重开会话回填历史时的 id 一致，卡片不会重复
   private polling = new Set<string>()
+  // 正在提交中的非排队轮次（sendMessage / runCommand / compactSession）：防止 IPC 往返期间到达的 busy 覆写 turnSentAt
+  private inFlightTurns = new Set<string>()
+  // 轮询代数：deleteSession / disconnect 递增以立即终止正在等待的轮询
+  private pollGen = new Map<string, number>()
   // 本轮发送时刻。内核每轮执行结束都会追加一条 idle 行且不清理旧行，
   // 所以只能认「本次发送之后创建」的那条，否则第二轮起第一拍就命中上一轮的 idle 提前收尾
   private turnSentAt = new Map<string, number>()
@@ -343,6 +362,21 @@ export class OpencodeV2Engine implements EngineClient {
   // 每个会话上次派发出去的内容指纹：这一拍没变就不再派发，
   // 避免每拍重建 store、整屏重渲染、markdown 重解析（原先 1.5s 一拍全量重放就是卡顿主因）
   private snapshots = new Map<string, { infos: Map<string, string>; parts: Map<string, string> }>()
+
+  private startPoll(sessionID: string) {
+    if (this.polling.has(sessionID)) return
+    const gen = (this.pollGen.get(sessionID) ?? 0) + 1
+    this.pollGen.set(sessionID, gen)
+    this.polling.add(sessionID)
+    void this.pollMessages(sessionID, gen)
+  }
+
+  private stopPoll(sessionID: string) {
+    this.pollGen.set(sessionID, (this.pollGen.get(sessionID) ?? 0) + 1)
+    this.polling.delete(sessionID)
+    this.wakeups.get(sessionID)?.()
+    this.wakeups.delete(sessionID)
+  }
 
   private snapshotFor(sessionID: string) {
     let snap = this.snapshots.get(sessionID)
@@ -394,11 +428,20 @@ export class OpencodeV2Engine implements EngineClient {
   }
 
   private emitIdle(sessionID: string) {
-    // SSEEventPayload 的字面量联合没收录 session.idle，运行时 handler 已注册 —— 此处按 any 派发
-    this.dispatch({ type: 'session.idle', properties: { sessionID } } as any)
+    // 直接通知订阅者而非走 dispatch，避免把自身重新加进 turnDone
+    const payload = { type: 'session.idle', properties: { sessionID } } as any
+    const typeHandlers = this.handlers.get('session.idle')
+    if (typeHandlers) {
+      for (const h of typeHandlers) {
+        try { h(payload, { payload } as GlobalSSEEvent) } catch (e) { console.error('[OpencodeV2] handler error:', e) }
+      }
+    }
+    for (const h of this.wildcardHandlers) {
+      try { h(payload, { payload } as GlobalSSEEvent) } catch (e) { console.error('[OpencodeV2] wildcard error:', e) }
+    }
   }
 
-  private async pollMessages(sessionID: string): Promise<void> {
+  private async pollMessages(sessionID: string, gen: number): Promise<void> {
     console.log(`[OpencodeV2] poll start ${sessionID}`)
     const pollStartedAt = Date.now()
     const deadline = pollStartedAt + POLL_MAX_DURATION_MS
@@ -406,11 +449,15 @@ export class OpencodeV2Engine implements EngineClient {
     let graceDeadline = 0
     let step = 0
     let first = true
+    let settled = false
     // 每轮只记一次：用户最关心的「点了发送到出现第一个字」到底多久
     let loggedFirstContent = false
-    while (Date.now() < deadline) {
-      // 首拍立即；之后按退避间隔等（收尾信号会把这一觉叫醒）
-      if (!first) await this.sleepOrWake(sessionID, POLL_INTERVAL_STEPS_MS[step])
+    while (Date.now() < deadline && this.pollGen.get(sessionID) === gen) {
+      // 首拍立即；之后按退避间隔等（收尾信号若在上一拍期间已到则不睡，立刻补拍）
+      if (!first && !this.turnDone.has(sessionID)) {
+        await this.sleepOrWake(sessionID, POLL_INTERVAL_STEPS_MS[step])
+      }
+      if (this.pollGen.get(sessionID) !== gen) break
       first = false
       if (this.turnDone.delete(sessionID)) {
         graceDeadline = Date.now() + POLL_GRACE_MS
@@ -420,6 +467,7 @@ export class OpencodeV2Engine implements EngineClient {
       try {
         // 内核列表按新→旧返回，必须按时间正序派发，否则 store 顺序颠倒（聊天顺序反转）
         const list = sortAscending(await this.api().sessionMessages(sessionID, { tail: POLL_TAIL_MESSAGES }))
+        if (this.pollGen.get(sessionID) !== gen) break
         const changed = this.dispatchList(list, sessionID)
         if (changed && !loggedFirstContent) {
           loggedFirstContent = true
@@ -433,6 +481,7 @@ export class OpencodeV2Engine implements EngineClient {
         const idleRow = findTurnIdle(list, this.turnSentAt.get(sessionID) ?? 0)
         if (idleRow) {
           console.log('[OpencodeV2] poll idle, outcome:', idleRow.outcome)
+          settled = true
           this.emitIdle(sessionID)
           break
         }
@@ -441,12 +490,20 @@ export class OpencodeV2Engine implements EngineClient {
       }
       // 收到收尾事件后内核仍没落 idle 行（如权限被拒这类中断）：宽限期到就收尾
       if (graceDeadline && Date.now() >= graceDeadline) {
+        settled = true
         this.emitIdle(sessionID)
         break
       }
     }
-    this.polling.delete(sessionID)
-    this.wakeups.delete(sessionID)
+    // 跑满 deadline 超时退出（且非主动取消）：兜底置空闲，避免界面永久卡死在 busy
+    if (!settled && this.pollGen.get(sessionID) === gen) {
+      console.warn(`[OpencodeV2] poll deadline reached for ${sessionID}, forcing idle`)
+      this.emitIdle(sessionID)
+    }
+    if (this.pollGen.get(sessionID) === gen) {
+      this.polling.delete(sessionID)
+      this.wakeups.delete(sessionID)
+    }
     console.log(`[OpencodeV2] poll end ${sessionID}`)
   }
 
@@ -467,7 +524,10 @@ export class OpencodeV2Engine implements EngineClient {
     const queued = opts?.delivery === 'queue'
     const prevSentAt = queued ? undefined : this.turnSentAt.get(sessionID)
     const wasDone = queued ? false : this.turnDone.delete(sessionID)
-    if (!queued) this.turnSentAt.set(sessionID, Date.now())
+    if (!queued) {
+      this.turnSentAt.set(sessionID, Date.now())
+      this.inFlightTurns.add(sessionID)
+    }
     try {
       await this.api().sessionPrompt({
         sessionID,
@@ -485,15 +545,14 @@ export class OpencodeV2Engine implements EngineClient {
         if (wasDone) this.turnDone.add(sessionID)
       }
       throw e
+    } finally {
+      if (!queued) this.inFlightTurns.delete(sessionID)
     }
     console.log(`[OpencodeV2] prompt committed ${sessionID}`)
     if (queued) return
     // prompt 返回即用户消息已提交；assistant 回复靠轮询补齐。
     // 同一会话已有轮询在跑时复用它（发送时刻已更新，它自然只认新一轮的 idle 行）
-    if (!this.polling.has(sessionID)) {
-      this.polling.add(sessionID)
-      void this.pollMessages(sessionID)
-    }
+    this.startPoll(sessionID)
   }
 
   async abortSession(sessionID: string): Promise<void> {
@@ -658,6 +717,7 @@ export class OpencodeV2Engine implements EngineClient {
     const prevSentAt = this.turnSentAt.get(sessionID)
     const wasDone = this.turnDone.delete(sessionID)
     this.turnSentAt.set(sessionID, Date.now())
+    this.inFlightTurns.add(sessionID)
     let r: { ok: boolean; error?: string }
     try {
       r = await this.api().sessionCommand({ sessionID, name, text })
@@ -666,6 +726,8 @@ export class OpencodeV2Engine implements EngineClient {
       else this.turnSentAt.set(sessionID, prevSentAt)
       if (wasDone) this.turnDone.add(sessionID)
       throw e
+    } finally {
+      this.inFlightTurns.delete(sessionID)
     }
     if (!r?.ok) {
       if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
@@ -673,16 +735,34 @@ export class OpencodeV2Engine implements EngineClient {
       if (wasDone) this.turnDone.add(sessionID)
       return r
     }
-    if (!this.polling.has(sessionID)) {
-      this.polling.add(sessionID)
-      void this.pollMessages(sessionID)
-    }
+    this.startPoll(sessionID)
     return r
   }
 
   async compactSession(sessionID: string): Promise<{ ok: boolean; error?: string }> {
-    const r = await this.api().sessionCompact(sessionID)
-    return { ok: r.ok, error: r.error }
+    const prevSentAt = this.turnSentAt.get(sessionID)
+    const wasDone = this.turnDone.delete(sessionID)
+    this.turnSentAt.set(sessionID, Date.now())
+    this.inFlightTurns.add(sessionID)
+    let r: { ok: boolean; error?: string }
+    try {
+      r = await this.api().sessionCompact(sessionID)
+    } catch (e) {
+      if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
+      else this.turnSentAt.set(sessionID, prevSentAt)
+      if (wasDone) this.turnDone.add(sessionID)
+      throw e
+    } finally {
+      this.inFlightTurns.delete(sessionID)
+    }
+    if (!r?.ok) {
+      if (prevSentAt === undefined) this.turnSentAt.delete(sessionID)
+      else this.turnSentAt.set(sessionID, prevSentAt)
+      if (wasDone) this.turnDone.add(sessionID)
+      return { ok: false, error: r?.error }
+    }
+    this.startPoll(sessionID)
+    return { ok: true }
   }
 
   async forkSession(sessionID: string): Promise<{ ok: boolean; data?: any; error?: string }> {

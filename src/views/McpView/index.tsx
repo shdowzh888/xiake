@@ -56,8 +56,15 @@ export default function McpView() {
     loadServers()
   }, [loadServers])
 
+  const resetAddForm = () => {
+    setFormName('')
+    setFormType('local')
+    setFormCommand('')
+    setFormUrl('')
+  }
+
   const handleAdd = async () => {
-    if (!isElectron()) return
+    if (!isElectron() || busyName !== null) return
     const name = formName.trim()
     if (!name) return
     setBusyName(name)
@@ -74,9 +81,7 @@ export default function McpView() {
         return
       }
       setAddModalOpen(false)
-      setFormName('')
-      setFormCommand('')
-      setFormUrl('')
+      resetAddForm()
       addToast(r.restarted ? '已写入 ' + name + '，内核已重启生效' : '已写入 ' + name, 'success')
     } catch (e) {
       addToast(e instanceof Error ? e.message : '添加失败', 'error')
@@ -240,7 +245,15 @@ export default function McpView() {
       </div>
 
       {/* Add server modal */}
-      <Modal open={addModalOpen} onClose={() => setAddModalOpen(false)} title='添加 MCP 服务器'>
+      <Modal
+        open={addModalOpen}
+        onClose={() => {
+          if (busyName !== null) return
+          setAddModalOpen(false)
+          resetAddForm()
+        }}
+        title='添加 MCP 服务器'
+      >
         <div className='space-y-4'>
           <Input
             variant='box'
@@ -287,10 +300,18 @@ export default function McpView() {
             需要环境变量或请求头时，添加后直接编辑 opencode.jsonc 补全 —— 本页不展示也不改动这些字段。
           </p>
           <div className='flex justify-end gap-2'>
-            <Button variant='ghost' size='sm' onClick={() => setAddModalOpen(false)}>
+            <Button
+              variant='ghost'
+              size='sm'
+              disabled={busyName !== null}
+              onClick={() => {
+                setAddModalOpen(false)
+                resetAddForm()
+              }}
+            >
               取消
             </Button>
-            <Button variant='brand' size='sm' onClick={handleAdd} disabled={!formName.trim()}>
+            <Button variant='brand' size='sm' onClick={handleAdd} disabled={!formName.trim() || busyName !== null}>
               添加
             </Button>
           </div>

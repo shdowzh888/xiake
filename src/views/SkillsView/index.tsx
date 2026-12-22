@@ -108,10 +108,16 @@ export default function SkillsView() {
 
   const handleSave = async () => {
     if (!isElectron()) return
-    const nameMatch = editorContent.match(/^---\n[\s\S]*?^name:\s*(.+)$/m)
-    const name = nameMatch ? nameMatch[1].trim() : `skill-${Date.now()}`
+    // 兼容 LF 与 Windows CRLF 换行
+    const nameMatch = editorContent.match(/^---\r?\n[\s\S]*?^name:\s*(.+?)\s*$/m)
+    const frontName = nameMatch ? nameMatch[1].trim() : `skill-${Date.now()}`
+    // 编辑既有技能时优先写回原目录名（如默认技能目录 xiake-workflow 与 name: Xiake Workflow 不一致），防止保存后分裂出两份
+    const origDirName = editingSkill?.location
+      ? editingSkill.location.replace(/[/\\]+$/, '').split(/[/\\]/).pop()
+      : undefined
+    const targetDir = origDirName || frontName
     try {
-      await getAPI().files.writeSkill(name, editorContent)
+      await getAPI().files.writeSkill(targetDir, editorContent)
     } catch (err) {
       useUIStore.getState().addToast(`保存失败: ${err instanceof Error ? err.message : '未知错误'}`, 'error')
       return
@@ -135,15 +141,15 @@ export default function SkillsView() {
   const handleDownload = async () => {
     if (!downloadUrl.trim() || !isElectron()) return
     setDownloading(true)
+    let timeout: ReturnType<typeof setTimeout> | null = null
     try {
       const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 15_000)
+      timeout = setTimeout(() => controller.abort(), 15_000)
       const response = await fetch(downloadUrl.trim(), { signal: controller.signal })
-      clearTimeout(timeout)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const content = await response.text()
-      if (!content.startsWith('---\n')) throw new Error('无效的 SKILL.md：缺少 YAML frontmatter')
-      const nameMatch = content.match(/^---\n[\s\S]*?^name:\s*(.+)$/m)
+      if (!/^---\r?\n/.test(content)) throw new Error('无效的 SKILL.md：缺少 YAML frontmatter')
+      const nameMatch = content.match(/^---\r?\n[\s\S]*?^name:\s*(.+?)\s*$/m)
       const name = nameMatch ? nameMatch[1].trim() : `skill-${Date.now()}`
       await getAPI().files.writeSkill(name, content)
       setDownloadOpen(false)
@@ -153,6 +159,7 @@ export default function SkillsView() {
     } catch (err) {
       useUIStore.getState().addToast(`下载失败: ${err instanceof Error ? err.message : '未知错误'}`, 'error')
     } finally {
+      if (timeout) clearTimeout(timeout)
       setDownloading(false)
     }
   }

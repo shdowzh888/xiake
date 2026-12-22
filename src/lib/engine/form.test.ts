@@ -266,9 +266,56 @@ describe('buildFormAnswer（提交载荷）', () => {
     expect(buildFormAnswer(f, { a: 'show', w: 'yes' })).toEqual({ a: 'show', w: 'yes' })
   })
 
-  it('external 字段按内核校验要求带 true（「已确认」）', () => {
-    const f = form([field({ key: 'e', type: 'external', url: 'https://x.test' }), field({ key: 'a' })])
-    expect(buildFormAnswer(f, { a: 'x' })).toEqual({ e: true, a: 'x' })
+  it('external 字段按内核校验要求带 true（「已确认」），即使被隐藏也带 true', () => {
+    const f = form([
+      field({ key: 'e', type: 'external', url: 'https://x.test' }),
+      field({ key: 'e2', type: 'external', url: 'https://y.test', hidden: true }),
+      field({ key: 'a' }),
+    ])
+    expect(buildFormAnswer(f, { a: 'x' })).toEqual({ e: true, e2: true, a: 'x' })
+  })
+
+  it('多级 when 级联（A → B → C）：A 隐藏 B 后，C 同步隐藏且不提交', () => {
+    const f = form([
+      field({ key: 'a' }),
+      field({ key: 'b', when: [{ key: 'a', op: 'eq', value: 'x' }] }),
+      field({ key: 'c', required: true, when: [{ key: 'b', op: 'eq', value: 'y' }] }),
+    ])
+    // 先满足，再把 A 改成 other（B/C 旧值仍在 values 里）
+    expect(validateFormAnswer(f, { a: 'other', b: 'y', c: 'z' })).toEqual({})
+    expect(buildFormAnswer(f, { a: 'other', b: 'y', c: 'z' })).toEqual({ a: 'other' })
+  })
+
+  it('空串 / 空数组与 neq 联动时视作未填（与内核一致）', () => {
+    const f = form([
+      field({ key: 'a' }),
+      field({ key: 'b', when: [{ key: 'a', op: 'neq', value: 'foo' }] }),
+    ])
+    expect(buildFormAnswer(f, { a: '', b: 'should-not-submit' })).toEqual({})
+  })
+
+  it('非必填 multiselect 配了 minItems，用户不选时不报错', () => {
+    const f = form([
+      field({
+        key: 'tags',
+        type: 'multiselect',
+        required: false,
+        minItems: 2,
+        options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }],
+      }),
+    ])
+    expect(validateFormAnswer(f, {})).toEqual({})
+    expect(validateFormAnswer(f, { tags: [] })).toEqual({})
+    expect(validateFormAnswer(f, { tags: ['a'] })).toEqual({ tags: '至少选择 2 项' })
+  })
+
+  it('external 字段拒绝非 http(s) 协议（阻止 file:// / javascript:）', () => {
+    const f1 = normalizeFormField({ key: 'e1', type: 'external', url: 'file:///C:/Windows/calc.exe' })
+    const f2 = normalizeFormField({ key: 'e2', type: 'external', url: 'javascript:alert(1)' })
+    const f3 = normalizeFormField({ key: 'e3', type: 'external', url: 'https://example.com/auth' })
+    expect(f1?.url).toBeUndefined()
+    expect(f2?.url).toBeUndefined()
+    expect(f3?.url).toBe('https://example.com/auth')
   })
 })
 
@@ -283,9 +330,9 @@ describe('classifyFormError', () => {
     )
   })
 
-  it('IPC 序列化只剩 message 时按文案兜底', () => {
+  it('IPC 序列化只剩 message 时按文案兜底（含 Electron IPC 前缀）', () => {
     expect(classifyFormError(new Error('Form already settled: f1'))).toBe('already_settled')
-    expect(classifyFormError(new Error('Form not found: f1'))).toBe('not_found')
+    expect(classifyFormError(new Error("Error invoking remote method 'engine:session:form:reply': Error: Form not found: f1"))).toBe('not_found')
     expect(classifyFormError(new Error('Missing required form field: q0'))).toBe('invalid_answer')
     expect(classifyFormError(new Error('内核宿主未就绪'))).toBe('error')
   })

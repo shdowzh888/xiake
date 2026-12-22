@@ -52,8 +52,19 @@ export default function SessionDiffModal({ onClose }: { onClose: () => void }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
-    if (!currentSessionID) return
+    if (!currentSessionID) {
+      setDiffs([])
+      setCollapsed({})
+      setError(null)
+      setLoading(false)
+      return
+    }
     let alive = true
+    // 切换会话时清空旧 diff 与折叠状态，避免短暂展示上一个会话的文件改动
+    setLoading(true)
+    setDiffs([])
+    setCollapsed({})
+    setError(null)
     const run = async () => {
       try {
         const list = await getEngine().getSessionDiff(currentSessionID)

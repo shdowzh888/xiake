@@ -58,7 +58,6 @@ export default function CommandPalette() {
   const [commands, setCommands] = useState<KernelCommandInfo[]>([])
   const [pendingDrill, setPendingDrill] = useState<PaletteDrill | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
-  const loadedRef = useRef(false)
 
   const sessions = useChatStore((s) => s.sessions)
   const currentSessionID = useChatStore((s) => s.currentSessionID)
@@ -69,6 +68,7 @@ export default function CommandPalette() {
     setOpen(false)
     setQuery('')
     setSubpage(null)
+    setPendingDrill(null)
     setIndex(0)
   }
 
@@ -78,14 +78,9 @@ export default function CommandPalette() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setOpen((v) => {
-          if (v) { setQuery(''); setSubpage(null); setIndex(0) }
+          if (v) { setQuery(''); setSubpage(null); setPendingDrill(null); setIndex(0) }
           return !v
         })
-      } else if (e.key === 'Escape') {
-        setOpen(false)
-        setQuery('')
-        setSubpage(null)
-        setIndex(0)
       }
     }
     const onOpen = (e: Event) => {
@@ -101,23 +96,45 @@ export default function CommandPalette() {
     }
   }, [])
 
-  // 打开时拉一次内核目录（模型 / Agent / 命令），失败就当没有这些入口
+  // 仅打开态处理 Escape：在子页时先退回根列表（与底部「Esc 返回」提示一致），在根列表时才关闭
   useEffect(() => {
     if (!open) return
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      if (subpage) {
+        setSubpage(null)
+        setQuery('')
+        setIndex(0)
+      } else {
+        setOpen(false)
+        setQuery('')
+        setPendingDrill(null)
+        setIndex(0)
+      }
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [open, subpage])
+
+  // 每次打开刷新内核目录（避免内核未就绪时首次打开锁死空列表，也确保新增 Agent/命令立即可见）
+  useEffect(() => {
+    if (!open) return
+    let alive = true
     inputRef.current?.focus()
     loadSkills()
-    if (loadedRef.current) return
-    loadedRef.current = true
     const engine = getEngine()
     Promise.all([
-      engine.listModels().catch(() => []),
-      engine.listKernelAgents().catch(() => []),
-      engine.listCommands().catch(() => []),
+      engine.listModels().catch(() => null),
+      engine.listKernelAgents().catch(() => null),
+      engine.listCommands().catch(() => null),
     ]).then(([m, a, c]) => {
-      setModels(m)
-      setAgents(a)
-      setCommands(c)
+      if (!alive) return
+      if (m) setModels(m)
+      if (a) setAgents(a)
+      if (c) setCommands(c)
     })
+    return () => { alive = false }
   }, [open, loadSkills])
 
   const toast = (message: string, type: 'success' | 'error' | 'info' = 'info') =>
@@ -329,7 +346,7 @@ export default function CommandPalette() {
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentSessionID, modelItems.length, agentItems.length, commandItems.length, sessions, skills])
+  }, [currentSessionID, modelItems, agentItems, commandItems, sessions, skills])
 
   const q = query.trim().toLowerCase()
 
@@ -362,6 +379,7 @@ export default function CommandPalette() {
       e.preventDefault()
       setIndex(Math.max(activeIndex - 1, 0))
     } else if (e.key === 'Enter') {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       e.preventDefault()
       const item = visible[activeIndex]
       if (item) activate(item)

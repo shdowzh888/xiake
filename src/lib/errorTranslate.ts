@@ -50,6 +50,7 @@ const RATE_LIMIT_PATTERNS: RegExp[] = [/\b429\b/, /rate.*limit/i, /quota/i, /too
 // 免费额度用尽（OpenCode Zen FreeUsageLimitError 等）：带每日重置时间，和普通限流分开提示
 const QUOTA_EXHAUSTED_PATTERNS: RegExp[] = [
   /FreeUsageLimit/i,
+  /free-limit/i,
   /free (?:message|usage|tier).*(?:limit|exceed|exhausted)/i,
   /(?:daily|free).*(?:quota|limit).*(?:exceed|exhausted|reached)/i,
   /resets? (?:at|in)\s/i,

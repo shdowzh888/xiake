@@ -62,6 +62,8 @@ const failedProviders = new Map<string, FailureEntry>()
 let freeUnavailableUntil = 0
 let hydrated = false
 let hydrating: Promise<void> | null = null
+// 每次内存写操作递增：若 initFreeModelState 异步读盘期间已发生本地变更（如清除或新记录），不覆盖新状态
+let dirtyVersion = 0
 
 /** 过期条目顺手清掉：读 / 写 / 判定前都跑一遍，内存里不会越攒越多 */
 function prune(): void {
@@ -91,20 +93,22 @@ function persist(): void {
 export async function initFreeModelState(): Promise<void> {
   if (hydrated) return
   if (hydrating) return hydrating
+  const startVersion = dirtyVersion
   hydrating = (async () => {
     try {
       if (typeof window !== 'undefined' && isElectron()) {
         const raw = await getAPI().settings.get(STORAGE_KEY)
-        if (raw) {
+        if (raw && dirtyVersion === startVersion) {
           const parsed = JSON.parse(raw) as any
+          const now = Date.now()
           for (const [k, v] of Object.entries(parsed?.models ?? {})) {
             const e = v as FailureEntry
             if (e && typeof e.until === 'number') {
-              const raw = String(e.raw ?? '').slice(0, 200)
+              const rawMsg = String(e.raw ?? '').slice(0, 200)
               const at = Number(e.at) || 0
-              // 老版本一律记 24 小时：额度用完的按 1 小时纠正（额度早重置了也不该再拉黑）
-              const until = isQuotaFailure(raw) ? Math.min(e.until, at + QUOTA_FAILURE_TTL_MS) : e.until
-              failedModels.set(k, { raw, at, until })
+              // 老版本一律记 24 小时：额度用完的按 2 分钟纠正（额度早重置了也不该再拉黑）
+              const until = isQuotaFailure(rawMsg) ? Math.min(e.until, at + QUOTA_FAILURE_TTL_MS) : e.until
+              failedModels.set(k, { raw: rawMsg, at, until })
             }
           }
           for (const [k, v] of Object.entries(parsed?.providers ?? {})) {
@@ -113,7 +117,10 @@ export async function initFreeModelState(): Promise<void> {
               failedProviders.set(k, { raw: String(e.raw ?? '').slice(0, 200), at: Number(e.at) || 0, until: e.until })
             }
           }
-          if (typeof parsed?.freeUnavailableUntil === 'number') freeUnavailableUntil = parsed.freeUnavailableUntil
+          if (typeof parsed?.freeUnavailableUntil === 'number') {
+            // 纠偏老版本可能写入的长冷却，全局闸门最多只冷却 FREE_GLOBAL_COOLDOWN_MS
+            freeUnavailableUntil = Math.min(parsed.freeUnavailableUntil, now + FREE_GLOBAL_COOLDOWN_MS)
+          }
           prune()
         }
       }
@@ -126,6 +133,7 @@ export async function initFreeModelState(): Promise<void> {
 }
 
 export function markFreeModelsUnavailable(ttlMs: number = FREE_GLOBAL_COOLDOWN_MS): void {
+  dirtyVersion++
   freeUnavailableUntil = Date.now() + ttlMs
   persist()
 }
@@ -176,6 +184,7 @@ export function isFreeCost(providerID: string | undefined, cost: unknown): boole
  */
 export function noteModelFailure(providerID: string, modelID: string, raw = '', ttlMs: number = FAILURE_TTL_MS): void {
   if (!providerID || !modelID) return
+  dirtyVersion++
   const now = Date.now()
   failedModels.set(`${providerID}/${modelID}`, { raw: raw.slice(0, 200), at: now, until: now + ttlMs })
   persist()
@@ -189,6 +198,7 @@ export function isQuotaFailure(raw: string): boolean {
 /** 凭据层面的失败（Key 过期 / 地区限制 / 不允许）：整个 Provider 的免费模型一起避开 */
 export function noteProviderFailure(providerID: string, raw = ''): void {
   if (!providerID) return
+  dirtyVersion++
   const now = Date.now()
   failedProviders.set(providerID, { raw: raw.slice(0, 200), at: now, until: now + FAILURE_TTL_MS })
   persist()
@@ -223,6 +233,7 @@ export function listFreeFailures(): FreeFailureRecord[] {
 
 /** 一键重置：清掉全部失败记忆（设置页按钮 / 排障用） */
 export function clearFreeFailures(): void {
+  dirtyVersion++
   failedModels.clear()
   failedProviders.clear()
   freeUnavailableUntil = 0

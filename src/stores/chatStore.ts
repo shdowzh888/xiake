@@ -4,7 +4,7 @@
 import { create } from 'zustand'
 import { getEngine } from '@/lib/engine'
 import { isElectron, getAPI } from '@/lib/ipc'
-import { sendMessageFlow, pendingQueuedSendCount } from './chatFlow'
+import { sendMessageFlow, pendingQueuedSendCount, isEphemeralSessionId } from './chatFlow'
 import { pushRecentPrompt } from '@/lib/recentPrompts'
 import { safeJsonParse } from '@/lib/safeJson'
 import { translateModelError, toErrorInfo, appendSessionError, type ChatErrorInfo } from '@/lib/errorTranslate'
@@ -91,7 +91,15 @@ export function pickDefaultDirectory(state: {
   return visible[0]?.directory
 }
 
-let currentAbortController: AbortController | null = null
+// 按会话隔离的 AbortController：直连模式下会话 A 流式输出时切去会话 B 发消息，不再互相误杀
+const abortControllers = new Map<string, AbortController>()
+
+// 各异步刷新的请求序守卫：慢返回的旧响应绝不覆写新状态
+let loadSessionsSeq = 0
+let loadProjectsSeq = 0
+const loadMessagesSeq = new Map<string, number>()
+const refreshInboxSeq = new Map<string, number>()
+const refreshFormsSeq = new Map<string, number>()
 
 // 显式「切换当前会话」的计数。
 // createSession 可能要等内核宿主启动（冷启动几秒），期间用户手动切了会话 ——
@@ -366,7 +374,10 @@ function pollUntilReady(get: () => ChatState, set: (partial: Partial<ChatState>)
       ? { port: s.port, password: s.password, mode: s.mode }
       : { port: 0, password: '', mode: 'unknown' }
   }
-  set({ serverState: { status: 'initializing', ...baseFromState() } })
+  // 已经 ready 时不把状态倒退回 initializing（避免 server.connected 晚于 connectToServer 造成状态闪烁）
+  if (get().serverState.status !== 'ready') {
+    set({ serverState: { status: 'initializing', ...baseFromState() } })
+  }
 
   const checkReady = async (retries = 0) => {
     if (gen !== pollGeneration) return // 已有更新的轮询启动，本链作废
@@ -513,6 +524,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   // ============================================================
 
   loadSessions: async () => {
+    const seq = ++loadSessionsSeq
     try {
       // 内核离线 / 宿主重启中：保留现有列表，别把界面清成「暂无对话」
       if (!getEngine().isConnected) return
@@ -521,6 +533,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       // 内核库是应用私有的（~/.xiake/opencode），不再按 mySessionIds 过滤：
       // 那份 id 名单会被多实例并发写坏，导致真实会话「凭空消失」；子代理会话（有 parentID）不进主列表。
       const allSessions = await getEngine().listSessions({ archived: false })
+      if (seq !== loadSessionsSeq) return
       const sessions = allSessions.filter((s) => !s.parentID)
       // 回滚点挂在会话字段上：启动 / 切回会话时靠它恢复回滚条与消息截断
       const reverts: Record<string, RevertState> = {}
@@ -570,8 +583,13 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   loadMessages: async (sessionID: string) => {
+    // 离线直连的 ephemeral 会话不在内核库中，内核断连时也不应用空数组覆盖本地缓存
+    if (isEphemeralSessionId(sessionID) || !getEngine().isConnected) return
+    const seq = (loadMessagesSeq.get(sessionID) ?? 0) + 1
+    loadMessagesSeq.set(sessionID, seq)
     try {
       const msgs = await getEngine().getMessages(sessionID)
+      if (loadMessagesSeq.get(sessionID) !== seq) return
       set((state) => ({
         messages: { ...state.messages, [sessionID]: msgs },
       }))
@@ -581,12 +599,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   sendMessage: async (text: string, attachments?: DraftAttachment[], skills?: { id: string }[]) => {
-    // 若上一条请求仍在进行，先中止它，避免 currentAbortController 被覆盖后失联
-    if (currentAbortController) {
-      currentAbortController.abort()
-    }
+    const controllerKey = get().currentSessionID || '__pending__'
+    // 仅中止同一会话上一条仍在直连中的请求，不误伤其他会话
+    const prev = abortControllers.get(controllerKey)
+    if (prev) prev.abort()
     const abortController = new AbortController()
-    currentAbortController = abortController
+    abortControllers.set(controllerKey, abortController)
     // T3.7：记录最近 prompt（仅文本，附件不进最近 prompt 避免路径噪音）
     if (text.trim()) pushRecentPrompt(text).catch(() => {})
     try {
@@ -597,9 +615,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         loadSessions: get().loadSessions,
       }, skills)
     } finally {
-      // 仅当仍是自己的 controller 时才清空，避免误清掉后续消息的 controller
-      if (currentAbortController === abortController) {
-        currentAbortController = null
+      if (abortControllers.get(controllerKey) === abortController) {
+        abortControllers.delete(controllerKey)
       }
     }
   },
@@ -609,6 +626,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   refreshInbox: async (sessionID?: string | null) => {
     const sid = sessionID ?? get().currentSessionID
     if (!sid) return
+    const seq = (refreshInboxSeq.get(sid) ?? 0) + 1
+    refreshInboxSeq.set(sid, seq)
     if (!selectors.isAgentMode(get())) {
       // 直连 fallback 没有内核队列：清掉残留，免得排队条挂在离线会话上
       set((s) => {
@@ -621,6 +640,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
     try {
       const items = await getEngine().listInbox(sid)
+      if (refreshInboxSeq.get(sid) !== seq) return
       set((s) => {
         const prev = s.sessionInbox[sid] || []
         // 内容没变就不写回：轮询 / 事件频繁触发时避免无谓重建 store
@@ -653,6 +673,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   cancelInboxItem: async (sessionID: string, inboxID: string) => {
+    // 递增序防止在途的旧 refreshInbox 把刚取消的条目写回
+    refreshInboxSeq.set(sessionID, (refreshInboxSeq.get(sessionID) ?? 0) + 1)
     try {
       const r = await getEngine().cancelInbox(sessionID, inboxID)
       if (!r.ok) {
@@ -726,6 +748,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   refreshForms: async (sessionID?: string | null) => {
     const sid = sessionID ?? get().currentSessionID
     if (!sid) return
+    const seq = (refreshFormsSeq.get(sid) ?? 0) + 1
+    refreshFormsSeq.set(sid, seq)
     if (!selectors.isAgentMode(get())) {
       // 直连 fallback 没有内核表单：清掉残留，免得卡片挂在离线会话上
       set((s) => {
@@ -738,6 +762,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
     try {
       const forms = await getEngine().listForms(sid)
+      if (refreshFormsSeq.get(sid) !== seq) return
       set((s) => {
         const prev = s.sessionForms[sid] || []
         // 表单创建后内容不会变（只增删）：id 序列一致就不写回，避免无谓重建 store
@@ -756,6 +781,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   replyForm: async (sessionID: string, formID: string, answer: FormAnswer) => {
+    // 递增序防止在途的旧 refreshForms 把刚答完的表单写回
+    refreshFormsSeq.set(sessionID, (refreshFormsSeq.get(sessionID) ?? 0) + 1)
     // 出列：卡片收起（成功 / 已结束都走这里；失败保留卡片）
     const remove = () =>
       set((s) => {
@@ -839,56 +866,79 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         return { inboxPaused: { ...s.inboxPaused, [sessionID]: true } }
       })
 
-    if (currentAbortController) {
-      currentAbortController.abort()
-      currentAbortController = null
-      if (state.currentSessionID) {
+    const sid = state.currentSessionID
+    const ctrlKey = sid || '__pending__'
+    const ctrl = abortControllers.get(ctrlKey) ?? abortControllers.get('__pending__')
+    if (ctrl) {
+      ctrl.abort()
+      if (abortControllers.get(ctrlKey) === ctrl) abortControllers.delete(ctrlKey)
+      if (abortControllers.get('__pending__') === ctrl) abortControllers.delete('__pending__')
+      if (sid) {
         set((s) => ({
-          sessionStatus: { ...s.sessionStatus, [state.currentSessionID!]: { type: 'idle' } },
+          sessionStatus: { ...s.sessionStatus, [sid]: { type: 'idle' } },
         }))
         // Agent 模式下 AbortController 只是个占位，真正在跑的是内核 —— 必须让内核也停下，
         // 否则界面已经空闲、内核还在继续执行并继续往会话里写内容
         if (selectors.isAgentMode(state)) {
           try {
-            await getEngine().abortSession(state.currentSessionID)
+            await getEngine().abortSession(sid)
           } catch (err) {
             console.error('abortSession (kernel) error:', err)
           }
         }
-        markInboxPaused(state.currentSessionID)
+        markInboxPaused(sid)
       }
       return
     }
 
-    if (!state.currentSessionID) return
+    if (!sid) return
     try {
-      await getEngine().abortSession(state.currentSessionID)
+      await getEngine().abortSession(sid)
     } catch (err) {
       console.error('abortSession error:', err)
+      // 内核断连/重启时兜底恢复空闲，避免界面永久卡在忙碌态
+      set((s) => ({
+        sessionStatus: { ...s.sessionStatus, [sid]: { type: 'idle' } },
+      }))
     }
-    markInboxPaused(state.currentSessionID)
+    markInboxPaused(sid)
   },
 
   replyPermission: async (sessionID: string, permissionID: string, reply: 'once' | 'always' | 'reject') => {
-    try {
-      await getEngine().replyPermission(sessionID, permissionID, reply)
+    const removeReq = () =>
       set((state) => {
         const requests = state.permissionRequests[sessionID]?.filter((r) => r.id !== permissionID) || []
         return {
           permissionRequests: { ...state.permissionRequests, [sessionID]: requests },
         }
       })
+    try {
+      await getEngine().replyPermission(sessionID, permissionID, reply)
+      removeReq()
     } catch (err) {
       console.error('replyPermission error:', err)
+      const msg = err instanceof Error ? err.message : String(err)
+      // 已失效 / 已在别处答复的权限请求收起弹窗，其余失败给用户可见提示
+      if (/not found|already|settled|expired/i.test(msg)) {
+        removeReq()
+      } else {
+        set({ lastError: `权限答复失败：${msg}`, lastErrorInfo: null })
+      }
     }
   },
 
   deleteSession: async (sessionID: string) => {
     try {
-      await untrackSession(sessionID)
-      const nextPinned = get().pinnedSessionIds.filter((id) => id !== sessionID)
-      await setPinnedSessionIds(nextPinned)
+      // 先删内核会话：删除失败时不破坏本地置顶与追踪记录
       await getEngine().deleteSession(sessionID)
+      await untrackSession(sessionID)
+      const latestPinned = get().pinnedSessionIds.filter((id) => id !== sessionID)
+      await setPinnedSessionIds(latestPinned)
+      const ctrl = abortControllers.get(sessionID)
+      if (ctrl) {
+        ctrl.abort()
+        abortControllers.delete(sessionID)
+      }
       set((state) => {
         const newSessions = state.sessions.filter((s) => s.id !== sessionID)
         const newMessages = { ...state.messages }
@@ -899,7 +949,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         delete newPerms[sessionID]
         const newInbox = { ...state.sessionInbox }
         delete newInbox[sessionID]
-        // 其余按会话索引的本地状态一并清掉，别只依赖 session.deleted 事件兜底
+        // 其余按会话索引的本地状态（含草稿附件 base64 与 diff）一并清掉，防内存泄漏
         const newPaused = { ...state.inboxPaused }
         delete newPaused[sessionID]
         const newRevert = { ...state.sessionRevert }
@@ -908,6 +958,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         delete newErrors[sessionID]
         const newForms = { ...state.sessionForms }
         delete newForms[sessionID]
+        const newDiffs = { ...state.sessionDiffs }
+        delete newDiffs[sessionID]
+        const newDrafts = { ...state.draftAttachments }
+        delete newDrafts[sessionID]
         return {
           sessions: newSessions,
           archivedSessions: state.archivedSessions.filter((s) => s.id !== sessionID),
@@ -918,8 +972,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           sessionRevert: newRevert,
           sessionForms: newForms,
           sessionErrors: newErrors,
+          sessionDiffs: newDiffs,
+          draftAttachments: newDrafts,
           permissionRequests: newPerms,
-          pinnedSessionIds: nextPinned,
+          pinnedSessionIds: state.pinnedSessionIds.filter((id) => id !== sessionID),
           currentSessionID: state.currentSessionID === sessionID ? null : state.currentSessionID,
         }
       })
@@ -1011,6 +1067,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   // === 项目（目录型） ===
 
   loadProjects: async () => {
+    const seq = ++loadProjectsSeq
     try {
       const [paths, names, lastDir, hidden, kernel] = await Promise.all([
         getProjectPaths(),
@@ -1026,6 +1083,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           return { ok: false, data: [] as KernelProject[], error: String((err as Error)?.message || err) }
         }),
       ])
+      if (seq !== loadProjectsSeq) return
       const kernelProjects: KernelProject[] = kernel.ok ? kernel.data : []
       const sessions = get().sessions
       // 内核没就绪且本地也没有项目清单时，保留上一次的项目，避免视图切换闪没。
@@ -1045,6 +1103,15 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         return
       }
       const hiddenSet = new Set(hidden.map(normalizeDir))
+      const isDirOrAncestorHidden = (dir: string) => {
+        const norm = normalizeDir(dir)
+        if (!norm) return false
+        if (hiddenSet.has(norm)) return true
+        for (const h of hiddenSet) {
+          if (h && norm.startsWith(h + '/')) return true
+        }
+        return false
+      }
 
       // 候选目录 = 用户显式添加的 + 内核里「确实有我会话」的目录（过滤掉 home / 安装目录一类噪声）
       const byDir = new Map<string, KernelProjectEntry>()
@@ -1095,7 +1162,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         const known = findProjectByLookup(s, lookup)
         if (known) continue
         const project = kernelByID.get(s.projectID ?? '')
-        addEntry(project?.canonical || dir, project)
+        const targetDir = project?.canonical || dir
+        // 内核离线降级时 kernelByID 为空：若该会话目录属于某个已隐藏项目的子目录，绝不能让子目录凭空复活
+        if (!kernel.ok && isDirOrAncestorHidden(targetDir)) continue
+        addEntry(targetDir, project)
       }
 
       // 内核不可用时别把条目的 id 抹成空串：会话带 projectID，条目没 id 就全部失配，
@@ -1133,6 +1203,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           // 查不到就保持 exists: true（与原来逐个 catch(() => true) 的行为一致）
         }
       }
+      if (seq !== loadProjectsSeq) return
       set({ projects: checked, hiddenProjects: hidden, lastProjectDirectory: lastDir })
     } catch (err) {
       console.error('loadProjects error:', err)
@@ -1290,34 +1361,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
               return
             }
           }
-          // 非 delta 事件：即时 set()，确保后续 handler 看到最新状态
-          // （message.updated 创建 message → message.part.updated 立即能找到）
+          // 非 delta 事件：先刷新队列中更早攒下的 delta，再应用当前完整事件，避免顺序反置造成文本重复
+          if (pendingDeltas.size > 0) flushDeltas()
           const state = get()
           const update = handler(state, payload)
           if (update) {
             set(update)
-            // 同时刷 pending deltas（用最新状态计算，避免目标 part 被覆盖）
-            if (pendingDeltas.size > 0) {
-              const latest = get()
-              let newMessages = latest.messages
-              let dirty = false
-              for (const [, d] of pendingDeltas) {
-                const du = applyMergedDelta(
-                  { ...latest, messages: newMessages } as any,
-                  d.sessionID,
-                  d.messageID,
-                  d.partID,
-                  d.field,
-                  d.delta,
-                )
-                if (du?.messages) {
-                  newMessages = du.messages
-                  dirty = true
-                }
-              }
-              pendingDeltas.clear()
-              if (dirty) set({ messages: newMessages })
-            }
           }
           // 别的客户端确认回滚时内核已经删了消息：本端要重载，否则界面上还挂着已删除的内容。
           // 这条判断必须在 if (update) 外面：本地没有这个回滚点时 handleRevertCleared 返回 null，
@@ -1338,6 +1387,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     )
 
     return () => {
+      pollGeneration++
+      if (rafId) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      pendingDeltas.clear()
       handlers.forEach((unsub) => unsub())
     }
   },

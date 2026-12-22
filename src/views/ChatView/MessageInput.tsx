@@ -117,8 +117,13 @@ export default function MessageInput() {
     }
   }, [text])
 
+  // 切换会话时清空 @ 技能提及，避免上一会话的提及串到当前会话
+  useEffect(() => {
+    setMentions([])
+  }, [currentSessionID])
+
   // 图片生成结果 → 输入框附件：对话框挂在聊天工具条里，与输入框是两个组件，用自定义事件交接。
-  // 只进附件区，不自动发送 —— 发不发由人决定。
+  // 只进附件区，不自动发送 —— 发不发由人决定。（成功 Toast 由 ImageGenDialog 统一发一次，不重复提示）
   useEffect(() => {
     const onImage = (e: Event) => {
       const detail = (e as CustomEvent)?.detail as Partial<ImageAttachDetail> | undefined
@@ -131,21 +136,23 @@ export default function MessageInput() {
         dataUrl: detail.dataUrl,
         sizeBytes: detail.sizeBytes ?? Math.round((detail.dataUrl.length * 3) / 4),
       }
-      addAttachments(draftKey, [att])
-      addToast('已插入生成的图片，确认后发送', 'success')
+      const targetKey = useChatStore.getState().currentSessionID ?? DRAFT_KEY
+      addAttachments(targetKey, [att])
     }
     window.addEventListener(IMAGE_ATTACH_EVENT, onImage)
     return () => window.removeEventListener(IMAGE_ATTACH_EVENT, onImage)
-  }, [draftKey, addAttachments, addToast])
+  }, [addAttachments])
 
   // 共用：把分类后的 sources 批量构造附件 → 部分成功语义
   // fallback 模式下 binary 路径附件无意义（模型只看到一行路径字符串，没工具读），事前拦截
   const ingestSources = async (sources: AttachmentSource[]) => {
     if (sources.length === 0) return
+    const targetKey = useChatStore.getState().currentSessionID ?? DRAFT_KEY
     const { ok, errors } = await buildAttachmentsBatch(sources)
+    const latestAgentMode = selectors.isAgentMode(useChatStore.getState())
     const filtered: DraftAttachment[] = []
     for (const att of ok) {
-      if (!isAgentMode && att.kind === 'binary') {
+      if (!latestAgentMode && att.kind === 'binary') {
         errors.push(
           `当前为离线模式，无法附加文件「${att.filename}」 —— AI 无法读取本地路径。请重启应用以重连内核 或仅附加图片`,
         )
@@ -153,7 +160,7 @@ export default function MessageInput() {
       }
       filtered.push(att)
     }
-    if (filtered.length > 0) addAttachments(draftKey, filtered)
+    if (filtered.length > 0) addAttachments(targetKey, filtered)
     for (const msg of errors) addToast(msg, 'error')
   }
 
@@ -162,19 +169,21 @@ export default function MessageInput() {
   // macOS / Linux 上 filters 正常生效，用户可切换"所有文件/文本/图片"
   const handleAttach = async () => {
     if (!isElectron() || isBusy || attaching) return
+    const targetKey = useChatStore.getState().currentSessionID ?? DRAFT_KEY
     setAttaching(true)
     try {
       const filePath = await getAPI().native.openFile(FILE_PICKER_FILTERS)
       if (!filePath) return // 用户取消
       const att = await attachmentFromPath(filePath)
-      if (!isAgentMode && att.kind === 'binary') {
+      const latestAgentMode = selectors.isAgentMode(useChatStore.getState())
+      if (!latestAgentMode && att.kind === 'binary') {
         addToast(
           `当前为离线模式，无法附加文件「${att.filename}」 —— AI 无法读取本地路径。请重启应用以重连内核 或仅附加图片`,
           'error',
         )
         return
       }
-      addAttachment(draftKey, att)
+      addAttachment(targetKey, att)
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -199,10 +208,12 @@ export default function MessageInput() {
     })
   }
 
-  // 取消提及：连正文里的 @name 一起摘掉，避免文本与附带项对不上
+  // 取消提及：按词边界摘掉正文里的 @name，避免移除 @git 时把 @git-commit 破坏成 -commit
   const dropMention = (name: string) => {
     setMentions((prev) => prev.filter((m) => m.name !== name))
-    setText((t) => t.split('@' + name).join(''))
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`@${escaped}(?=$|\\s|[，。！？、,.!?;:：])\\s?`, 'g')
+    setText((t) => t.replace(re, ''))
   }
 
   const handleSubmit = () => {
@@ -228,6 +239,8 @@ export default function MessageInput() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // 中文/日文/韩文输入法组字期间按 Enter 是上屏，不能直接触发发送
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSubmit()

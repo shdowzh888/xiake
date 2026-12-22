@@ -41,7 +41,7 @@ async function loadApiKeys(): Promise<Record<string, string>> {
 }
 
 /**
- * 获取默认 Provider（优先级：openai > anthropic > 第一个启用的自定义）
+ * 获取默认 Provider（优先级：openai > anthropic > 已配 Key 的内置模板 > 第一个启用且有 Key 的自定义）
  */
 export async function getDefaultProvider(): Promise<{ providerId: string; modelId: string } | null> {
   const keys = await loadApiKeys()
@@ -54,19 +54,32 @@ export async function getDefaultProvider(): Promise<{ providerId: string; modelI
   if (keys['anthropic']) {
     return { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' }
   }
-  // 尝试自定义
+  // 尝试内置模板（DeepSeek / 智谱 / 阿里百炼 / 硅基流动 / Groq 等）
+  for (const tpl of PROVIDER_TEMPLATES) {
+    if (keys[tpl.id] && tpl.models.length > 0) {
+      return { providerId: tpl.id, modelId: tpl.models[0].id }
+    }
+  }
+  // 尝试自定义（必须已启用、有模型且已配 Key）
   const providers = await loadProviders()
-  const first = providers.find(p => p.enabled && p.models.length > 0)
+  const first = providers.find((p) => p.enabled && p.models.length > 0 && !!keys[p.id])
   if (first) {
     return { providerId: first.id, modelId: first.models[0].id }
   }
   return null
 }
 
+function parseSseDataLine(rawLine: string): string | null {
+  const line = rawLine.replace(/\r$/, '')
+  if (!line.startsWith('data:')) return null
+  return line.slice(5).trim()
+}
+
 /**
  * 流式调用 OpenAI 兼容 API
  */
 async function streamOpenAI(
+  providerId: string,
   endpoint: string,
   apiKey: string,
   model: string,
@@ -93,39 +106,50 @@ async function streamOpenAI(
     const errText = await response.text().catch(() => '')
     throw new Error(`OpenAI API error (${response.status}): ${errText.slice(0, 300)}`)
   }
+  if (!response.body) {
+    throw new Error('OpenAI API error: 响应体为空')
+  }
 
-  const reader = response.body!.getReader()
+  const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let fullText = ''
-  let usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null = null
+  let usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() || ''
-
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue
-      const data = line.slice(6).trim()
-      if (data === '[DONE]') continue
-
-      try {
-        const json = JSON.parse(data)
-        const delta = json.choices?.[0]?.delta?.content || ''
-        if (delta) {
-          fullText += delta
-          callbacks.onTextDelta(delta)
-        }
-        // 收集最后一块的 usage
-        if (json.usage) usage = json.usage
-      } catch {
-        // 忽略解析错误
+  const processLine = (line: string) => {
+    const data = parseSseDataLine(line)
+    if (!data || data === '[DONE]') return
+    try {
+      const json = JSON.parse(data)
+      const delta = json.choices?.[0]?.delta?.content || ''
+      if (delta) {
+        fullText += delta
+        callbacks.onTextDelta(delta)
       }
+      if (json.usage) usage = json.usage
+    } catch {
+      // 忽略解析错误
     }
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        buffer += decoder.decode()
+        if (buffer) {
+          for (const line of buffer.split('\n')) processLine(line)
+        }
+        break
+      }
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) processLine(line)
+    }
+  } finally {
+    reader.releaseLock()
   }
 
   // 构造最终消息
@@ -162,7 +186,7 @@ async function streamOpenAI(
       role: 'assistant',
       time: { created: Date.now(), completed: Date.now() },
       agent: 'direct',
-      model: { providerID: 'openai', modelID: model },
+      model: { providerID: providerId, modelID: model },
     },
     parts: [textPart, finishPart],
   }
@@ -174,6 +198,7 @@ async function streamOpenAI(
  * 流式调用 Anthropic API
  */
 async function streamAnthropic(
+  providerId: string,
   endpoint: string,
   apiKey: string,
   model: string,
@@ -211,43 +236,56 @@ async function streamAnthropic(
     const errText = await response.text().catch(() => '')
     throw new Error(`Anthropic API error (${response.status}): ${errText.slice(0, 300)}`)
   }
+  if (!response.body) {
+    throw new Error('Anthropic API error: 响应体为空')
+  }
 
-  const reader = response.body!.getReader()
+  const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let fullText = ''
   let inputTokens = 0
   let outputTokens = 0
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() || ''
-
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue
-      const data = line.slice(6).trim()
-
-      try {
-        const json = JSON.parse(data)
-        if (json.type === 'content_block_delta') {
-          const text = json.delta?.text || ''
-          if (text) {
-            fullText += text
-            callbacks.onTextDelta(text)
-          }
-        } else if (json.type === 'message_start') {
-          inputTokens = json.message?.usage?.input_tokens || 0
-        } else if (json.type === 'message_delta') {
-          outputTokens = json.usage?.output_tokens || 0
+  const processLine = (line: string) => {
+    const data = parseSseDataLine(line)
+    if (!data) return
+    try {
+      const json = JSON.parse(data)
+      if (json.type === 'content_block_delta') {
+        const text = json.delta?.text || ''
+        if (text) {
+          fullText += text
+          callbacks.onTextDelta(text)
         }
-      } catch {
-        // 忽略解析错误
+      } else if (json.type === 'message_start') {
+        inputTokens = json.message?.usage?.input_tokens || 0
+      } else if (json.type === 'message_delta') {
+        outputTokens = json.usage?.output_tokens || 0
       }
+    } catch {
+      // 忽略解析错误
     }
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        buffer += decoder.decode()
+        if (buffer) {
+          for (const line of buffer.split('\n')) processLine(line)
+        }
+        break
+      }
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) processLine(line)
+    }
+  } finally {
+    reader.releaseLock()
   }
 
   // 构造最终消息
@@ -284,7 +322,7 @@ async function streamAnthropic(
       role: 'assistant',
       time: { created: Date.now(), completed: Date.now() },
       agent: 'direct',
-      model: { providerID: 'anthropic', modelID: model },
+      model: { providerID: providerId, modelID: model },
     },
     parts: [textPart, finishPart],
   }
@@ -322,26 +360,13 @@ export async function directChat(
     endpoint = 'https://api.anthropic.com/v1'
     type = 'anthropic'
   } else {
-    // 自定义 provider（用户手动添加的，或 custom_ 前缀的动态添加的）
+    // 自定义 provider
     const providers = await loadProviders()
     const provider = providers.find(p => p.id === providerId)
     if (provider) {
       apiKey = keys[providerId]
       endpoint = provider.endpoint
       type = provider.type
-    } else if (providerId.startsWith('custom_')) {
-      // 兼容 custom_ 前缀的 provider（从自定义 Provider 表单添加的）
-      apiKey = keys[providerId]
-      if (!apiKey) throw new Error(`No API key configured for ${providerId}`)
-      // 需要从 customProviders 读取 endpoint
-      const customProviders = await loadProviders()
-      const cp = customProviders.find(p => p.id === providerId)
-      if (cp) {
-        endpoint = cp.endpoint
-        type = cp.type
-      } else {
-        throw new Error(`Custom provider ${providerId} metadata not found`)
-      }
     } else {
       throw new Error(`Provider ${providerId} not found`)
     }
@@ -350,8 +375,8 @@ export async function directChat(
   if (!apiKey) throw new Error(`No API key configured for ${providerId}`)
 
   if (type === 'anthropic') {
-    await streamAnthropic(endpoint, apiKey, modelId, messages, callbacks, signal)
+    await streamAnthropic(providerId, endpoint, apiKey, modelId, messages, callbacks, signal)
   } else {
-    await streamOpenAI(endpoint, apiKey, modelId, messages, callbacks, signal)
+    await streamOpenAI(providerId, endpoint, apiKey, modelId, messages, callbacks, signal)
   }
 }

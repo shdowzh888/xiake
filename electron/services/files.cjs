@@ -39,25 +39,25 @@ function readSkills() {
       const skillFile = path.join(skillsDir, dir.name, 'SKILL.md')
       if (fs.existsSync(skillFile)) {
         const content = fs.readFileSync(skillFile, 'utf-8')
-        // 解析 YAML frontmatter
-        const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/)
+        // 解析 YAML frontmatter（兼容 LF 与 Windows CRLF）
+        const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/)
         let name = dir.name
         let description = ''
         let triggers = []
         if (match) {
           const frontmatter = match[1]
-          const nameMatch = frontmatter.match(/^name:\s*(.+)$/m)
+          const nameMatch = frontmatter.match(/^name:\s*(.+?)\s*$/m)
           const descMatch = frontmatter.match(/^description:\s*["']?(.+?)["']?\s*$/m)
-          const triggerMatch = frontmatter.match(/^triggers:\s*\n((?:\s+- .+\n?)+)/m)
+          const triggerMatch = frontmatter.match(/^triggers:\s*\r?\n((?:\s+- .+\r?\n?)+)/m)
           if (nameMatch) name = nameMatch[1].trim()
           if (descMatch) description = descMatch[1].trim()
           if (triggerMatch) {
-            triggers = triggerMatch[1].split('\n')
+            triggers = triggerMatch[1].split(/\r?\n/)
               .map(l => l.replace(/^\s*-\s*/, '').trim())
               .filter(Boolean)
           }
         }
-        skills.push({ name, description, triggers, content, location: path.join(skillsDir, dir.name) })
+        skills.push({ name, dirName: dir.name, description, triggers, content, location: path.join(skillsDir, dir.name) })
       }
     }
   } catch {}
@@ -96,11 +96,34 @@ function writeSkill(name, content) {
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), content, 'utf-8')
 }
 
+function findSkillDirByFrontmatterName(name) {
+  const skillsDir = getSkillsDir()
+  if (!fs.existsSync(skillsDir)) return null
+  try {
+    const dirs = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory())
+    for (const dir of dirs) {
+      const skillFile = path.join(skillsDir, dir.name, 'SKILL.md')
+      if (!fs.existsSync(skillFile)) continue
+      const content = fs.readFileSync(skillFile, 'utf-8')
+      const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
+      const nm = m ? m[1].match(/^name:\s*(.+?)\s*$/m) : null
+      if (nm && nm[1].trim() === name) return skillDirFor(dir.name)
+    }
+  } catch {}
+  return null
+}
+
 function deleteSkill(name) {
   const skillDir = skillDirFor(name)
   if (!skillDir) throw new Error('技能名称非法：不能包含路径分隔符或非法字符')
   if (fs.existsSync(skillDir)) {
     fs.rmSync(skillDir, { recursive: true, force: true })
+    return
+  }
+  // 兼容目录名与 frontmatter name 不一致的技能（如默认目录 xiake-workflow、name: Xiake Workflow）
+  const matched = findSkillDirByFrontmatterName(name.trim())
+  if (matched && fs.existsSync(matched)) {
+    fs.rmSync(matched, { recursive: true, force: true })
   }
 }
 
@@ -287,7 +310,14 @@ function mimeFromExt(filename) {
 }
 
 // 读文件为 data URL（图片附件用，渲染端作为 FilePartInput.url 内联发给多模态模型）
+// 主进程侧同步兜底大小上限（20MB）与普通文件校验，避免绕过渲染层传入大文件导致 OOM
+const MAX_DATA_URL_BYTES = 20 * 1024 * 1024
 function readAsDataUrl(filePath) {
+  const st = fs.statSync(filePath)
+  if (!st.isFile()) throw new Error('只能读取普通文件')
+  if (st.size > MAX_DATA_URL_BYTES) {
+    throw new Error(`文件过大（${Math.ceil(st.size / 1024 / 1024)}MB），上限 ${MAX_DATA_URL_BYTES / 1024 / 1024}MB`)
+  }
   const buf = fs.readFileSync(filePath)
   const mime = mimeFromExt(path.basename(filePath))
   return `data:${mime};base64,${buf.toString('base64')}`

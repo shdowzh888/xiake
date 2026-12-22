@@ -128,18 +128,25 @@ function listApiKeyProviders() {
   return Object.keys(readEncryptedMap())
 }
 
-/** 一次性返回全部解密后的 keys（仅在主进程内使用，例如同步进内核配置 opencode.jsonc） */
-function getAllApiKeys() {
+/** 一次性返回全部解密后的 keys 与解密失败的 provider 列表（防止上层把解密失败当成已删除） */
+function getAllApiKeysWithStatus() {
   const map = readEncryptedMap()
-  const out = {}
+  const keys = {}
+  const failedProviders = []
   for (const [provider, stored] of Object.entries(map)) {
     try {
-      out[provider] = decrypt(stored)
+      keys[provider] = decrypt(stored)
     } catch (e) {
+      failedProviders.push(provider)
       console.warn(`[secret] decrypt failed for ${provider}:`, e.message)
     }
   }
-  return out
+  return { keys, failedProviders }
+}
+
+/** 一次性返回全部解密后的 keys（仅在主进程内使用，例如同步进内核配置 opencode.jsonc） */
+function getAllApiKeys() {
+  return getAllApiKeysWithStatus().keys
 }
 
 // syncKernelConfig（旧内核凭据同步）已随旧 fork 内核一起移除：
@@ -153,4 +160,5 @@ module.exports = {
   deleteApiKey,
   listApiKeyProviders,
   getAllApiKeys,
+  getAllApiKeysWithStatus,
 }

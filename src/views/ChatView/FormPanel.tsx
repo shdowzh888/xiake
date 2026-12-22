@@ -17,7 +17,13 @@ import { MessageCircleQuestion, Send, SkipForward, ExternalLink } from 'lucide-r
 import { useChatStore } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import Button from '@/components/ui/Button'
-import { buildFormAnswer, isFieldVisible, validateFormAnswer, type FormValues } from '@/lib/engine/form'
+import {
+  buildFormAnswer,
+  isAllowedFormUrl,
+  resolveVisibleFields,
+  validateFormAnswer,
+  type FormValues,
+} from '@/lib/engine/form'
 import type { FormField, FormInfo, FormValue } from '@/lib/xiakeTypes'
 
 const INPUT_CLASS =
@@ -52,7 +58,7 @@ function FormCard({ sessionID, form }: { sessionID: string; form: FormInfo }) {
   const [busy, setBusy] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
-  const visibleFields = form.fields.filter((f) => isFieldVisible(f, values))
+  const { visible: visibleFields } = resolveVisibleFields(form, values)
   const errors = validateFormAnswer(form, values)
   const hasErrors = Object.keys(errors).length > 0
 
@@ -168,10 +174,15 @@ function FieldControl({
     return (
       <input
         type="number"
-        value={typeof value === 'number' ? String(value) : ''}
+        value={typeof value === 'number' && Number.isFinite(value) ? String(value) : ''}
         onChange={(e) => {
           const raw = e.target.value
-          onChange(raw === '' ? undefined : Number(raw))
+          if (raw === '') {
+            onChange(undefined)
+            return
+          }
+          const num = Number(raw)
+          onChange(Number.isFinite(num) ? num : undefined)
         }}
         min={field.minimum}
         max={field.maximum}
@@ -183,16 +194,22 @@ function FieldControl({
   }
 
   if (field.type === 'external') {
-    if (!field.url) return null
+    if (!isAllowedFormUrl(field.url)) return null
+    let hostLabel = field.url
+    try {
+      const parsed = new URL(field.url)
+      hostLabel = `${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`
+    } catch {}
     return (
       <a
         href={field.url}
         target="_blank"
-        rel="noreferrer"
-        className="mc-press inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs text-mc-accent hover:bg-mc-hover"
+        rel="noopener noreferrer"
+        title={field.url}
+        className="mc-press inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs text-mc-accent hover:bg-mc-hover max-w-full"
       >
-        <ExternalLink size={11} strokeWidth={2} />
-        打开链接
+        <ExternalLink size={11} strokeWidth={2} className="shrink-0" />
+        <span className="truncate">打开链接（{hostLabel}）</span>
       </a>
     )
   }
@@ -347,22 +364,38 @@ function MultiSelect({
   const options = field.options ?? []
   const selected = Array.isArray(value) ? value : []
   const optionValues = new Set(options.map((o) => o.value))
-  const customItems = selected.filter((v) => !optionValues.has(v))
-  const [customOpen, setCustomOpen] = useState(customItems.length > 0)
-  const customText = customItems[0] ?? ''
+  const initialCustom = selected.filter((v) => !optionValues.has(v))
+  // 用独立本地 state 维护自定义输入框文本，避免用户输入途经某个预设 option.value 时被反向清空或产出重复项
+  const [customOpen, setCustomOpen] = useState(initialCustom.length > 0)
+  const [customText, setCustomText] = useState(initialCustom[0] ?? '')
+
+  const commit = (pickedOptions: string[], nextCustom: string, nextCustomOpen: boolean) => {
+    const merged = [...pickedOptions]
+    const trimmed = nextCustom.trim()
+    if (nextCustomOpen && trimmed && !merged.includes(trimmed)) {
+      merged.push(trimmed)
+    }
+    onChange(merged)
+  }
+
+  // 已勾选的预设项：排除仅来自 customText 的那一项
+  const pickedOptions = selected.filter((v) => optionValues.has(v) && !(customOpen && v === customText.trim() && !selected.some((x, idx) => x === v && selected.indexOf(x) !== idx)))
 
   const toggle = (val: string) => {
-    if (selected.includes(val)) onChange(selected.filter((v) => v !== val))
-    else onChange([...selected, val])
+    const next = pickedOptions.includes(val)
+      ? pickedOptions.filter((v) => v !== val)
+      : [...pickedOptions, val]
+    commit(next, customText, customOpen)
   }
   const setCustom = (text: string) => {
-    const rest = selected.filter((v) => optionValues.has(v))
-    onChange(text.trim() ? [...rest, text] : rest)
+    setCustomText(text)
+    commit(pickedOptions, text, true)
   }
   const toggleCustom = () => {
     if (customOpen) {
       setCustomOpen(false)
-      setCustom('')
+      setCustomText('')
+      commit(pickedOptions, '', false)
     } else {
       setCustomOpen(true)
     }
@@ -374,7 +407,7 @@ function MultiSelect({
         <OptionRow
           key={opt.value}
           multi
-          selected={selected.includes(opt.value)}
+          selected={pickedOptions.includes(opt.value)}
           onClick={() => toggle(opt.value)}
           label={opt.label}
           description={opt.description}

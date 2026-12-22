@@ -213,9 +213,31 @@ describe('readSnapshot', () => {
     expect(s.servers).toHaveLength(2)
   })
 
-  it('文件不存在时不抛错', () => {
-    const s = mcp.readSnapshot(path.join(tmpRoot, 'missing.jsonc'))
+  it('文件不存在时不抛错且 parseErrors 为 0，首次保存可正常建文件', () => {
+    const missing = path.join(tmpRoot, 'missing.jsonc')
+    const s = mcp.readSnapshot(missing)
     expect(s.exists).toBe(false)
+    expect(s.parseErrors).toBe(0)
     expect(s.servers).toEqual([])
+
+    const saved = mcp.saveServer({ name: 'first', type: 'remote', url: 'https://example.com/mcp' }, missing)
+    expect(saved.ok).toBe(true)
+    expect(saved.changed).toBe(true)
+    const after = mcp.readSnapshot(missing)
+    expect(after.exists).toBe(true)
+    expect(after.servers.map((x) => x.name)).toEqual(['first'])
+  })
+
+  it('混合形态（mcp.servers + 扁平项）下可删除扁平项', () => {
+    write(JSON.stringify({
+      mcp: {
+        servers: { a: { type: 'remote', url: 'https://a.test/mcp' } },
+        legacyFlat: { type: 'remote', url: 'https://flat.test/mcp' },
+      },
+    }, null, 2))
+    const rm = mcp.removeServer('legacyFlat', cfgPath)
+    expect(rm.ok).toBe(true)
+    const after = mcp.readSnapshot(cfgPath)
+    expect(after.servers.map((x) => x.name)).toEqual(['a'])
   })
 })

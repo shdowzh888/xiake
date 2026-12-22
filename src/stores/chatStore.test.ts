@@ -338,7 +338,7 @@ describe('消息队列（inbox）', () => {
   it('新一轮发送清掉「已停止」标记（这批消息会在本轮正常结束时排到）', async () => {
     useChatStore.setState({ sessionStatus: {}, inboxPaused: { 'sess-1': true } })
     await useChatStore.getState().sendMessage('hi')
-    expect(useChatStore.getState().inboxPaused['sess-1']).toBe(false)
+    expect(useChatStore.getState().inboxPaused['sess-1']).toBeUndefined()
   })
 
   it('取消失败写 lastError 且保留条目；成功后移除', async () => {
@@ -566,6 +566,21 @@ describe('session.revert.committed 消息重载', () => {
       unsub()
       engineMock.on.mockImplementation(() => () => {})
     }
+  })
+
+  it('loadMessages 跳过 ephemeral- 直连会话与断连态，不覆写本地消息', async () => {
+    vi.clearAllMocks()
+    const fakeMsg = { info: { id: 'm1', sessionID: 'ephemeral-1', role: 'user' }, parts: [] } as any
+    useChatStore.setState({ messages: { 'ephemeral-1': [fakeMsg], 'sess-1': [fakeMsg] } })
+    engineMock.isConnected = true
+    await useChatStore.getState().loadMessages('ephemeral-1')
+    expect(engineMock.getMessages).not.toHaveBeenCalled()
+    expect(useChatStore.getState().messages['ephemeral-1']).toHaveLength(1)
+
+    engineMock.isConnected = false
+    await useChatStore.getState().loadMessages('sess-1')
+    expect(engineMock.getMessages).not.toHaveBeenCalled()
+    expect(useChatStore.getState().messages['sess-1']).toHaveLength(1)
   })
 })
 

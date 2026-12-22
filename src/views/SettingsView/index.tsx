@@ -195,7 +195,7 @@ function ProvidersTab() {
   }
 
   // 汇总所有已知模型 ID（内核目录 + 模板 + 动态拉取 + 自定义）—— 参数按模型条目写入内核配置
-  const collectModelsByProvider = (): Record<string, string[]> => {
+  const collectModelsByProvider = (sourceParams: ModelParamsMap = paramsMap): Record<string, string[]> => {
     const map: Record<string, string[]> = {}
     const add = (id: string, ids: string[]) => {
       if (!ids?.length) return
@@ -204,7 +204,9 @@ function ProvidersTab() {
     for (const tpl of PROVIDER_TEMPLATES) add(tpl.id, tpl.models.map(m => m.id))
     for (const [pid, models] of Object.entries(dynamicModels)) add(pid, models.map(m => m.id))
     for (const [pid, ids] of Object.entries(kernelModels)) add(pid, ids)
-    for (const [pid, pp] of Object.entries(paramsMap)) add(pid, (pp.customModels ?? []).map(m => m.id))
+    for (const [pid, pp] of Object.entries(sourceParams)) {
+      add(pid, (pp.customModels ?? []).map(m => m.id.trim()).filter(Boolean))
+    }
     return map
   }
 
@@ -212,7 +214,8 @@ function ProvidersTab() {
     const next = { ...paramsMap, [id]: { ...paramsMap[id], ...patch } }
     setParamsMap(next)
     try {
-      await saveModelParams(next, collectModelsByProvider())
+      // 必须传最新 next，否则刚新增的 customModels 不会进入 modelsByProvider 而漏写参数
+      await saveModelParams(next, collectModelsByProvider(next))
     } catch (e) {
       console.warn('[SettingsView] save params failed:', e)
       useUIStore.getState().addToast(`模型参数未能同步到内核配置：${e instanceof Error ? e.message : String(e)}`, 'error')
@@ -681,8 +684,8 @@ function ParamsEditor({ params, onParams }: {
                   }}
                   onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
                   onBlur={() => {
+                    // 失焦只把非空条目同步给内核，不从本地草稿里把正在编辑的空行误删（比如先点显示名再填 ID）
                     const trimmed = models.map(x => ({ ...x, id: x.id.trim() })).filter(x => x.id)
-                    setModels(trimmed)
                     onParams({ customModels: trimmed })
                   }}
                   placeholder="模型 ID（如 deepseek-v4.2）"
@@ -732,64 +735,87 @@ function CustomProviderCard({ apiKeys, serverOk, onKeysUpdate }: {
   const [apiKey, setApiKeyInput] = useState('')
   const [modelsInput, setModelsInput] = useState('')
   const [saved, setSaved] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const addToast = useUIStore((s) => s.addToast)
 
   const handleAdd = async () => {
-    if (!isElectron()) return
-    const customId = 'custom_' + name.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')
-    const keyValue = apiKey.trim() || 'none'
-    const modelIds = modelsInput
-      .split(/[,，\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-    await setApiKey(customId, keyValue)
-    const keys = { ...apiKeys, [customId]: keyValue }
-    const existingRaw = await getAPI().settings.get('customProviders')
-    const existing = safeJsonParse<any[]>(existingRaw, [])
-    const updated = [
-      ...existing.filter((p: any) => p.id !== customId),
-      {
-        id: customId,
-        name: name.trim(),
-        endpoint: endpoint.trim(),
-        type: 'openai-compatible' as const,
-        models: modelIds.map((id) => ({ id, name: id })),
-      },
-    ]
-    await getAPI().settings.set('customProviders', JSON.stringify(updated))
-    // 内核（Agent 模式）只认 opencode.jsonc 里的 provider 配置：把 endpoint 与模型条目同步进去。
-    // 之前这里只调 setAuth（只写 apiKey、不写 baseURL 与 models），自定义 Provider 在内核模式下形同不可用
+    if (!isElectron() || submitting) return
+    setSubmitting(true)
     try {
-      const r = await getAPI().engine.syncConfig({
-        params: {
-          [customId]: {
-            baseURL: endpoint.trim(),
-            customModels: modelIds.map((id) => ({ id })),
-          },
+      const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
+      // 纯中文或符号名会退化为空 slug：补随机短串避免多个中文自定义 Provider ID 碰撞互相覆盖
+      const customId = slug
+        ? `custom_${slug}`
+        : `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      const keyValue = apiKey.trim() || 'none'
+      const modelIds = modelsInput
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      await setApiKey(customId, keyValue)
+      const keys = { ...apiKeys, [customId]: keyValue }
+      const existingRaw = await getAPI().settings.get('customProviders')
+      const existing = safeJsonParse<any[]>(existingRaw, [])
+      const updated = [
+        ...existing.filter((p: any) => p.id !== customId),
+        {
+          id: customId,
+          name: name.trim(),
+          endpoint: endpoint.trim(),
+          type: 'openai-compatible' as const,
+          models: modelIds.map((id) => ({ id, name: id })),
         },
-        modelsByProvider: { [customId]: modelIds },
-      })
-      if (!r.ok) {
-        addToast(`已保存到本地，但同步内核配置失败：${r.error || '未知错误'}`, 'error')
-      } else if (serverOk) {
-        const { getEngine } = await import('@/lib/engine')
-        try {
-          getEngine().connect({})
-        } catch {}
+      ]
+      await getAPI().settings.set('customProviders', JSON.stringify(updated))
+      // 内核（Agent 模式）只认 opencode.jsonc 里的 provider 配置：把 endpoint 与模型条目同步进去。
+      // 之前这里只调 setAuth（只写 apiKey、不写 baseURL 与 models），自定义 Provider 在内核模式下形同不可用
+      try {
+        const r = await getAPI().engine.syncConfig({
+          params: {
+            [customId]: {
+              baseURL: endpoint.trim(),
+              customModels: modelIds.map((id) => ({ id })),
+            },
+          },
+          modelsByProvider: { [customId]: modelIds },
+        })
+        if (!r.ok) {
+          addToast(`已保存到本地，但同步内核配置失败：${r.error || '未知错误'}`, 'error')
+        } else if (serverOk) {
+          const { getEngine } = await import('@/lib/engine')
+          try {
+            getEngine().connect({})
+          } catch {}
+        }
+      } catch (e) {
+        addToast(`已保存到本地，但同步内核配置失败：${e instanceof Error ? e.message : String(e)}`, 'error')
       }
-    } catch (e) {
-      addToast(`已保存到本地，但同步内核配置失败：${e instanceof Error ? e.message : String(e)}`, 'error')
+      onKeysUpdate(keys)
+      setSaved(true)
+    } finally {
+      setSubmitting(false)
     }
-    onKeysUpdate(keys)
-    setSaved(true)
   }
 
   if (saved) {
     return (
-      <div className="mc-card p-4 border-dashed">
+      <div className="mc-card p-4 border-dashed flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs text-mc-success">
           <CheckCircle size={13} />自定义 Provider 已添加
         </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setName('')
+            setEndpoint('')
+            setApiKeyInput('')
+            setModelsInput('')
+            setSaved(false)
+          }}
+        >
+          继续添加
+        </Button>
       </div>
     )
   }
@@ -814,7 +840,7 @@ function CustomProviderCard({ apiKeys, serverOk, onKeysUpdate }: {
         />
         <div className="flex items-center gap-2">
           <input type="password" value={apiKey} onChange={(e) => setApiKeyInput(e.target.value)} placeholder="API Key（可选）" className="flex-1 bg-mc-bg border border-mc-border rounded-md px-3 py-1.5 text-xs text-mc-text focus:outline-none focus:border-mc-accent" />
-          <Button variant="brand" size="sm" disabled={!name.trim() || !endpoint.trim()} onClick={() => void handleAdd()}>添加</Button>
+          <Button variant="brand" size="sm" disabled={submitting || !name.trim() || !endpoint.trim()} onClick={() => void handleAdd()}>添加</Button>
         </div>
       </div>
     </div>

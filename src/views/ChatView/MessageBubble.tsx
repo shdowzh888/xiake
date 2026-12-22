@@ -96,8 +96,10 @@ function MessageBubbleImpl({ turn, isLastAssistant, turnError }: MessageBubblePr
     () => (hasTools ? splitTurnParts(parts) : { work: [] as Part[], final: parts }),
     [parts, hasTools],
   )
-  // 显示开关：关掉活动行就只剩最终回答（中间工作整块不渲染）
+  // 显示开关：订阅 showActivity / showReasoning / showToolCalls，外观设置切换时实时重渲染
   const showActivity = useAppearanceStore((s) => s.showActivity)
+  useAppearanceStore((s) => s.showReasoning)
+  useAppearanceStore((s) => s.showToolCalls)
   const timestamp = formatMessageTime(first.info.time.created)
   // 只显示模型名：provider 前缀对用户没有信息量（整轮只出一次）
   const assistantName = first.info.model ? first.info.model.modelID || 'auto' : '暇客'

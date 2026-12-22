@@ -82,21 +82,24 @@ function memoryStore() {
 
 // === 合并计算 ===
 
-// 在解析结果上套用本次同步，返回「期望的新配置」；入参 data 不被修改
-function planConfig(data, keys, params, modelsByProvider, store) {
+// 在解析结果上套用本次同步，返回 { cfg, pendingManaged, pendingCustom }（纯计算，不直接写 store）
+function planConfigInternal(data, keys, params, modelsByProvider, store, opts) {
   const cfg = structuredClone(isRecord(data) ? data : {})
   if (!isRecord(cfg.provider)) cfg.provider = {}
 
+  const skipRemove = opts && opts.skipRemoveProviders ? new Set(opts.skipRemoveProviders) : null
   const known = new Set(Object.keys(keys || {}))
   const managed = new Set(store.getManagedProviders())
   for (const id of managed) {
     if (known.has(id)) continue
+    // safeStorage 临时解密失败的 provider 绝不视为用户删除，避免误删磁盘上的有效 apiKey
+    if (skipRemove && skipRemove.has(id)) continue
     const def = cfg.provider[id]
     if (!isRecord(def)) continue
     delete def.apiKey
     if (isRecord(def.options)) delete def.options.apiKey
   }
-  store.setManagedProviders([...new Set([...managed, ...known])])
+  const pendingManaged = [...new Set([...managed, ...known])]
   for (const [id, key] of Object.entries(keys || {})) {
     if (!key || !key.trim()) continue
     if (!isRecord(cfg.provider[id])) {
@@ -107,6 +110,7 @@ function planConfig(data, keys, params, modelsByProvider, store) {
     cfg.provider[id].options.apiKey = key
   }
 
+  const pendingCustom = []
   // 参数面板：per-provider baseURL 覆盖 + 全部已知模型的 options/limit 默认值 + 自定义模型条目
   // （温度/最大输出/topP 为空时从配置摘除，面板是该字段的唯一写入方）
   if (params && typeof params === 'object') {
@@ -129,7 +133,7 @@ function planConfig(data, keys, params, modelsByProvider, store) {
         : []
       const prevCustom = store.getCustomModels()[pid] ?? []
       for (const mid of prevCustom) {
-        if (customList.some((c) => c.id === mid)) continue
+        if (customList.some((c) => c.id.trim() === mid)) continue
         if (isRecord(def.models[mid])) delete def.models[mid]
       }
       for (const cm of customList) {
@@ -139,23 +143,20 @@ function planConfig(data, keys, params, modelsByProvider, store) {
         else delete entry.name
         def.models[mid] = entry
       }
-      store.markCustomModels(
-        pid,
-        customList.map((c) => c.id.trim()),
-      )
+      pendingCustom.push([pid, customList.map((c) => c.id.trim())])
 
       const ids = Array.isArray(modelsByProvider && modelsByProvider[pid]) ? modelsByProvider[pid] : []
       for (const mid of ids) {
         if (typeof mid !== 'string' || !mid) continue
         const entry = isRecord(def.models[mid]) ? def.models[mid] : {}
-        const opts = isRecord(entry.options) ? entry.options : {}
-        if (typeof p.temperature === 'number') opts.temperature = p.temperature
-        else delete opts.temperature
-        if (typeof p.maxTokens === 'number') opts.maxTokens = p.maxTokens
-        else delete opts.maxTokens
-        if (typeof p.topP === 'number') opts.topP = p.topP
-        else delete opts.topP
-        entry.options = opts
+        const optsObj = isRecord(entry.options) ? entry.options : {}
+        if (typeof p.temperature === 'number') optsObj.temperature = p.temperature
+        else delete optsObj.temperature
+        if (typeof p.maxTokens === 'number') optsObj.maxTokens = p.maxTokens
+        else delete optsObj.maxTokens
+        if (typeof p.topP === 'number') optsObj.topP = p.topP
+        else delete optsObj.topP
+        entry.options = optsObj
         // limit 模型元数据：context/output 必须成对（schema 要求），缺一不写
         const lc = Number(p.limit?.context)
         const lo = Number(p.limit?.output)
@@ -170,7 +171,21 @@ function planConfig(data, keys, params, modelsByProvider, store) {
     }
   }
 
-  return cfg
+  return { cfg, pendingManaged, pendingCustom }
+}
+
+function commitStoreUpdates(store, pendingManaged, pendingCustom) {
+  store.setManagedProviders(pendingManaged)
+  for (const [pid, ids] of pendingCustom) {
+    store.markCustomModels(pid, ids)
+  }
+}
+
+// 在解析结果上套用本次同步，返回「期望的新配置」；入参 data 不被修改
+function planConfig(data, keys, params, modelsByProvider, store, opts) {
+  const res = planConfigInternal(data, keys, params, modelsByProvider, store, opts)
+  commitStoreUpdates(store, res.pendingManaged, res.pendingCustom)
+  return res.cfg
 }
 
 // === 最小改动写入 ===
@@ -178,7 +193,7 @@ function planConfig(data, keys, params, modelsByProvider, store) {
 // 找出从 before 到 after 的最小改动集：[jsonPath, 新值 | undefined（表示删除）]
 // 对象逐键递归，未变的叶子不产出改动 —— 它们的注释与排版得以原样保留
 function collectChanges(jsonPath, before, after, out) {
-  if (JSON.stringify(before) === JSON.stringify(after)) return
+  if (mcpConfig.deepEqual(before, after)) return
   if (isRecord(before) && isRecord(after)) {
     const has = (key) => Object.prototype.hasOwnProperty.call(before, key)
     for (const key of Object.keys(after)) {
@@ -207,7 +222,7 @@ function applyChanges(text, changes) {
 // 同步入口：返回 { ok, changed, error? }
 // - changed=false 且 ok=true：无需写盘（调用方据此跳过宿主重启）
 // - ok=false：配置文件读不出来 / 不是合法 JSONC / 合并结果与预期不一致 —— 一律不落盘
-function syncProviderConfig(keys, params, modelsByProvider, configPath, store = dbStore) {
+function syncProviderConfig(keys, params, modelsByProvider, configPath, store = dbStore, opts = undefined) {
   const target = configPath || mcpConfig.opencodeConfigPath()
   // 空文件按 {} 起步（jsonc-parser 的 modify 对无根节点的文本不产出编辑）
   const raw = mcpConfig.readText(target)
@@ -220,7 +235,8 @@ function syncProviderConfig(keys, params, modelsByProvider, configPath, store = 
     return { ok: false, changed: false, error: '配置文件根节点不是 JSON 对象，已放弃写入以免损坏：' + target }
   }
 
-  const after = planConfig(parsed.data, keys, params, modelsByProvider, store)
+  const planned = planConfigInternal(parsed.data, keys, params, modelsByProvider, store, opts)
+  const after = planned.cfg
   const changes = []
   if (isRecord(parsed.data.provider)) {
     collectChanges([], parsed.data, after, changes)
@@ -229,16 +245,21 @@ function syncProviderConfig(keys, params, modelsByProvider, configPath, store = 
     // 为空则说明本次没有要写的东西，planConfig 建出的空壳不算变化
     changes.push([['provider'], after.provider])
   }
-  if (changes.length === 0) return { ok: true, changed: false }
+  if (changes.length === 0) {
+    commitStoreUpdates(store, planned.pendingManaged, planned.pendingCustom)
+    return { ok: true, changed: false }
+  }
 
   const next = applyChanges(text, changes)
-  // 落盘前复核：写出去的文本必须与预期配置语义一致，否则宁可不写
+  // 落盘前复核：用键序无关的 deepEqual 校验语义一致（JSON.stringify 会因对象键序不同误拒）
   const verify = parseRoot(next)
-  if (verify.errors.length || JSON.stringify(verify.data) !== JSON.stringify(after)) {
+  if (verify.errors.length || !mcpConfig.deepEqual(verify.data, after)) {
     return { ok: false, changed: false, error: '配置合并结果与预期不一致，已放弃写入：' + target }
   }
   const written = mcpConfig.atomicWrite(target, next)
   if (!written.ok) return { ok: false, changed: false, error: written.error }
+  // 仅在落盘成功后提交本地记账，避免写盘失败污染 SQLite
+  commitStoreUpdates(store, planned.pendingManaged, planned.pendingCustom)
   return { ok: true, changed: true }
 }
 
@@ -308,7 +329,7 @@ function setNode(jsonPath, value, configPath) {
     return { ok: false, changed: false, error: '写入结果不是合法 JSONC，已放弃写入：' + target }
   }
   // 语义无变化不落盘：modify 可能把紧凑写法重排成多行，别为这种噪音写盘 + 重启宿主
-  if (JSON.stringify(parsed.data) === JSON.stringify(verify.data)) return { ok: true, changed: false }
+  if (mcpConfig.deepEqual(parsed.data, verify.data)) return { ok: true, changed: false }
   const written = mcpConfig.atomicWrite(target, next)
   if (!written.ok) return { ok: false, changed: false, error: written.error }
   return { ok: true, changed: true }

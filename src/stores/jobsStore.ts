@@ -105,6 +105,8 @@ async function notifyJobFinished(job: JobInfo) {
 const statusCache = new Map<string, JobStatus>()
 // 是否已建立基线（首次拉取只记状态不通知）
 let primed = false
+// 请求序守卫：高频 job.updated 并发刷新时丢弃过期快照，防止状态回退重复弹通知
+let jobsLoadSeq = 0
 
 /**
  * 比对新旧状态，识别「跑完了」的 job 并发桌面通知。
@@ -140,9 +142,11 @@ export const useJobsStore = create<JobsState>()((set) => ({
       }
       return false
     }
+    const seq = ++jobsLoadSeq
     if (!silent) set({ loading: true })
     try {
       const r = await getAPI().engine.job.list()
+      if (seq !== jobsLoadSeq) return false
       if (!r.ok) {
         const message = r.error || '读取后台任务失败'
         set({ error: message })
@@ -154,12 +158,13 @@ export const useJobsStore = create<JobsState>()((set) => ({
       detectFinished(jobs)
       return true
     } catch (e) {
+      if (seq !== jobsLoadSeq) return false
       const message = e instanceof Error ? e.message : '读取后台任务失败'
       set({ error: message })
       if (!silent) useUIStore.getState().addToast(message, 'error')
       return false
     } finally {
-      if (!silent) set({ loading: false })
+      if (!silent && seq === jobsLoadSeq) set({ loading: false })
     }
   },
 }))
@@ -173,6 +178,10 @@ export function startJobsWatcher() {
   watcherStarted = true
   getEngine().on('job.updated', () => {
     void useJobsStore.getState().load(true)
+  })
+  // 宿主冷启动就绪后补一次静默基线拉取，避免首个完成的后台任务因未 primed 被吞通知
+  getEngine().on('server.connected', () => {
+    if (!primed) void useJobsStore.getState().load(true)
   })
 }
 

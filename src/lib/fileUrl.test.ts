@@ -67,4 +67,8 @@ describe('encodeFilePathWithRange', () => {
   it('仅 start', () => {
     expect(encodeFilePathWithRange('/foo/bar.ts', 5)).toBe('file:///foo/bar.ts?start=5')
   })
+
+  it('Windows UNC 路径编码为标准双斜杠 file://server/share', () => {
+    expect(encodeFilePath('\\\\fileserver\\share\\my doc.txt')).toBe('file://fileserver/share/my%20doc.txt')
+  })
 })

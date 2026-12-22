@@ -84,9 +84,9 @@ export default function KernelTab() {
   const [commandEditing, setCommandEditing] = useState(false)
   const [commandForm, setCommandForm] = useState<KernelCommandInput>({ name: '', template: '' })
 
-  // silent：写完后的回读不闪「加载中」，避免列表看起来像没刷新
+  // silent：写完后的回读不闪「加载中」；preserveRawIfDirty：上方 Agent/命令变更回读时不冲掉用户正在编辑的 rawText 草稿
   const load = useCallback(
-    async (silent = false) => {
+    async (silent = false, preserveRawIfDirty = false) => {
       if (!isElectron()) {
         setLoading(false)
         return
@@ -130,8 +130,10 @@ export default function KernelTab() {
             }
           }),
         )
-        setRawText(r.text ?? '')
-        setRawDirty(false)
+        if (!preserveRawIfDirty) {
+          setRawText(r.text ?? '')
+          setRawDirty(false)
+        }
       } catch (e) {
         addToast(e instanceof Error ? e.message : '读取内核配置失败', 'error')
       } finally {
@@ -243,7 +245,7 @@ export default function KernelTab() {
       addToast(e instanceof Error ? e.message : '删除失败', 'error')
     } finally {
       setBusy(false)
-      await load(true)
+      await load(true, rawDirty)
     }
   }
 
@@ -251,13 +253,15 @@ export default function KernelTab() {
   const saveRaw = async () => {
     if (!isElectron()) return
     setBusy(true)
+    let ok = false
     try {
-      toastResult(await getAPI().engine.configWrite(rawText), '内核配置')
+      ok = toastResult(await getAPI().engine.configWrite(rawText), '内核配置')
     } catch (e) {
       addToast(e instanceof Error ? e.message : '保存失败', 'error')
     } finally {
       setBusy(false)
-      await load(true)
+      // 写入失败（如 JSONC 少了个逗号）绝不能用磁盘旧文件把用户未保存的编辑覆盖掉
+      if (ok) await load(true)
     }
   }
 

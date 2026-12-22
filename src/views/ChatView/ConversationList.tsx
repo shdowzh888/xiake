@@ -30,6 +30,9 @@ import {
 } from 'lucide-react'
 import ContextMenu from '@/components/ui/ContextMenu'
 import ProjectPicker from '@/components/ui/ProjectPicker'
+import Modal from '@/components/ui/Modal'
+import Input from '@/components/ui/Input'
+import Button from '@/components/ui/Button'
 import { openArchivedSessions, NEW_CHAT_PICKER_EVENT } from '@/lib/guides'
 import EmptyHint from '@/components/ui/EmptyHint'
 import type { SessionInfo } from '@/lib/xiakeTypes'
@@ -55,10 +58,20 @@ export default function ConversationList() {
   const moveSessionToProject = useChatStore((s) => s.moveSessionToProject)
   const setSessionArchived = useChatStore((s) => s.setSessionArchived)
   const { conversationListOpen, toggleConversationList } = useUIStore()
+  const pendingNewChatPicker = useUIStore((s) => s.pendingNewChatPicker)
+  const consumeNewChatPicker = useUIStore((s) => s.consumeNewChatPicker)
   const addToast = useUIStore((s) => s.addToast)
   const [query, setQuery] = useState('')
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({})
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number } | null>(null)
+  // 重命名弹窗（Electron 不支持 window.prompt，必须用自定义 Modal）
+  const [renameTarget, setRenameTarget] = useState<
+    | { kind: 'session'; id: string; original: string }
+    | { kind: 'project'; directory: string; original: string }
+    | null
+  >(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renameBusy, setRenameBusy] = useState(false)
 
   useEffect(() => {
     loadPinnedSessions()
@@ -178,12 +191,18 @@ export default function ConversationList() {
     setPicker({ mode: 'new' })
   }, [projects, handleNew])
 
-  // 图标轨的「+ 新建对话」也走同一套选择：切到聊天页后派发事件，这里弹项目选择
+  // 图标轨的「+ 新建对话」也走同一套选择：支持事件触发与跨视图挂载后消费 pendingNewChatPicker
   useEffect(() => {
     const onOpen = () => openNewChat()
     window.addEventListener(NEW_CHAT_PICKER_EVENT, onOpen)
     return () => window.removeEventListener(NEW_CHAT_PICKER_EVENT, onOpen)
   }, [openNewChat])
+
+  useEffect(() => {
+    if (!pendingNewChatPicker) return
+    consumeNewChatPicker()
+    openNewChat()
+  }, [pendingNewChatPicker, consumeNewChatPicker, openNewChat])
 
   const handlePickProject = async () => {
     if (!isElectron()) return
@@ -195,10 +214,10 @@ export default function ConversationList() {
     await deleteSession(id)
   }
 
-  const handleRename = async (session: SessionInfo) => {
-    const title = window.prompt('重命名对话', session.title || '无标题')
-    if (!title || !title.trim() || title.trim() === session.title) return
-    await renameSession(session.id, title.trim())
+  const handleRename = (session: SessionInfo) => {
+    const original = session.title || '无标题'
+    setRenameTarget({ kind: 'session', id: session.id, original })
+    setRenameDraft(original)
   }
 
   const handleArchive = async (id: string) => {
@@ -206,10 +225,31 @@ export default function ConversationList() {
     addToast(ok ? '已归档，可在「已归档的对话」里找回' : '归档失败', ok ? 'success' : 'error')
   }
 
-  const handleRenameProject = async (project: KernelProjectEntry) => {
-    const name = window.prompt('重命名项目', project.name)
-    if (!name || !name.trim() || name.trim() === project.name) return
-    await renameProject(project.directory, name.trim())
+  const handleRenameProject = (project: KernelProjectEntry) => {
+    setRenameTarget({ kind: 'project', directory: project.directory, original: project.name })
+    setRenameDraft(project.name)
+  }
+
+  const submitRename = async () => {
+    if (!renameTarget || renameBusy) return
+    const trimmed = renameDraft.trim()
+    if (!trimmed || trimmed === renameTarget.original) {
+      setRenameTarget(null)
+      return
+    }
+    setRenameBusy(true)
+    try {
+      if (renameTarget.kind === 'session') {
+        await renameSession(renameTarget.id, trimmed)
+      } else {
+        await renameProject(renameTarget.directory, trimmed)
+      }
+      setRenameTarget(null)
+    } catch (e) {
+      addToast(e instanceof Error ? e.message : '重命名失败', 'error')
+    } finally {
+      setRenameBusy(false)
+    }
   }
 
   const handleRemoveProject = async (project: KernelProjectEntry) => {
@@ -449,6 +489,46 @@ export default function ConversationList() {
           onClose={() => setPicker(null)}
         />
       )}
+      {renameTarget && (
+        <Modal
+          open
+          onClose={() => { if (!renameBusy) setRenameTarget(null) }}
+          title={renameTarget.kind === 'session' ? '重命名对话' : '重命名项目'}
+          width="max-w-sm"
+        >
+          <div className="space-y-4">
+            <Input
+              variant="box"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void submitRename()
+                } else if (e.key === 'Escape' && !renameBusy) {
+                  setRenameTarget(null)
+                }
+              }}
+              placeholder={renameTarget.kind === 'session' ? '输入新的对话标题' : '输入新的项目名称'}
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" disabled={renameBusy} onClick={() => setRenameTarget(null)}>
+                取消
+              </Button>
+              <Button
+                variant="brand"
+                size="sm"
+                disabled={renameBusy || !renameDraft.trim()}
+                onClick={() => void submitRename()}
+              >
+                保存
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }
@@ -631,7 +711,7 @@ function ProjectRow({
           y={menu.y}
           onClose={() => setMenu(null)}
           items={[
-            { label: '在此新建对话', icon: <Plus size={11} />, onClick: onNewChat },
+            ...(project.exists === false ? [] : [{ label: '在此新建对话', icon: <Plus size={11} />, onClick: onNewChat }]),
             { label: '重命名', icon: <Edit size={11} />, onClick: onRename },
             { label: '从侧栏移除', icon: <FolderMinus size={11} />, danger: true, onClick: onRemove },
           ]}

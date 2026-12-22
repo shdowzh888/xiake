@@ -286,7 +286,7 @@ export function handleSessionCreated(
   payload: SSEEventPayload,
 ): Partial<ChatState> | null {
   const { info } = payload.properties as any
-  if (!info) return null
+  if (!info || info.parentID) return null
   if (state.sessions.some(s => s.id === info.id)) return null
   return { sessions: [info, ...state.sessions] }
 }
@@ -320,12 +320,23 @@ export function handleSessionDeleted(
   delete newRevert[sessionID]
   const newForms = { ...(state.sessionForms || {}) }
   delete newForms[sessionID]
+  const newPerms = { ...(state.permissionRequests || {}) }
+  delete newPerms[sessionID]
+  const newDiffs = { ...(state.sessionDiffs || {}) }
+  delete newDiffs[sessionID]
+  const newDrafts = { ...(state.draftAttachments || {}) }
+  delete newDrafts[sessionID]
   return {
     sessions: state.sessions.filter(s => s.id !== sessionID),
+    archivedSessions: (state.archivedSessions || []).filter(s => s.id !== sessionID),
+    pinnedSessionIds: (state.pinnedSessionIds || []).filter(id => id !== sessionID),
     sessionInbox: newInbox,
     inboxPaused: newPaused,
     sessionRevert: newRevert,
     sessionForms: newForms,
+    permissionRequests: newPerms,
+    sessionDiffs: newDiffs,
+    draftAttachments: newDrafts,
     messages: newMessages,
     sessionStatus: newStatus,
     sessionErrors: newErrors,
@@ -502,6 +513,8 @@ export function handlePermissionAsked(
   const request = payload.properties as any
   if (!request?.sessionID) return null
   const existing = state.permissionRequests[request.sessionID] || []
+  // 同一条权限请求重复到达时不堆叠多份
+  if (request.id && existing.some((r) => r.id === request.id)) return null
   return {
     permissionRequests: {
       ...state.permissionRequests,

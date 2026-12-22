@@ -102,6 +102,11 @@ describe('translateModelError — 其他类别', () => {
     expect(t.category).toBe('unknown')
     expect(t.friendly).toBe('未知错误')
   })
+
+  it('[provider.free-limit] 归类为 quota-exhausted 而非普通限流', () => {
+    const t = translateModelError('[provider.free-limit] Too many requests (429)')
+    expect(t.category).toBe('quota-exhausted')
+  })
 })
 
 describe('formatTranslatedError', () => {

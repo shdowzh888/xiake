@@ -96,4 +96,9 @@ describe('formatBytes', () => {
     expect(formatBytes(2 * 1024 * 1024)).toBe('2.0MB')
     expect(formatBytes(1.25 * 1024 * 1024 * 1024)).toBe('1.25GB')
   })
+
+  it('非白名单图片 MIME（如 image/svg+xml）不当作多模态图片内联', () => {
+    expect(kindFromMime('image/png')).toBe('image')
+    expect(kindFromMime('image/svg+xml')).toBe('binary')
+  })
 })

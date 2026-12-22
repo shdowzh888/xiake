@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export interface ContextMenuItem {
   label: string
@@ -16,6 +16,20 @@ interface ContextMenuProps {
 
 export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ left: x, top: y })
+
+  // 视口边界夹紧：贴近窗口底部/右侧右键时菜单不被裁剪，底部的「删除」等项始终可点
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const pad = 8
+    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad)
+    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad)
+    const left = Math.min(Math.max(pad, x), maxLeft)
+    const top = Math.min(Math.max(pad, y), maxTop)
+    setPos({ left, top })
+  }, [x, y, items.length])
 
   useEffect(() => {
     const handlePointer = (e: MouseEvent) => {
@@ -43,7 +57,7 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
     <div
       ref={ref}
       className="mc-popover mc-glass origin-top-left fixed z-50 min-w-[168px] p-1 rounded-xl shadow-mc-popover"
-      style={{ left: x, top: y }}
+      style={{ left: pos.left, top: pos.top }}
     >
       {items.map((item, i) => (
         <button

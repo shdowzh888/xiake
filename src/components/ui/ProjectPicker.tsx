@@ -59,6 +59,7 @@ export default function ProjectPicker({
         e.preventDefault()
         setIndex((i) => Math.max(i - 1, 0))
       } else if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return
         const target = items[activeIndex]
         // 「当前」项目不可选（鼠标分支同样跳过）：选它只会触发一次冗余的 session.move
         const isCurrent = !!target && !!currentDirectory && target.directory === currentDirectory

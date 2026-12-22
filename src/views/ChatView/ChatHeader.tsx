@@ -5,6 +5,7 @@
 
 import { useChatStore, selectors } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
+import { useAppearanceStore } from '@/stores/appearanceStore'
 import { PanelLeft, ChevronRight } from 'lucide-react'
 import StatusDot from '@/components/ui/StatusDot'
 
@@ -15,6 +16,7 @@ export default function ChatHeader() {
   const serverConnected = useChatStore(selectors.serverConnected)
   const isAgentMode = useChatStore(selectors.isAgentMode)
   const conversationListOpen = useUIStore((s) => s.conversationListOpen)
+  const convListVisible = useAppearanceStore((s) => s.convListVisible)
   const chatScrolled = useUIStore((s) => s.chatScrolled)
   const { toggleConversationList } = useUIStore()
 
@@ -28,7 +30,7 @@ export default function ChatHeader() {
       }`}
     >
       <div className="flex items-center gap-2 min-w-0">
-        {!conversationListOpen && (
+        {convListVisible && !conversationListOpen && (
           <button onClick={toggleConversationList} className="mc-press p-1.5 -ml-1.5 text-mc-text-muted hover:text-mc-text hover:bg-mc-hover rounded-md cursor-pointer" title="展开对话列表">
             <PanelLeft size={14} strokeWidth={1.5} />
           </button>

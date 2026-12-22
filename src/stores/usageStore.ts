@@ -25,6 +25,8 @@ export interface UsageState {
   load: (silent?: boolean) => Promise<boolean>
 }
 
+let usageLoadSeq = 0
+
 export const useUsageStore = create<UsageState>()((set, get) => ({
   stats: null,
   limits: null,
@@ -38,10 +40,12 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
       if (!silent) set({ loading: false })
       return false
     }
+    const seq = ++usageLoadSeq
     if (!silent) set({ loading: true })
     try {
       const api = getAPI().engine
       const [statsRes, limitsRes] = await Promise.all([api.sessionStats(), api.usageLimits()])
+      if (seq !== usageLoadSeq) return false
 
       const statsError = statsRes.ok ? null : (statsRes.error ?? '读取用量统计失败')
       const limitsError = limitsRes.ok ? null : (limitsRes.error ?? '读取额度失败')
@@ -56,17 +60,18 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
       })
 
       if (statsError || limitsError) {
-        useUIStore.getState().addToast(statsError ?? limitsError ?? '读取用量数据失败', 'error')
+        if (!silent) useUIStore.getState().addToast(statsError ?? limitsError ?? '读取用量数据失败', 'error')
         return false
       }
       return true
     } catch (e) {
+      if (seq !== usageLoadSeq) return false
       const msg = e instanceof Error ? e.message : '读取用量数据失败'
       set({ error: msg, statsError: msg, limitsError: msg })
-      useUIStore.getState().addToast(msg, 'error')
+      if (!silent) useUIStore.getState().addToast(msg, 'error')
       return false
     } finally {
-      if (!silent) set({ loading: false })
+      if (!silent && seq === usageLoadSeq) set({ loading: false })
     }
   },
 }))

@@ -52,4 +52,23 @@ describe('技能目录名校验（防路径穿越）', () => {
     expect(() => files.deleteSkill('../victim')).toThrow()
     expect(fs.existsSync(path.join(victim, 'keep.txt'))).toBe(true)
   })
+
+  it('兼容 Windows CRLF frontmatter 与目录名/frontmatter name 不一致的删除', () => {
+    const dir = path.join(skillsDir, 'xiake-workflow')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'SKILL.md'),
+      '---\r\nname: Xiake Workflow\r\ndescription: "test desc"\r\ntriggers:\r\n  - plan\r\n---\r\nbody',
+      'utf-8',
+    )
+    const list = files.readSkills()
+    const found = list.find((s) => s.dirName === 'xiake-workflow')
+    expect(found).toBeTruthy()
+    expect(found.name).toBe('Xiake Workflow')
+    expect(found.description).toBe('test desc')
+    expect(found.triggers).toEqual(['plan'])
+    // 按 frontmatter name 也能正确删除 xiake-workflow 目录
+    files.deleteSkill('Xiake Workflow')
+    expect(fs.existsSync(dir)).toBe(false)
+  })
 })

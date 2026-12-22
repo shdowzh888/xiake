@@ -10,32 +10,58 @@ const CONSOLE_LEVEL = { verbose: 0, debug: 0, info: 1, warning: 2, error: 3 }
 // 文件日志 — 写入 exe 同目录的 xiake-debug.log
 // 打包后用户看不到控制台，有这个文件就能排查问题
 // ============================================================
-let logStream = null
-function initLogFile() {
+function safeStringify(a) {
+  if (typeof a === 'string') return a
+  if (a instanceof Error) return a.stack || a.message
   try {
-    const logDir = app.isPackaged
-      ? path.dirname(app.getPath('exe'))
-      : path.join(__dirname, '..')
-    const logPath = path.join(logDir, 'xiake-debug.log')
-    logStream = fs.createWriteStream(logPath, { flags: 'a' })
-    logStream.write(`\n=== 暇客 ${new Date().toISOString()} ===\n`)
-    logStream.write(`packaged: ${app.isPackaged}, electron: ${process.versions.electron}, node: ${process.versions.node}\n`)
-    logStream.write(`exe: ${app.getPath('exe')}\n`)
-    logStream.write(`resourcesPath: ${process.resourcesPath || 'N/A'}\n`)
-    logStream.write(`__dirname: ${__dirname}\n`)
-  } catch (e) {
-    // 如果连日志文件都创建不了，用 dialog 弹框
+    return JSON.stringify(a)
+  } catch {
+    return String(a)
+  }
+}
+
+let logStream = null
+function openLogStream(dir) {
+  fs.mkdirSync(dir, { recursive: true })
+  const logPath = path.join(dir, 'xiake-debug.log')
+  // 先用同步探测确保目录可写（fs.createWriteStream 失败是异步事件，不会进入 try/catch）
+  const fd = fs.openSync(logPath, 'a')
+  fs.closeSync(fd)
+  const stream = fs.createWriteStream(logPath, { flags: 'a' })
+  stream.on('error', (err) => {
+    console.warn('[log] stream error:', err?.message || err)
+    if (logStream === stream) logStream = null
+  })
+  return stream
+}
+
+function initLogFile() {
+  const candidates = app.isPackaged
+    ? [path.dirname(app.getPath('exe')), path.join(app.getPath('userData'), 'logs')]
+    : [path.join(__dirname, '..')]
+  for (const dir of candidates) {
+    try {
+      logStream = openLogStream(dir)
+      logStream.write(`\n=== 暇客 ${new Date().toISOString()} ===\n`)
+      logStream.write(`packaged: ${app.isPackaged}, electron: ${process.versions.electron}, node: ${process.versions.node}\n`)
+      logStream.write(`exe: ${app.getPath('exe')}\n`)
+      logStream.write(`resourcesPath: ${process.resourcesPath || 'N/A'}\n`)
+      logStream.write(`__dirname: ${__dirname}\n`)
+      return
+    } catch {
+      logStream = null
+    }
   }
 }
 function debugLog(...args) {
-  const msg = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')
+  const msg = args.map(safeStringify).join(' ')
   console.log(msg)
   if (logStream) {
     logStream.write(`[${new Date().toISOString()}] ${msg}\n`)
   }
 }
 function debugError(...args) {
-  const msg = args.map(a => a instanceof Error ? (a.stack || a.message) : String(a)).join(' ')
+  const msg = args.map(safeStringify).join(' ')
   console.error(msg)
   if (logStream) {
     logStream.write(`[${new Date().toISOString()}] ERROR ${msg}\n`)
@@ -95,6 +121,8 @@ let mainWindow
 let isQuitting = false
 // 本次退出是否由自动更新发起：quitAndInstall 的退出流程不能被 before-quit 拦截
 let isUpdating = false
+// 是否已有后台下载完成的更新包：普通退出走 app.exit(0) 会跳过 quit 事件，需手动触发安装
+let hasDownloadedUpdate = false
 // 托盘实例：窗口隐藏之后，唯一能把应用唤回前台的入口
 let tray = null
 // 关闭确认框是否正在等待用户选择：防止连点 X 叠出多个对话框
@@ -128,11 +156,21 @@ function isKeepRunningInBackground() {
 // 直接写 __dirname/../build/... 在打包后会指向 asar 内不存在的文件，窗口就没图标（实测 hIcon=0）。
 // 开发态用仓库里的 build/。拿不到就返回 null，由调用方降级，绝不抛错。
 function resolveAppIconPath() {
-  const candidates = [
-    path.join(process.resourcesPath || '', 'icon.ico'), // 打包态：extraResources 拷出来的
-    path.join(__dirname, '../build/icon.ico'), // 开发态：多尺寸 ico（16→256，小尺寸是加粗版）
-    path.join(__dirname, '../build/icon.png'), // 开发态兜底：1024 位图
-  ]
+  // Windows 优先多尺寸 .ico；Linux/macOS 的 nativeImage 不认 .ico，优先 .png
+  const isWin = process.platform === 'win32'
+  const candidates = isWin
+    ? [
+        path.join(process.resourcesPath || '', 'icon.ico'),
+        path.join(process.resourcesPath || '', 'icon.png'),
+        path.join(__dirname, '../build/icon.ico'),
+        path.join(__dirname, '../build/icon.png'),
+      ]
+    : [
+        path.join(process.resourcesPath || '', 'icon.png'),
+        path.join(__dirname, '../build/icon.png'),
+        path.join(process.resourcesPath || '', 'icon.ico'),
+        path.join(__dirname, '../build/icon.ico'),
+      ]
   for (const p of candidates) {
     try {
       if (fs.existsSync(p)) return p
@@ -219,6 +257,16 @@ function exitApp() {
     app.quit()
     return
   }
+  if (hasDownloadedUpdate && autoUpdater) {
+    // 已下载更新且开启了 autoInstallOnAppQuit：不能直接 app.exit(0) 跳过 quit 事件
+    isUpdating = true
+    try {
+      autoUpdater.quitAndInstall(true, false)
+      return
+    } catch (e) {
+      debugError('quitAndInstall on exit failed:', e)
+    }
+  }
   app.exit(0)
 }
 
@@ -261,21 +309,40 @@ function createWindow() {
     mainWindow?.webContents.send('window:maximize-change', false)
   })
 
+  const isDev = process.env.NODE_ENV === 'development' || !!process.env.VITE_DEV_SERVER_URL
+  const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173'
+  let devOrigin = 'http://localhost:5173'
+  try { devOrigin = new URL(devUrl).origin } catch {}
+
   // 拖放经典坑：用户拖文件到窗口非接收区（侧边栏、消息区空白处等），
   // Chromium 会触发 will-navigate 把 file:// 当跳转，导致整个应用替换为单个文件的预览。
-  // 一律拦截：跨 origin 跳转交给 shell.openExternal，本地 file:// 直接吃掉。
+  // 一律拦截：本地 file:// 直接吃掉；外链统一走 target=_blank 的 setWindowOpenHandler 白名单。
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    // 允许 xiake-app:// 内部跳转（生产环境加载入口）和开发 vite 热重载（仅开发态放行 localhost）
-    const isDev = process.env.NODE_ENV === 'development' || !!process.env.VITE_DEV_SERVER_URL
-    if (url.startsWith('xiake-app://') || (isDev && url.startsWith('http://localhost:5173'))) return
+    // 允许 xiake-app:// 内部跳转（生产环境加载入口）和开发 vite 热重载（仅开发态放行 dev origin）
+    if (url.startsWith('xiake-app://')) return
+    if (isDev) {
+      try {
+        if (new URL(url).origin === devOrigin) return
+      } catch {}
+    }
     event.preventDefault()
     debugLog(`will-navigate blocked: ${url}`)
   })
 
-  // 聊天 markdown 里的 target=_blank 外链：用系统浏览器打开，拒绝另开窗口。
-  // 否则新窗口会继承 webSecurity:false + preload，等于一个共享权限的未拦截窗口
+  // 聊天 markdown / 表单里的 target=_blank 外链：只放行 http(s) / mailto，拒绝 file:// / SMB / 自定义协议。
+  // 否则模型输出受提示注入时可能诱导 shell.openExternal 拉起本地程序或外泄 NTLM 凭据
+  const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url).catch((err) => debugError(`openExternal failed: ${url}: ${err.message}`))
+    try {
+      const parsed = new URL(url)
+      if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+        debugError(`openExternal blocked (unsupported protocol): ${url}`)
+        return { action: 'deny' }
+      }
+      shell.openExternal(parsed.toString()).catch((err) => debugError(`openExternal failed: ${url}: ${err.message}`))
+    } catch {
+      debugError(`openExternal blocked (invalid url): ${url}`)
+    }
     return { action: 'deny' }
   })
 
@@ -353,9 +420,9 @@ function createWindow() {
 
   // 生产环境用自定义协议加载，保证 ES module CORS 头正确
   // file:// 协议下 ES module 会被 CORS 策略拦截导致白屏
-  if (process.env.NODE_ENV === 'development' || process.env.VITE_DEV_SERVER_URL) {
-    debugLog('loading dev URL: http://localhost:5173')
-    mainWindow.loadURL('http://localhost:5173')
+  if (isDev) {
+    debugLog(`loading dev URL: ${devUrl}`)
+    mainWindow.loadURL(devUrl)
   } else {
     const appUrl = 'xiake-app://app/dist/index.html'
     debugLog(`loading production URL: ${appUrl}`)
@@ -593,16 +660,23 @@ app.whenReady().then(async () => {
   ].join('; ')
   protocol.handle('xiake-app', (request) => {
     const url = new URL(request.url)
+    let rawPath
+    try {
+      rawPath = decodeURIComponent(url.pathname)
+    } catch {
+      return new Response('Bad Request', { status: 400 })
+    }
     // pathname 以 / 开头（如 /dist/index.html），去掉前导 / 避免 Windows 上被当绝对路径
-    let filePath = path.normalize(url.pathname.replace(/^\//, ''))
+    const filePath = path.normalize(rawPath.replace(/^\//, ''))
     const baseDir = path.join(__dirname, '..')
+    const distDir = path.resolve(baseDir, 'dist')
     const resolved = path.resolve(baseDir, filePath)
 
     debugLog(`protocol: ${request.url} → ${resolved}`)
 
-    // 前缀校验必须带路径分隔符：否则 baseDir 的兄弟目录（如 D:\Projects\xiake-evil）也会通过 startsWith
-    if (resolved !== baseDir && !resolved.startsWith(baseDir + path.sep)) {
-      debugError(`protocol: BLOCKED path traversal attempt: ${resolved}`)
+    // 仅允许访问 dist/ 目录下的前端产物，阻止路径穿越与暴露 electron/、opencode-dist/、日志等文件
+    if (resolved !== distDir && !resolved.startsWith(distDir + path.sep)) {
+      debugError(`protocol: BLOCKED path outside dist: ${resolved}`)
       return new Response('Forbidden', { status: 403 })
     }
 
@@ -799,6 +873,7 @@ function setupAutoUpdater() {
 
   autoUpdater.on('update-downloaded', (info) => {
     console.log(`[updater] Update downloaded: v${info.version}`)
+    hasDownloadedUpdate = true
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('updater:downloaded', { version: info.version })
     }
@@ -821,7 +896,9 @@ ipcMain.handle('updater:check', async () => {
   if (!autoUpdater) return { available: false, error: 'electron-updater 不可用' }
   try {
     const result = await autoUpdater.checkForUpdates()
-    return { available: !!result?.updateInfo, version: result?.updateInfo?.version || null }
+    // electron-updater 在已是最新版时也会返回 updateInfo（为当前版本），必须判 isUpdateAvailable
+    const available = !!result?.isUpdateAvailable
+    return { available, version: available ? (result?.updateInfo?.version || null) : null }
   } catch (err) {
     return { available: false, error: err?.message || String(err) }
   }

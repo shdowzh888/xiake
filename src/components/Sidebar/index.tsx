@@ -15,7 +15,6 @@ import { useUIStore } from '@/stores/uiStore'
 import { useChatStore } from '@/stores/chatStore'
 import SidebarItem from './SidebarItem'
 import Logo from '@/components/ui/Logo'
-import { openNewChatPicker } from '@/lib/guides'
 import type { ViewId } from '@/lib/types'
 
 const MAIN_NAV: { id: ViewId; icon: typeof MessageSquare; label: string }[] = [
@@ -38,8 +37,8 @@ export default function Sidebar() {
     if (currentSessionID) {
       setCurrentSession(null)
     }
-    // 对话栏据此弹出项目选择（有项目时），没有项目就直接用默认目录
-    openNewChatPicker()
+    // 走 store 状态而非同步自定义事件：从非聊天页点 + 时 ConversationList 尚未挂载，挂载后会消费该标记弹出项目选择
+    useUIStore.getState().requestNewChatPicker()
   }
 
   return (

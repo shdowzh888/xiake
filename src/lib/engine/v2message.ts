@@ -131,7 +131,8 @@ export function mapV2Message(m: any, sessionID: string): MessageWithParts | null
       sessionID,
       role: m.type,
       time: {
-        created: m.time?.created ?? Date.now(),
+        // 缺省时间戳用稳定 0 而非 Date.now()，否则每拍轮询都算出新指纹、打掉 MessageBubble memo
+        created: m.time?.created ?? 0,
         ...(m.time?.completed ? { completed: m.time.completed } : {}),
       },
       agent: m.agent ?? 'build',

@@ -308,7 +308,7 @@ export default function AutomationsView() {
   // 实测填 primary-only 的 agent（如 build）会被内核拒绝 —— "Agent build is primary-only"。
   // mode 为空或 all 的 agent 都能派发子任务，这里按 mode 过滤后给用户下拉选。
   const [subagents, setSubagents] = useState<KernelAgentInfo[]>([])
-  useEffect(() => {
+  const refreshSubagents = () => {
     if (!isElectron()) return
     getAPI()
       .engine.agents()
@@ -316,7 +316,10 @@ export default function AutomationsView() {
         const arr = Array.isArray(list) ? list : []
         setSubagents(arr.filter((a) => a.mode === 'subagent' || a.mode === 'all' || !a.mode))
       })
-      .catch(() => setSubagents([]))
+      .catch(() => {})
+  }
+  useEffect(() => {
+    refreshSubagents()
   }, [])
 
   const [booted, setBooted] = useState(false)
@@ -335,6 +338,7 @@ export default function AutomationsView() {
   }, [load, startPolling, stopPolling])
 
   const openCreate = () => {
+    refreshSubagents()
     setEditing(null)
     // 默认落在「当前会话」：没有打开会话时 store 会自动新建一个作为运行容器，
     // 而 subagent 目标还得额外挑一个可作子代理的 Agent，默认进那条路只会让人卡住
@@ -344,6 +348,7 @@ export default function AutomationsView() {
   }
 
   const openEdit = (info: AutomationInfo) => {
+    refreshSubagents()
     setEditing(info)
     setForm(formFrom(info))
     setFormError(null)
@@ -351,24 +356,25 @@ export default function AutomationsView() {
   }
 
   const handleSubmit = async () => {
+    if (submitting) return
     const problem = validate(form)
     setFormError(problem)
     if (problem) return
     setSubmitting(true)
-    const created = await create(buildInput(form, currentSessionID))
-    if (!created) {
-      setSubmitting(false)
-      return
-    }
-    // 内核没有 update 接口：编辑 = 新建一条 + 删掉旧的
-    if (editing) {
-      const deleted = await remove(editing.id)
-      if (!deleted) {
-        useUIStore.getState().addToast('新版本已创建，但旧任务删除失败，请手动删除', 'error')
+    try {
+      const created = await create(buildInput(form, currentSessionID))
+      if (!created) return
+      // 内核没有 update 接口：编辑 = 新建一条 + 删掉旧的
+      if (editing) {
+        const deleted = await remove(editing.id)
+        if (!deleted) {
+          useUIStore.getState().addToast('新版本已创建，但旧任务删除失败，请手动删除', 'error')
+        }
       }
+      setEditorOpen(false)
+    } finally {
+      setSubmitting(false)
     }
-    setSubmitting(false)
-    setEditorOpen(false)
   }
 
   return (

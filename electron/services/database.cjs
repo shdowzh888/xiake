@@ -47,12 +47,16 @@ function migrateLegacyDataDir(home) {
     fs.renameSync(legacy, target)
     result.reason = 'renamed'
   } catch (e) {
-    // 跨卷 / 被占用：退化为复制，旧目录保留不删（留残留可人工清理，数据不丢）
+    // 跨卷 / 被占用：先复制到同级临时目录再原子改名，避免半途失败留下残缺的 ~/.xiake
+    const staging = path.join(home, `${DATA_DIR_NAME}.migrating-${process.pid}`)
     try {
-      fs.cpSync(legacy, target, { recursive: true })
+      if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true })
+      fs.cpSync(legacy, staging, { recursive: true })
+      fs.renameSync(staging, target)
       result.reason = 'copied'
       console.warn(`[db] 目录改名失败（${e.message}），已复制到 ${target}，旧目录保留`)
     } catch (e2) {
+      try { if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true }) } catch {}
       console.error(`[db] 数据目录迁移失败，继续使用旧目录 ${legacy}: ${e2.message}`)
       result.dir = legacy
       result.reason = 'migrate-failed'
@@ -62,17 +66,23 @@ function migrateLegacyDataDir(home) {
   result.moved = true
 
   // DB 文件改名：journal_mode = WAL，必须把 -wal / -shm 侧车一起搬，
-  // 否则新库打开时读不到旧 WAL 里已提交的事务。
+  // 任一文件失败则回滚已改名的文件，绝不让主库与旧 WAL 分离
   const from = path.join(target, LEGACY_DB_NAME)
   const to = path.join(target, DB_NAME)
   if (fs.existsSync(from) && !fs.existsSync(to)) {
-    for (const suffix of ['', '-wal', '-shm']) {
-      const src = from + suffix
-      if (!fs.existsSync(src)) continue
-      try {
-        fs.renameSync(src, to + suffix)
-      } catch (e) {
-        console.error(`[db] DB 文件改名失败 ${src}: ${e.message}`)
+    const movedFiles = []
+    try {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const src = from + suffix
+        if (!fs.existsSync(src)) continue
+        const dst = to + suffix
+        fs.renameSync(src, dst)
+        movedFiles.push([dst, src])
+      }
+    } catch (e) {
+      console.error(`[db] DB 文件改名失败，回滚保留旧文件名: ${e.message}`)
+      for (const [dst, src] of movedFiles.reverse()) {
+        try { fs.renameSync(dst, src) } catch {}
       }
     }
   }

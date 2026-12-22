@@ -78,6 +78,10 @@ function save(key: string, value: string): void {
 
 const WIDTHS: ConvListWidth[] = ['narrow', 'normal', 'wide']
 
+// 单飞加载 promise + 读取期间已被用户手动改过的键（防止旧落盘快照覆写刚调好的设置）
+let appearanceLoadPromise: Promise<void> | null = null
+const dirtyAppearanceKeys = new Set<keyof AppearanceState>()
+
 export const useAppearanceStore = create<AppearanceState>()((set, get) => ({
   fontSize: 14,
   uiScale: 1,
@@ -91,48 +95,58 @@ export const useAppearanceStore = create<AppearanceState>()((set, get) => ({
 
   load: async () => {
     if (get().loaded) return
-    if (!isElectron()) {
-      applyFontSize(get().fontSize)
-      applyUiScale(get().uiScale)
-      set({ loaded: true })
-      return
-    }
-    const read = async (key: string): Promise<string | null> => {
-      try {
-        return await getAPI().settings.get(key)
-      } catch {
-        return null
+    if (appearanceLoadPromise) return appearanceLoadPromise
+    appearanceLoadPromise = (async () => {
+      if (!isElectron()) {
+        applyFontSize(get().fontSize)
+        applyUiScale(get().uiScale)
+        set({ loaded: true })
+        return
       }
-    }
-    const [fontSize, uiScale, sidebarVisible, convListVisible, convListWidth, showActivity, showToolCalls, showReasoning] =
-      await Promise.all([
-        read(KEYS.fontSize),
-        read(KEYS.uiScale),
-        read(KEYS.sidebarVisible),
-        read(KEYS.convListVisible),
-        read(KEYS.convListWidth),
-        read(KEYS.showActivity),
-        read(KEYS.showToolCalls),
-        read(KEYS.showReasoning),
-      ])
-    // 开关类「没写过」按默认开（true）处理：只有显式存了 'false' 才算关
-    const next = {
-      fontSize: clamp(parseInt(fontSize ?? '', 10), FONT_SIZE_MIN, FONT_SIZE_MAX, 14),
-      uiScale: clamp(parseFloat(uiScale ?? ''), UI_SCALE_MIN, UI_SCALE_MAX, 1),
-      sidebarVisible: sidebarVisible !== 'false',
-      convListVisible: convListVisible !== 'false',
-      convListWidth: (WIDTHS.includes(convListWidth as ConvListWidth) ? convListWidth : 'normal') as ConvListWidth,
-      showActivity: showActivity !== 'false',
-      showToolCalls: showToolCalls !== 'false',
-      showReasoning: showReasoning !== 'false',
-      loaded: true,
-    }
-    set(next)
-    applyFontSize(next.fontSize)
-    applyUiScale(next.uiScale)
+      const read = async (key: string): Promise<string | null> => {
+        try {
+          return await getAPI().settings.get(key)
+        } catch {
+          return null
+        }
+      }
+      const [fontSize, uiScale, sidebarVisible, convListVisible, convListWidth, showActivity, showToolCalls, showReasoning] =
+        await Promise.all([
+          read(KEYS.fontSize),
+          read(KEYS.uiScale),
+          read(KEYS.sidebarVisible),
+          read(KEYS.convListVisible),
+          read(KEYS.convListWidth),
+          read(KEYS.showActivity),
+          read(KEYS.showToolCalls),
+          read(KEYS.showReasoning),
+        ])
+      const cur = get()
+      // 开关类「没写过」按默认开（true）处理：只有显式存了 'false' 才算关；读取期间已被用户改过的字段不覆盖
+      const next = {
+        fontSize: dirtyAppearanceKeys.has('fontSize') ? cur.fontSize : clamp(parseInt(fontSize ?? '', 10), FONT_SIZE_MIN, FONT_SIZE_MAX, 14),
+        uiScale: dirtyAppearanceKeys.has('uiScale') ? cur.uiScale : clamp(parseFloat(uiScale ?? ''), UI_SCALE_MIN, UI_SCALE_MAX, 1),
+        sidebarVisible: dirtyAppearanceKeys.has('sidebarVisible') ? cur.sidebarVisible : sidebarVisible !== 'false',
+        convListVisible: dirtyAppearanceKeys.has('convListVisible') ? cur.convListVisible : convListVisible !== 'false',
+        convListWidth: dirtyAppearanceKeys.has('convListWidth')
+          ? cur.convListWidth
+          : ((WIDTHS.includes(convListWidth as ConvListWidth) ? convListWidth : 'normal') as ConvListWidth),
+        showActivity: dirtyAppearanceKeys.has('showActivity') ? cur.showActivity : showActivity !== 'false',
+        showToolCalls: dirtyAppearanceKeys.has('showToolCalls') ? cur.showToolCalls : showToolCalls !== 'false',
+        showReasoning: dirtyAppearanceKeys.has('showReasoning') ? cur.showReasoning : showReasoning !== 'false',
+        loaded: true,
+      }
+      set(next)
+      applyFontSize(next.fontSize)
+      applyUiScale(next.uiScale)
+    })().finally(() => {
+      appearanceLoadPromise = null
+    })
+    return appearanceLoadPromise
   },
 
   setFontSize: (n) => {
+    dirtyAppearanceKeys.add('fontSize')
     const v = clamp(Math.round(n), FONT_SIZE_MIN, FONT_SIZE_MAX, 14)
     set({ fontSize: v })
     applyFontSize(v)
@@ -140,6 +154,7 @@ export const useAppearanceStore = create<AppearanceState>()((set, get) => ({
   },
 
   setUiScale: (n) => {
+    dirtyAppearanceKeys.add('uiScale')
     const v = clamp(Math.round(n * 100) / 100, UI_SCALE_MIN, UI_SCALE_MAX, 1)
     set({ uiScale: v })
     applyUiScale(v)
@@ -147,31 +162,37 @@ export const useAppearanceStore = create<AppearanceState>()((set, get) => ({
   },
 
   setSidebarVisible: (v) => {
+    dirtyAppearanceKeys.add('sidebarVisible')
     set({ sidebarVisible: v })
     save(KEYS.sidebarVisible, String(v))
   },
 
   setConvListVisible: (v) => {
+    dirtyAppearanceKeys.add('convListVisible')
     set({ convListVisible: v })
     save(KEYS.convListVisible, String(v))
   },
 
   setConvListWidth: (w) => {
+    dirtyAppearanceKeys.add('convListWidth')
     set({ convListWidth: w })
     save(KEYS.convListWidth, w)
   },
 
   setShowActivity: (v) => {
+    dirtyAppearanceKeys.add('showActivity')
     set({ showActivity: v })
     save(KEYS.showActivity, String(v))
   },
 
   setShowToolCalls: (v) => {
+    dirtyAppearanceKeys.add('showToolCalls')
     set({ showToolCalls: v })
     save(KEYS.showToolCalls, String(v))
   },
 
   setShowReasoning: (v) => {
+    dirtyAppearanceKeys.add('showReasoning')
     set({ showReasoning: v })
     save(KEYS.showReasoning, String(v))
   },

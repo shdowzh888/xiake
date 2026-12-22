@@ -6,6 +6,7 @@
 import { create } from 'zustand'
 import { getAPI, isElectron } from '@/lib/ipc'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { useUIStore } from '@/stores/uiStore'
 import type { AutomationCreateInput, AutomationInfo } from '@/lib/xiakeTypes'
 
@@ -15,8 +16,8 @@ export interface AutomationsState {
   error: string | null
   /** 正在执行操作的自动化 id（同一时刻只允许一个） */
   busy: string | null
-  /** silent：轮询 / 静默刷新，不切 loading，避免列表闪烁 */
-  load: (silent?: boolean) => Promise<boolean>
+  /** silent：轮询 / 静默刷新；force：操作后强制发起（不被在途轮询吞掉） */
+  load: (silent?: boolean, force?: boolean) => Promise<boolean>
   create: (input: AutomationCreateInput) => Promise<boolean>
   pause: (id: string) => Promise<boolean>
   resume: (id: string) => Promise<boolean>
@@ -46,15 +47,15 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
     if (!silent || prev !== message) toast(message, 'error')
   }
 
-  const load = async (silent = false): Promise<boolean> => {
+  const load = async (silent = false, force = false): Promise<boolean> => {
     if (!isElectron()) {
       const message = '定时任务需要桌面端环境'
       set({ loading: false, error: message })
       if (!silent) toast(message, 'error')
       return false
     }
-    // 轮询这一拍已经在途就跳过；手动刷新照常发起
-    if (silent && listInFlight) return false
+    // 普通轮询这一拍已经在途就跳过；手动刷新与写后强制回读照常发起
+    if (silent && !force && listInFlight) return false
     const seq = ++loadSeq
     listInFlight = true
     if (!silent) set({ loading: true })
@@ -90,6 +91,7 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
       toast('定时任务需要桌面端环境', 'error')
       return false
     }
+    if (get().busy) return false
     set({ busy: id })
     try {
       const r = await fn(id)
@@ -98,7 +100,7 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
         return false
       }
       toast(`${label}成功`, 'success')
-      await load(true)
+      await load(true, true)
       return true
     } catch (e) {
       fail(e instanceof Error ? e.message : `${label}失败`, false)
@@ -111,16 +113,17 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
   // prompt 动作必须有会话落点 —— 内核对这两种情况会直接拒绝（实测报错）：
   //   A prompt action needs `to` when there is no session
   //   A prompt to a subagent needs a session to be its parent
-  // 当前没打开会话时按需新建一个作为运行容器。
+  // 当前没打开会话（或仅为离线 ephemeral 会话）时按需新建一个真实的内核会话。
   const ensureSession = async (): Promise<string | null> => {
     const current = useChatStore.getState().currentSessionID
-    if (current) return current
+    if (current && !isEphemeralSessionId(current)) return current
     try {
       const r = await getAPI().engine.sessionCreate({})
       const info = r?.data ?? r
       const id = typeof info?.id === 'string' ? info.id : ''
       if (!id) return null
       toast('已新建一个会话作为定时任务的运行容器', 'info')
+      void useChatStore.getState().loadSessions()
       return id
     } catch (e) {
       fail(e instanceof Error ? e.message : '创建会话失败', false)
@@ -153,7 +156,7 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
         return false
       }
       toast('定时任务已创建', 'success')
-      await load(true)
+      await load(true, true)
       return true
     } catch (e) {
       fail(e instanceof Error ? e.message : '创建定时任务失败', false)
@@ -166,6 +169,7 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
       toast('定时任务需要桌面端环境', 'error')
       return false
     }
+    if (get().busy) return false
     set({ busy: id })
     try {
       const r = await getAPI().engine.automation.delete(id)
@@ -174,7 +178,7 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
         return false
       }
       toast('定时任务已删除', 'success')
-      await load(true)
+      await load(true, true)
       return true
     } catch (e) {
       fail(e instanceof Error ? e.message : '删除定时任务失败', false)
