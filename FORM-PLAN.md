@@ -129,4 +129,9 @@
 - 测试：`src/lib/engine/form.test.ts`（归一化 / 联动 / 校验 / 提交载荷 / 错误分类）、
   `chatStore.test.ts`（refresh / reply / cancel / 删会话）、`sseHandlers.test.ts`（created / replied / cancelled / 删会话）、
   `opencodev2.test.ts`（四个方法透传与错误收敛）。
+- **2026-12-23 审计补强**：
+  - `external.url` 强制 `http:` / `https:` 协议白名单（`isAllowedFormUrl`），`FormPanel` 链接显示目标主机；
+  - `form.ts` 新增 `resolveVisibleFields` 按声明顺序计算多级 `when` 级联可见性（A → B → C），将 `''` / `[]` 视作未填与内核 `matches(undefined)` 对齐；非必填空 `multiselect` 跳过 `minItems`；`buildFormAnswer` 对所有 `external` 字段无条件写 `true`；`classifyFormError` 去掉 `^` 锚点兼容 Electron IPC 前缀；
+  - `FormPanel.tsx` 的 `MultiSelect` 改为正交独立 state（`pickedOptions` / `extraCustom` / `customText`），修复自定义输入途经预设项名时吞勾选、点不中与丢失多默认自定义项，数字框防 `NaN`；
+  - `chatStore.ts` 的 `refreshForms` / `replyForm` / `cancelForm` 统一加 per-session 序号守卫防旧响应复活已答/已跳过表单。
 - 未做真机验证（需要模型实际调用 `question` 工具）；权限弹窗是否真的出现也待真机复核（§2 已注明）。

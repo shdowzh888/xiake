@@ -5,6 +5,7 @@
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
+import { useUIStore } from '@/stores/uiStore'
 import { Brain, User, FileText } from 'lucide-react'
 import ViewHeader from '@/components/ui/ViewHeader'
 import StatusDot from '@/components/ui/StatusDot'
@@ -26,8 +27,11 @@ export default function MemoryView() {
   const [saved, setSaved] = useState(false)
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
+  const [readError, setReadError] = useState<string | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const activeTypeRef = useRef<MemoryType>(activeType)
+  activeTypeRef.current = activeType
 
   useEffect(() => {
     return () => {
@@ -39,6 +43,7 @@ export default function MemoryView() {
     if (!isElectron()) { setLoading(false); return }
     let alive = true
     setLoading(true)
+    setReadError(null)
     getAPI().files.readMemory(activeType)
       .then((data) => {
         if (!alive) return
@@ -48,8 +53,11 @@ export default function MemoryView() {
       })
       .catch((err) => {
         if (!alive) return
+        const msg = err instanceof Error ? err.message : String(err)
         console.error('[MemoryView] readMemory failed:', err)
-        setContent(getDefaultContent(activeType))
+        // 读取失败绝不用默认模板覆盖编辑器：否则用户一旦保存会把磁盘原有记忆文件破坏掉
+        setReadError(`读取失败：${msg}`)
+        useUIStore.getState().addToast(`读取记忆文件失败：${msg}`, 'error')
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -58,14 +66,20 @@ export default function MemoryView() {
   }, [activeType])
 
   const handleSave = useCallback(async () => {
-    // 加载中禁止保存：切 Tab 后新文件内容尚未读回时 content 仍是旧文件，允许保存会串写覆盖
-    if (!isElectron() || loading) return
-    await getAPI().files.writeMemory(activeType, content)
-    setSaved(true)
-    setLastSavedAt(Date.now())
-    if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
-    savedTimerRef.current = setTimeout(() => setSaved(false), 2000)
-  }, [activeType, content, loading])
+    // 加载中或读取失败时禁止保存，避免串写另一个 Tab 文件或用模板覆盖原文件
+    if (!isElectron() || loading || readError) return
+    const targetType = activeType
+    try {
+      await getAPI().files.writeMemory(targetType, content)
+      if (activeTypeRef.current !== targetType) return
+      setSaved(true)
+      setLastSavedAt(Date.now())
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = setTimeout(() => setSaved(false), 2000)
+    } catch (err) {
+      useUIStore.getState().addToast(`保存失败：${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }, [activeType, content, loading, readError])
 
   // Cmd+S / Ctrl+S 保存
   useEffect(() => {
@@ -113,7 +127,12 @@ export default function MemoryView() {
             {tabs.map(({ type, icon: Icon, label }) => (
               <button
                 key={type}
-                onClick={() => { if (type !== activeType) setActiveType(type) }}
+                onClick={() => {
+                  if (type === activeType) return
+                  // 同步置 loading，杜绝切 Tab 后单帧内 content 仍是旧文件却允许 Ctrl+S 的窗口
+                  setLoading(true)
+                  setActiveType(type)
+                }}
                 className={`mc-press flex items-center gap-1.5 px-2.5 h-6 rounded-[6px] text-xs cursor-pointer ${
                   activeType === type
                     ? 'mc-segment-thumb text-mc-text font-medium'
@@ -132,6 +151,11 @@ export default function MemoryView() {
       {loading ? (
         <div className="flex-1 flex items-center justify-center bg-mc-surface shadow-[inset_1px_0_0_var(--separator)]">
           <Spinner size={16} tone="muted" />
+        </div>
+      ) : readError ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-2 bg-mc-surface shadow-[inset_1px_0_0_var(--separator)] px-6 text-center">
+          <p className="text-xs text-mc-error">{readError}</p>
+          <p className="text-2xs text-mc-text-muted">为避免覆盖原有文件，已禁用编辑保存，请检查磁盘权限后重新切换标签页。</p>
         </div>
       ) : (
         <div className="flex flex-1 min-h-0">

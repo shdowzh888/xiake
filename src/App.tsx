@@ -10,11 +10,13 @@ import { preloadMarkdown } from '@/lib/markdown'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { getEngine } from '@/lib/engine'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { connectToServer } from '@/lib/api'
+import { log } from '@/lib/logger'
 import ChatView from '@/views/ChatView'
 import type { ViewId } from '@/lib/types'
 
-// 视图级错误边界：任意视图渲染崩溃或懒加载失败时不把整窗白屏，给用户恢复入口
+// 视图级错误边界：任意视图渲染崩溃或懒加载失败时不把整窗白屏，写日志并给用户恢复入口
 class ViewErrorBoundary extends Component<
   { children: ReactNode; resetKey?: string },
   { error: Error | null }
@@ -23,6 +25,10 @@ class ViewErrorBoundary extends Component<
 
   static getDerivedStateFromError(error: Error) {
     return { error }
+  }
+
+  componentDidCatch(error: Error, info: { componentStack?: string }) {
+    log.error('[ViewErrorBoundary] 渲染异常:', error.message, info?.componentStack || '')
   }
 
   componentDidUpdate(prevProps: { resetKey?: string }) {
@@ -93,9 +99,16 @@ function App() {
       if (connected) {
         const prev = state.serverState
         if (prev.status === 'disconnected') {
-          // 引擎已回报连接成功：直接置 ready 并拉会话，不再重复调用 retryInit → connectToServer
+          // 引擎已回报连接成功：直接置 ready 并拉会话；若当前停留在真实会话上，补拉消息/表单/队列
           useChatStore.getState().setServerState({ status: 'ready', port: 0, password: '', mode: 'opencode-v2' })
-          void useChatStore.getState().loadSessions()
+          const chat = useChatStore.getState()
+          void chat.loadSessions()
+          const sid = chat.currentSessionID
+          if (sid && !isEphemeralSessionId(sid)) {
+            void chat.loadMessages(sid)
+            void chat.refreshInbox(sid)
+            void chat.refreshForms(sid)
+          }
         }
       } else {
         useChatStore.getState().setServerState({ status: 'disconnected' })

@@ -60,9 +60,9 @@ export async function getDefaultProvider(): Promise<{ providerId: string; modelI
       return { providerId: tpl.id, modelId: tpl.models[0].id }
     }
   }
-  // 尝试自定义（必须已启用、有模型且已配 Key）
+  // 尝试自定义（兼容未显式写 enabled 的历史条目：只要不是明确 false 且有模型与 Key 即视为可用）
   const providers = await loadProviders()
-  const first = providers.find((p) => p.enabled && p.models.length > 0 && !!keys[p.id])
+  const first = providers.find((p) => p.enabled !== false && p.models.length > 0 && !!keys[p.id])
   if (first) {
     return { providerId: first.id, modelId: first.models[0].id }
   }

@@ -266,10 +266,11 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
     const picked = freeOpt ?? kernelDefault ?? keyed ?? (latestAfter.currentModel ? undefined : kernelOpts[0])
     if (!picked) return
     if (stale()) return
-    // 若 await 期间用户已手动切到了其他有效模型，不再覆盖用户选择
+    // 若 await 期间用户已手动切到了其他模型，或显式确认了当前模型，不再覆盖用户选择
     if (
       latestAfter.currentProvider !== latest.currentProvider ||
-      latestAfter.currentModel !== latest.currentModel
+      latestAfter.currentModel !== latest.currentModel ||
+      (!latest.modelPickedByUser && latestAfter.modelPickedByUser)
     ) {
       return
     }

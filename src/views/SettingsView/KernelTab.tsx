@@ -4,7 +4,7 @@
 // 写入只改目标节点（jsonc-parser），用户手写注释与其余键原样保留；语义无变化不落盘，
 // 配置真变了才重启内核。内核 v2 schema 的键是复数：agents.<name> / commands.<name>。
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { Bot, Terminal, FileCode, Plus, Trash2, RefreshCw, Save } from 'lucide-react'
 import Button from '@/components/ui/Button'
@@ -76,6 +76,8 @@ export default function KernelTab() {
   const [commands, setCommands] = useState<CommandRow[]>([])
   const [rawText, setRawText] = useState('')
   const [rawDirty, setRawDirty] = useState(false)
+  const rawDirtyRef = useRef(false)
+  rawDirtyRef.current = rawDirty
 
   const [agentModal, setAgentModal] = useState(false)
   const [agentEditing, setAgentEditing] = useState(false)
@@ -187,8 +189,8 @@ export default function KernelTab() {
       addToast(e instanceof Error ? e.message : '保存失败', 'error')
     } finally {
       setBusy(false)
-      // 无论成败都回读：保存会重启内核，IPC 回复可能丢失，列表不能停在旧状态
-      await load(true)
+      // 无论成败都回读：保存会重启内核，IPC 回复可能丢失，列表不能停在旧状态；同时保护未保存的 rawText 草稿
+      await load(true, rawDirtyRef.current)
     }
   }
   const removeAgent = async (name: string) => {
@@ -200,7 +202,7 @@ export default function KernelTab() {
       addToast(e instanceof Error ? e.message : '删除失败', 'error')
     } finally {
       setBusy(false)
-      await load(true)
+      await load(true, rawDirtyRef.current)
     }
   }
 
@@ -233,7 +235,7 @@ export default function KernelTab() {
       addToast(e instanceof Error ? e.message : '保存失败', 'error')
     } finally {
       setBusy(false)
-      await load(true)
+      await load(true, rawDirtyRef.current)
     }
   }
   const removeCommand = async (name: string) => {
@@ -245,7 +247,7 @@ export default function KernelTab() {
       addToast(e instanceof Error ? e.message : '删除失败', 'error')
     } finally {
       setBusy(false)
-      await load(true, rawDirty)
+      await load(true, rawDirtyRef.current)
     }
   }
 

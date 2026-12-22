@@ -362,15 +362,31 @@ function MultiSelect({
   onChange: (v: FormValue | undefined) => void
 }) {
   const options = field.options ?? []
-  const selected = Array.isArray(value) ? value : []
   const optionValues = new Set(options.map((o) => o.value))
-  const initialCustom = selected.filter((v) => !optionValues.has(v))
-  // 用独立本地 state 维护自定义输入框文本，避免用户输入途经某个预设 option.value 时被反向清空或产出重复项
-  const [customOpen, setCustomOpen] = useState(initialCustom.length > 0)
-  const [customText, setCustomText] = useState(initialCustom[0] ?? '')
+  // 将预设勾选项与自定义输入彻底正交维护：不再从去重后的扁平数组反向推断，
+  // 避免自定义输入途经已有预设项名时误清预设勾选、或预设项点不中、或丢失多条默认自定义项
+  const [pickedOptions, setPickedOptions] = useState<string[]>(() => {
+    const initial = Array.isArray(value) ? value : []
+    return initial.filter((v) => optionValues.has(v))
+  })
+  const [extraCustom] = useState<string[]>(() => {
+    const initial = Array.isArray(value) ? value : []
+    return initial.filter((v) => !optionValues.has(v)).slice(1)
+  })
+  const [customOpen, setCustomOpen] = useState(() => {
+    const initial = Array.isArray(value) ? value : []
+    return initial.some((v) => !optionValues.has(v))
+  })
+  const [customText, setCustomText] = useState(() => {
+    const initial = Array.isArray(value) ? value : []
+    return initial.find((v) => !optionValues.has(v)) ?? ''
+  })
 
-  const commit = (pickedOptions: string[], nextCustom: string, nextCustomOpen: boolean) => {
-    const merged = [...pickedOptions]
+  const commit = (nextPicked: string[], nextCustom: string, nextCustomOpen: boolean) => {
+    const merged = [...nextPicked]
+    for (const extra of extraCustom) {
+      if (!merged.includes(extra)) merged.push(extra)
+    }
     const trimmed = nextCustom.trim()
     if (nextCustomOpen && trimmed && !merged.includes(trimmed)) {
       merged.push(trimmed)
@@ -378,13 +394,11 @@ function MultiSelect({
     onChange(merged)
   }
 
-  // 已勾选的预设项：排除仅来自 customText 的那一项
-  const pickedOptions = selected.filter((v) => optionValues.has(v) && !(customOpen && v === customText.trim() && !selected.some((x, idx) => x === v && selected.indexOf(x) !== idx)))
-
   const toggle = (val: string) => {
     const next = pickedOptions.includes(val)
       ? pickedOptions.filter((v) => v !== val)
       : [...pickedOptions, val]
+    setPickedOptions(next)
     commit(next, customText, customOpen)
   }
   const setCustom = (text: string) => {

@@ -150,11 +150,11 @@ function planConfigInternal(data, keys, params, modelsByProvider, store, opts) {
         if (typeof mid !== 'string' || !mid) continue
         const entry = isRecord(def.models[mid]) ? def.models[mid] : {}
         const optsObj = isRecord(entry.options) ? entry.options : {}
-        if (typeof p.temperature === 'number') optsObj.temperature = p.temperature
+        if (typeof p.temperature === 'number' && Number.isFinite(p.temperature)) optsObj.temperature = p.temperature
         else delete optsObj.temperature
-        if (typeof p.maxTokens === 'number') optsObj.maxTokens = p.maxTokens
+        if (typeof p.maxTokens === 'number' && Number.isFinite(p.maxTokens)) optsObj.maxTokens = p.maxTokens
         else delete optsObj.maxTokens
-        if (typeof p.topP === 'number') optsObj.topP = p.topP
+        if (typeof p.topP === 'number' && Number.isFinite(p.topP)) optsObj.topP = p.topP
         else delete optsObj.topP
         entry.options = optsObj
         // limit 模型元数据：context/output 必须成对（schema 要求），缺一不写
@@ -297,7 +297,8 @@ function writeText(nextText, configPath) {
   const current = mcpConfig.readText(target)
   if (current.trim() !== '') {
     const before = parseRoot(current)
-    if (!before.errors.length && JSON.stringify(before.data) === JSON.stringify(parsed.data)) {
+    // 语义无变化不写盘（用键序无关 deepEqual，避免只调换对象键序或改缩进就覆写磁盘并重启宿主）
+    if (!before.errors.length && mcpConfig.deepEqual(before.data, parsed.data)) {
       return { ok: true, changed: false }
     }
   }

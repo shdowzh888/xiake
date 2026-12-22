@@ -44,7 +44,7 @@ interface PaletteItem {
   /** 根列表空查询时是否展示 */
   pinned?: boolean
   /** 选中后进入二级列表而不是执行 */
-  drill?: () => { title: string; items: PaletteItem[] }
+  drill?: PaletteDrill
   run?: () => void | Promise<void>
 }
 
@@ -52,7 +52,8 @@ export default function CommandPalette() {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
-  const [subpage, setSubpage] = useState<{ title: string; items: PaletteItem[] } | null>(null)
+  // 子页只存类型键，列表内容从最新 modelItems / agentItems / commandItems 实时派生，后台刷新自动生效
+  const [subpageKind, setSubpageKind] = useState<PaletteDrill | null>(null)
   const [models, setModels] = useState<KernelModelInfo[]>([])
   const [agents, setAgents] = useState<KernelAgentInfo[]>([])
   const [commands, setCommands] = useState<KernelCommandInfo[]>([])
@@ -67,7 +68,7 @@ export default function CommandPalette() {
   const close = () => {
     setOpen(false)
     setQuery('')
-    setSubpage(null)
+    setSubpageKind(null)
     setPendingDrill(null)
     setIndex(0)
   }
@@ -78,14 +79,14 @@ export default function CommandPalette() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setOpen((v) => {
-          if (v) { setQuery(''); setSubpage(null); setPendingDrill(null); setIndex(0) }
+          if (v) { setQuery(''); setSubpageKind(null); setPendingDrill(null); setIndex(0) }
           return !v
         })
       }
     }
     const onOpen = (e: Event) => {
       const drill = (e as CustomEvent)?.detail?.drill
-      setOpen(true); setQuery(''); setSubpage(null); setIndex(0)
+      setOpen(true); setQuery(''); setSubpageKind(null); setIndex(0)
       setPendingDrill(typeof drill === 'string' ? (drill as PaletteDrill) : null)
     }
     window.addEventListener('keydown', onKey)
@@ -96,14 +97,14 @@ export default function CommandPalette() {
     }
   }, [])
 
-  // 仅打开态处理 Escape：在子页时先退回根列表（与底部「Esc 返回」提示一致），在根列表时才关闭
+  // 仅打开态处理 Escape：IME 组字时放行给输入法；在子页时先退回根列表（与底部「Esc 返回」提示一致），在根列表时才关闭
   useEffect(() => {
     if (!open) return
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return
       e.preventDefault()
-      if (subpage) {
-        setSubpage(null)
+      if (subpageKind) {
+        setSubpageKind(null)
         setQuery('')
         setIndex(0)
       } else {
@@ -115,7 +116,7 @@ export default function CommandPalette() {
     }
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
-  }, [open, subpage])
+  }, [open, subpageKind])
 
   // 每次打开刷新内核目录（避免内核未就绪时首次打开锁死空列表，也确保新增 Agent/命令立即可见）
   useEffect(() => {
@@ -231,16 +232,23 @@ export default function CommandPalette() {
   // 带 drill 打开时：等目录到齐再进二级列表（目录还没到就停在根列表，别闪一个空页）
   useEffect(() => {
     if (!open || !pendingDrill) return
-    const target =
+    const count =
       pendingDrill === 'model'
-        ? { title: '切换模型', items: modelItems }
+        ? modelItems.length
         : pendingDrill === 'agent'
-          ? { title: '切换 Agent', items: agentItems }
-          : { title: '运行内核命令', items: commandItems }
-    if (target.items.length === 0) return
-    setSubpage(target)
+          ? agentItems.length
+          : commandItems.length
+    if (count === 0) return
+    setSubpageKind(pendingDrill)
     setPendingDrill(null)
-  }, [open, pendingDrill, modelItems, agentItems, commandItems])
+  }, [open, pendingDrill, modelItems.length, agentItems.length, commandItems.length])
+
+  const subpage = useMemo(() => {
+    if (!subpageKind) return null
+    if (subpageKind === 'model') return { title: '切换模型', items: modelItems }
+    if (subpageKind === 'agent') return { title: '切换 Agent', items: agentItems }
+    return { title: '运行内核命令', items: commandItems }
+  }, [subpageKind, modelItems, agentItems, commandItems])
 
   const rootItems: PaletteItem[] = useMemo(() => {
     const hasSession = !!currentSessionID
@@ -289,19 +297,19 @@ export default function CommandPalette() {
         id: 'drill-model', group: '内核能力', label: '切换模型', hint: `${modelItems.length} 个可用`,
         keywords: 'model 模型 切换 免费',
         icon: Cpu, tint: 'mc-tile-sky', pinned: true,
-        drill: () => ({ title: '切换模型', items: modelItems }),
+        drill: 'model',
       },
       {
         id: 'drill-agent', group: '内核能力', label: '切换 Agent', hint: `${agentItems.length} 个可用`,
         keywords: 'agent 智能体 切换 build plan',
         icon: Bot, tint: 'mc-tile-indigo', pinned: true,
-        drill: () => ({ title: '切换 Agent', items: agentItems }),
+        drill: 'agent',
       },
       {
         id: 'drill-command', group: '内核能力', label: '运行内核命令', hint: `${commandItems.length} 个已注册`,
         keywords: 'command 命令 init review goal automation',
         icon: Terminal, tint: 'mc-tile-amber', pinned: true,
-        drill: () => ({ title: '运行内核命令', items: commandItems }),
+        drill: 'command',
       },
       { id: 'view-automations', group: '视图', label: '定时任务', keywords: 'automation 定时 计划 任务', icon: Clock, tint: 'mc-tile-amber', pinned: true, run: () => goView('automations') },
       { id: 'view-memory', group: '视图', label: '记忆', keywords: 'memory 记忆', icon: Brain, tint: 'mc-tile-violet', pinned: true, run: () => goView('memory') },
@@ -362,7 +370,8 @@ export default function CommandPalette() {
 
   const activate = (item: PaletteItem) => {
     if (item.drill) {
-      setSubpage(item.drill())
+      setSubpageKind(item.drill)
+      setPendingDrill(null)
       setQuery('')
       setIndex(0)
       return
@@ -383,9 +392,9 @@ export default function CommandPalette() {
       e.preventDefault()
       const item = visible[activeIndex]
       if (item) activate(item)
-    } else if (e.key === 'Backspace' && !query && subpage) {
+    } else if (e.key === 'Backspace' && !query && subpageKind) {
       e.preventDefault()
-      setSubpage(null)
+      setSubpageKind(null)
       setIndex(0)
     }
   }
@@ -409,7 +418,7 @@ export default function CommandPalette() {
         <div className="flex items-center gap-2 px-3 h-11 border-b border-mc-separator">
           {subpage ? (
             <button
-              onClick={() => { setSubpage(null); setIndex(0) }}
+              onClick={() => { setSubpageKind(null); setIndex(0) }}
               className="mc-press p-1 -ml-1 rounded-md text-mc-text-muted hover:text-mc-text hover:bg-mc-hover cursor-pointer"
               title="返回"
             >

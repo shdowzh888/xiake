@@ -106,15 +106,30 @@ export default function SkillsView() {
     setEditorOpen(true)
   }
 
+  const extractFrontmatterName = (raw: string): string | null => {
+    const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+    if (!fm) return null
+    const m = fm[1].match(/^name:\s*(.+?)\s*$/m)
+    if (!m) return null
+    const val = m[1].trim()
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      return val.slice(1, -1).trim() || null
+    }
+    return val || null
+  }
+
   const handleSave = async () => {
     if (!isElectron()) return
-    // 兼容 LF 与 Windows CRLF 换行
-    const nameMatch = editorContent.match(/^---\r?\n[\s\S]*?^name:\s*(.+?)\s*$/m)
-    const frontName = nameMatch ? nameMatch[1].trim() : `skill-${Date.now()}`
-    // 编辑既有技能时优先写回原目录名（如默认技能目录 xiake-workflow 与 name: Xiake Workflow 不一致），防止保存后分裂出两份
-    const origDirName = editingSkill?.location
-      ? editingSkill.location.replace(/[/\\]+$/, '').split(/[/\\]/).pop()
-      : undefined
+    const frontName = extractFrontmatterName(editorContent) || `skill-${Date.now()}`
+    // 编辑既有技能时优先写回原目录名（兼容本地 location 与内核 Skill.Info.path 两种路径字段），防止保存后分裂出两份
+    const skillPath = editingSkill?.location || (editingSkill as any)?.path
+    let origDirName: string | undefined
+    if (typeof skillPath === 'string' && skillPath) {
+      const cleaned = skillPath.replace(/[/\\]+$/, '')
+      const parts = cleaned.split(/[/\\]/)
+      const last = parts.pop()
+      origDirName = last?.toLowerCase() === 'skill.md' ? parts.pop() : last
+    }
     const targetDir = origDirName || frontName
     try {
       await getAPI().files.writeSkill(targetDir, editorContent)
@@ -149,8 +164,7 @@ export default function SkillsView() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const content = await response.text()
       if (!/^---\r?\n/.test(content)) throw new Error('无效的 SKILL.md：缺少 YAML frontmatter')
-      const nameMatch = content.match(/^---\r?\n[\s\S]*?^name:\s*(.+?)\s*$/m)
-      const name = nameMatch ? nameMatch[1].trim() : `skill-${Date.now()}`
+      const name = extractFrontmatterName(content) || `skill-${Date.now()}`
       await getAPI().files.writeSkill(name, content)
       setDownloadOpen(false)
       setDownloadUrl('')

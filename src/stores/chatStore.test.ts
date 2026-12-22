@@ -582,5 +582,38 @@ describe('session.revert.committed 消息重载', () => {
     expect(engineMock.getMessages).not.toHaveBeenCalled()
     expect(useChatStore.getState().messages['sess-1']).toHaveLength(1)
   })
+
+  it('内核恢复后在 ephemeral- 会话发消息自动新建真实会话；删除 ephemeral- 会话不调内核', async () => {
+    vi.clearAllMocks()
+    useChatStore.setState({
+      serverState: { status: 'ready', port: 0, password: '', mode: 'opencode-v2' },
+      currentSessionID: 'ephemeral-old',
+      currentProvider: 'openai',
+      currentModel: 'gpt-4o',
+      messages: { 'ephemeral-old': [] },
+      sessionStatus: {},
+    })
+    engineMock.isConnected = true
+    engineMock.createSession.mockResolvedValueOnce({
+      id: 'sess-real',
+      slug: 'sess-real',
+      projectID: '',
+      directory: '',
+      title: 'hello',
+      version: '',
+      time: { updated: 1 },
+    } as any)
+    await useChatStore.getState().sendMessage('hello')
+    expect(engineMock.createSession).toHaveBeenCalledTimes(1)
+    expect(engineMock.sendMessage).toHaveBeenCalledWith('sess-real', expect.anything(), expect.anything())
+
+    vi.clearAllMocks()
+    useChatStore.setState({
+      messages: { 'ephemeral-old': [{ info: { id: 'm1', sessionID: 'ephemeral-old', role: 'user' }, parts: [] } as any] },
+    })
+    await useChatStore.getState().deleteSession('ephemeral-old')
+    expect(engineMock.deleteSession).not.toHaveBeenCalled()
+    expect(useChatStore.getState().messages['ephemeral-old']).toBeUndefined()
+  })
 })
 

@@ -28,6 +28,14 @@ function writeMemory(type, content) {
   fs.writeFileSync(path.join(dir, filename), content, 'utf-8')
 }
 
+function stripYamlQuotes(s) {
+  const t = String(s || '').trim()
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1).trim()
+  }
+  return t
+}
+
 function readSkills() {
   const skillsDir = getSkillsDir()
   if (!fs.existsSync(skillsDir)) return []
@@ -49,7 +57,7 @@ function readSkills() {
           const nameMatch = frontmatter.match(/^name:\s*(.+?)\s*$/m)
           const descMatch = frontmatter.match(/^description:\s*["']?(.+?)["']?\s*$/m)
           const triggerMatch = frontmatter.match(/^triggers:\s*\r?\n((?:\s+- .+\r?\n?)+)/m)
-          if (nameMatch) name = nameMatch[1].trim()
+          if (nameMatch) name = stripYamlQuotes(nameMatch[1]) || dir.name
           if (descMatch) description = descMatch[1].trim()
           if (triggerMatch) {
             triggers = triggerMatch[1].split(/\r?\n/)
@@ -99,6 +107,8 @@ function writeSkill(name, content) {
 function findSkillDirByFrontmatterName(name) {
   const skillsDir = getSkillsDir()
   if (!fs.existsSync(skillsDir)) return null
+  const target = stripYamlQuotes(name)
+  if (!target) return null
   try {
     const dirs = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory())
     for (const dir of dirs) {
@@ -107,24 +117,29 @@ function findSkillDirByFrontmatterName(name) {
       const content = fs.readFileSync(skillFile, 'utf-8')
       const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
       const nm = m ? m[1].match(/^name:\s*(.+?)\s*$/m) : null
-      if (nm && nm[1].trim() === name) return skillDirFor(dir.name)
+      if (nm && stripYamlQuotes(nm[1]) === target) return skillDirFor(dir.name)
     }
   } catch {}
   return null
 }
 
 function deleteSkill(name) {
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new Error('技能名称非法：不能包含路径分隔符或非法字符')
+  }
   const skillDir = skillDirFor(name)
-  if (!skillDir) throw new Error('技能名称非法：不能包含路径分隔符或非法字符')
-  if (fs.existsSync(skillDir)) {
+  if (skillDir && fs.existsSync(skillDir)) {
     fs.rmSync(skillDir, { recursive: true, force: true })
     return
   }
-  // 兼容目录名与 frontmatter name 不一致的技能（如默认目录 xiake-workflow、name: Xiake Workflow）
+  // 兼容目录名与 frontmatter name 不一致、或 frontmatter name 带引号/冒号等合法 YAML 字符的技能；
+  // findSkillDirByFrontmatterName 返回的路径仍经 skillDirFor(dir.name) 安全校验
   const matched = findSkillDirByFrontmatterName(name.trim())
   if (matched && fs.existsSync(matched)) {
     fs.rmSync(matched, { recursive: true, force: true })
+    return
   }
+  if (!skillDir) throw new Error('技能名称非法：不能包含路径分隔符或非法字符')
 }
 
 // 首次启动时创建默认文件

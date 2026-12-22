@@ -19,8 +19,10 @@ const { getDataDir } = require('./database.cjs')
 // === 状态 ===
 let host = null              // OpenCode SDK 实例
 let hostStarting = null      // 防并发创建的 promise
+let hostStartingGen = -1     // 当前 hostStarting 对应的代数
 let hostGeneration = 0       // 宿主生命周期代数：stopHost / 重启递增，作废在途启动的旧实例
 let restartQueue = Promise.resolve() // 串行化重启锁，避免并发配置保存交错停启
+let restartingCount = 0      // 正在执行停启重启的排队深度（覆盖 stopHost 期间 host===null 的窗口）
 let eventUnsub = null      // 事件订阅退订句柄（当前无人赋值，保留占位）
 // 被主动停掉的宿主实例：事件流因此结束时**不能**自愈重建。
 // 否则「重启宿主」和「退出应用」都会额外再起一个内核 —— 退出时进程退不掉，
@@ -34,11 +36,25 @@ function safeStringify(a) {
   if (a instanceof Error) return a.stack || a.message
   try { return JSON.stringify(a) } catch { return String(a) }
 }
+let resolvedLogPath = null
 function logPath() {
-  try {
-    const dir = app.isPackaged ? path.dirname(app.getPath('exe')) : path.join(__dirname, '..')
-    return path.join(dir, 'xiake-debug.log')
-  } catch { return null }
+  if (resolvedLogPath) return resolvedLogPath
+  // 与 main.cjs 一致：开发态写项目根目录（注意本文件位于 electron/services/，需上退两级），
+  // 打包态优先 exe 目录，只读安装目录回退到 userData/logs
+  const candidates = app.isPackaged
+    ? [path.dirname(app.getPath('exe')), path.join(app.getPath('userData'), 'logs')]
+    : [path.join(__dirname, '..', '..')]
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      const p = path.join(dir, 'xiake-debug.log')
+      const fd = fs.openSync(p, 'a')
+      fs.closeSync(fd)
+      resolvedLogPath = p
+      return p
+    } catch {}
+  }
+  return null
 }
 function debugLog(...args) {
   const msg = args.map(safeStringify).join(' ')
@@ -152,22 +168,31 @@ function isRecord(v) {
   return !!v && typeof v === 'object' && !Array.isArray(v)
 }
 
-// 串行化重启宿主：覆盖 host 已就绪与 hostStarting 在途两种窗口，避免配置变更静默落空或交错重建
+// 串行化重启宿主：覆盖 host 已就绪、hostStarting 在途、以及上一次重启中三种窗口，避免配置变更静默落空或交错重建
 function restartHostSerialized() {
-  const job = restartQueue.then(async () => {
-    if (finalShutdown) return false
-    await stopHost()
-    if (finalShutdown) return false
-    await ensureHost()
-    return true
-  })
+  restartingCount++
+  const job = restartQueue
+    .then(async () => {
+      if (finalShutdown) return false
+      await stopHost()
+      if (finalShutdown) return false
+      await ensureHost()
+      return true
+    })
+    .finally(() => {
+      restartingCount = Math.max(0, restartingCount - 1)
+    })
   restartQueue = job.catch(() => {})
   return job
 }
 
+function hasActiveOrPendingHost() {
+  return !!(host || hostStarting || restartingCount > 0)
+}
+
 // 配置真变了才重启宿主：内核只在启动时读 opencode.jsonc，agents / commands / 其它配置项都要重载才生效
 async function restartHostIfChanged(changed) {
-  if (!changed || (!host && !hostStarting)) return false
+  if (!changed || !hasActiveOrPendingHost()) return false
   return restartHostSerialized()
 }
 
@@ -263,9 +288,6 @@ async function createHost() {
   const oc = await mod.OpenCode.create({ database: { path: dbPath } })
   debugLog(`[engine] OpenCode host created in ${Date.now() - t0}ms (db: ${dbPath})`)
   await importLegacyCredentials(oc)
-  // 内核迁移带进来的过期账号 / 计划 key：后台清理，不阻塞宿主创建
-  prunePromise = null
-  ensureLegacyAccountKeysPruned(oc)
   return oc
 }
 
@@ -288,42 +310,60 @@ function startEventPump(oc) {
       debugError('[engine] event stream error:', e.message)
     }
     // 流结束有两种：主动停止（重启宿主 / 退出应用）与崩溃。
-    // 只有当前活跃宿主意外断流才自愈重建，绝不误杀已切换的新宿主
+    // 只有当前活跃宿主意外断流才自愈重建，绝不误杀已切换的新宿主；走统一串行化队列避免与配置重启交错
     if (stoppedHosts.has(oc)) {
       debugLog('[engine] 事件流因主动停止而结束，不重建宿主')
       return
     }
-    if (host === oc) {
-      await stopHost()
-      if (finalShutdown) return
-      ensureHost().catch((e) => debugError('[engine] 自愈重建失败:', e.message))
+    if (host === oc && !finalShutdown) {
+      restartHostSerialized().catch((e) => debugError('[engine] 自愈重建失败:', e.message))
     }
   })()
 }
 
 async function ensureHost() {
-  if (finalShutdown) return { ok: false, error: 'host is shutting down' }
-  if (host) return { ok: true, reused: true }
-  if (!hostStarting) {
-    const gen = hostGeneration
-    const starting = createHost()
-      .then(async (h) => {
-        if (finalShutdown || gen !== hostGeneration) {
-          // 退出或创建期间被 stopHost / 重启作废：直接收掉，绝不挂载过时实例
-          stoppedHosts.add(h)
-          await disposeHost(h, finalShutdown ? HOST_DISPOSE_TIMEOUT_ON_QUIT_MS : HOST_DISPOSE_TIMEOUT_MS)
-          return { ok: false, error: finalShutdown ? 'host is shutting down' : 'host start superseded' }
-        }
-        host = h
-        startEventPump(h)
-        return { ok: true, reused: false }
-      })
-      .catch((e) => { debugError('[engine] host create failed:', e.message, '\n', e.stack); throw e })
-      // 置空放在最后且仅清理自己的 promise，避免清掉新一轮 ensureHost
-      .finally(() => { if (hostStarting === starting) hostStarting = null })
-    hostStarting = starting
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (finalShutdown) return { ok: false, error: 'host is shutting down' }
+    if (host) return { ok: true, reused: true }
+    // 若当前 hostStarting 已被 stopHost() 作废（代数落后），先等它收尾再起新一轮，绝不把 superseded 当失败返给业务层
+    if (hostStarting && hostStartingGen !== hostGeneration) {
+      const stale = hostStarting
+      try { await stale } catch {}
+      continue
+    }
+    if (!hostStarting) {
+      const gen = hostGeneration
+      hostStartingGen = gen
+      const starting = createHost()
+        .then(async (h) => {
+          if (finalShutdown || gen !== hostGeneration) {
+            // 退出或创建期间被 stopHost / 重启作废：直接收掉，绝不挂载过时实例
+            stoppedHosts.add(h)
+            await disposeHost(h, finalShutdown ? HOST_DISPOSE_TIMEOUT_ON_QUIT_MS : HOST_DISPOSE_TIMEOUT_MS)
+            return { ok: false, superseded: !finalShutdown, error: finalShutdown ? 'host is shutting down' : 'host start superseded' }
+          }
+          host = h
+          // 确认挂载后再重置并启动后台过期 key 清理与事件泵
+          prunePromise = null
+          ensureLegacyAccountKeysPruned(h)
+          startEventPump(h)
+          return { ok: true, reused: false }
+        })
+        .catch((e) => { debugError('[engine] host create failed:', e.message, '\n', e.stack); throw e })
+        // 置空放在最后且仅清理自己的 promise，避免清掉新一轮 ensureHost
+        .finally(() => {
+          if (hostStarting === starting) {
+            hostStarting = null
+            hostStartingGen = -1
+          }
+        })
+      hostStarting = starting
+    }
+    const res = await hostStarting
+    if (res?.superseded && !finalShutdown) continue
+    return res
   }
-  return hostStarting
+  return { ok: false, error: 'host start superseded' }
 }
 
 // 用户动作类 IPC 用它取宿主。
@@ -744,16 +784,17 @@ function register() {
   })
 
   // tail：只要最新 N 条。内核 message.list 默认只返回最新 50 条（DefaultMessagesLimit=50），
-  // 打开长会话全量读取时必须按 cursor.next 翻页（每页显式 limit:200，续页不能带 order）；
-  // 轮询传 tail 只取最新 N 条，避免长会话每拍回放整段历史
+  // 打开长会话全量读取时走列表刷新档（宿主重启中短等、不可用则抛错由前端保留缓存，绝不返回 [] 清空当前对话）；
+  // 轮询传 tail 只取最新 N 条，宿主未就绪直接返空不阻塞
   ipcMain.handle('engine:session:messages', async (_e, sessionID, opts) => {
-    const oc = host
-    if (!oc) return []
     const tail = Number.isFinite(opts?.tail) && opts.tail > 0 ? Math.floor(opts.tail) : undefined
     if (tail) {
+      const oc = host
+      if (!oc) return []
       const r = await oc.message.list({ sessionID, order: 'desc', limit: tail })
       return r.data ?? r ?? []
     }
+    const oc = await requireHostForList()
     const all = []
     const seen = new Set()
     let cursor
@@ -929,7 +970,7 @@ function register() {
 
   ipcMain.handle('engine:mcp:save', async (_e, input) => {
     try {
-      const hadHost = !!(host || hostStarting)
+      const hadHost = hasActiveOrPendingHost()
       const r = mcpConfig.saveServer(input || {})
       if (!r.ok) return r
       const restarted = r.changed && hadHost ? await restartHostSerialized() : false
@@ -942,7 +983,7 @@ function register() {
 
   ipcMain.handle('engine:mcp:remove', async (_e, name) => {
     try {
-      const hadHost = !!(host || hostStarting)
+      const hadHost = hasActiveOrPendingHost()
       const r = mcpConfig.removeServer(name)
       if (!r.ok) return r
       const restarted = r.changed && hadHost ? await restartHostSerialized() : false
@@ -1047,19 +1088,23 @@ function register() {
 
   function readKeysWithStatus() {
     try {
-      return require('./secret.cjs').getAllApiKeysWithStatus()
-    } catch {
-      return { keys: {}, failedProviders: [] }
+      const res = require('./secret.cjs').getAllApiKeysWithStatus()
+      return { ok: true, keys: res.keys, failedProviders: res.failedProviders }
+    } catch (e) {
+      // 读库异常绝不能返回空对象去同步，否则 planConfig 会把所有已托管 provider 当成已删除而清空 opencode.jsonc
+      debugError('[engine] 读取加密 API Key 失败，中止同步以保护现有配置:', e?.message || e)
+      return { ok: false, keys: {}, failedProviders: [], error: e?.message || String(e) }
     }
   }
 
   ipcMain.handle('engine:setAuth', async (_e, providerID, apiKey) => {
     // 借 secret 的解密存量合并（含本次传入的），写入 opencode v2 配置并重建宿主
-    const { keys: storedKeys, failedProviders } = readKeysWithStatus()
-    const keys = { ...storedKeys }
+    const stored = readKeysWithStatus()
+    if (!stored.ok) return { ok: false, error: '读取本地加密凭据失败：' + stored.error }
+    const keys = { ...stored.keys }
     if (providerID && apiKey) keys[providerID] = apiKey
     // 配置真有变化才重启宿主——重复 setAuth（双连接触发）不再制造重启竞态
-    const r = syncOpenCodeConfig(keys, undefined, undefined, { skipRemoveProviders: failedProviders })
+    const r = syncOpenCodeConfig(keys, undefined, undefined, { skipRemoveProviders: stored.failedProviders })
     if (!r.ok) return { ok: false, error: r.error }
     await restartHostIfChanged(r.changed)
     return { ok: true }
@@ -1073,14 +1118,15 @@ function register() {
     // 与 secret 存量合并：逐个 setAuth 走的也是「存量 + 本次传入」，
     // known 集合必须一致 —— planConfig 会把「managed 里但不在 known 里」的 provider
     // 当成已删除而摘掉 apiKey，集合窄了就等于误删用户的配置。
-    const { keys: storedKeys, failedProviders } = readKeysWithStatus()
-    const keys = { ...storedKeys }
+    const stored = readKeysWithStatus()
+    if (!stored.ok) return { ok: false, error: '读取本地加密凭据失败：' + stored.error }
+    const keys = { ...stored.keys }
     if (payload && typeof payload === 'object') {
       for (const [providerID, apiKey] of Object.entries(payload)) {
         if (typeof apiKey === 'string' && apiKey.trim()) keys[providerID] = apiKey
       }
     }
-    const r = syncOpenCodeConfig(keys, undefined, undefined, { skipRemoveProviders: failedProviders })
+    const r = syncOpenCodeConfig(keys, undefined, undefined, { skipRemoveProviders: stored.failedProviders })
     if (!r.ok) return { ok: false, error: r.error }
     await restartHostIfChanged(r.changed)
     return { ok: true }
@@ -1089,8 +1135,9 @@ function register() {
   ipcMain.handle('engine:sync-config', async (_e, payload) => {
     // 参数面板 → 内核配置：keys + params 一起合并进 opencode.jsonc，重启宿主生效
     const { params, modelsByProvider } = payload ?? {}
-    const { keys, failedProviders } = readKeysWithStatus()
-    const r = syncOpenCodeConfig(keys, params, modelsByProvider, { skipRemoveProviders: failedProviders })
+    const stored = readKeysWithStatus()
+    if (!stored.ok) return { ok: false, error: '读取本地加密凭据失败：' + stored.error }
+    const r = syncOpenCodeConfig(stored.keys, params, modelsByProvider, { skipRemoveProviders: stored.failedProviders })
     if (!r.ok) return { ok: false, error: r.error }
     await restartHostIfChanged(r.changed)
     return { ok: true }

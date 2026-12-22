@@ -599,12 +599,20 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   sendMessage: async (text: string, attachments?: DraftAttachment[], skills?: { id: string }[]) => {
-    const controllerKey = get().currentSessionID || '__pending__'
+    let controllerKey = get().currentSessionID || '__pending__'
     // 仅中止同一会话上一条仍在直连中的请求，不误伤其他会话
     const prev = abortControllers.get(controllerKey)
     if (prev) prev.abort()
     const abortController = new AbortController()
     abortControllers.set(controllerKey, abortController)
+    const bindAbortController = (realSessionID: string) => {
+      if (!realSessionID || realSessionID === controllerKey) return
+      if (abortControllers.get(controllerKey) === abortController) {
+        abortControllers.delete(controllerKey)
+      }
+      controllerKey = realSessionID
+      abortControllers.set(controllerKey, abortController)
+    }
     // T3.7：记录最近 prompt（仅文本，附件不进最近 prompt 避免路径噪音）
     if (text.trim()) pushRecentPrompt(text).catch(() => {})
     try {
@@ -613,6 +621,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         set,
         trackSession,
         loadSessions: get().loadSessions,
+        bindAbortController,
       }, skills)
     } finally {
       if (abortControllers.get(controllerKey) === abortController) {
@@ -819,6 +828,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   cancelForm: async (sessionID: string, formID: string) => {
+    // 递增序防止在途的旧 refreshForms 把刚跳过的表单写回
+    refreshFormsSeq.set(sessionID, (refreshFormsSeq.get(sessionID) ?? 0) + 1)
     const remove = () =>
       set((s) => {
         const list = s.sessionForms[sessionID]
@@ -868,11 +879,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
     const sid = state.currentSessionID
     const ctrlKey = sid || '__pending__'
-    const ctrl = abortControllers.get(ctrlKey) ?? abortControllers.get('__pending__')
+    // 严格按当前会话查 controller：有明确 sessionID 时不回退查 '__pending__'，防止误杀另一条新建对话的直连请求
+    const ctrl = abortControllers.get(ctrlKey)
     if (ctrl) {
       ctrl.abort()
       if (abortControllers.get(ctrlKey) === ctrl) abortControllers.delete(ctrlKey)
-      if (abortControllers.get('__pending__') === ctrl) abortControllers.delete('__pending__')
       if (sid) {
         set((s) => ({
           sessionStatus: { ...s.sessionStatus, [sid]: { type: 'idle' } },
@@ -929,8 +940,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   deleteSession: async (sessionID: string) => {
     try {
-      // 先删内核会话：删除失败时不破坏本地置顶与追踪记录
-      await getEngine().deleteSession(sessionID)
+      // 离线直连的 ephemeral 会话不在内核库中，直接清理本地状态；真实会话先删内核再改本地置顶
+      if (!isEphemeralSessionId(sessionID)) {
+        await getEngine().deleteSession(sessionID)
+      }
       await untrackSession(sessionID)
       const latestPinned = get().pinnedSessionIds.filter((id) => id !== sessionID)
       await setPinnedSessionIds(latestPinned)
@@ -1043,6 +1056,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       }))
     } catch (err) {
       console.error('renameSession error:', err)
+      // 向上抛出以便重命名弹窗保留并提示真实原因，不再静默关闭
+      throw err
     }
   },
 

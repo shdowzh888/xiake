@@ -363,8 +363,13 @@ export class OpencodeV2Engine implements EngineClient {
   // 避免每拍重建 store、整屏重渲染、markdown 重解析（原先 1.5s 一拍全量重放就是卡顿主因）
   private snapshots = new Map<string, { infos: Map<string, string>; parts: Map<string, string> }>()
 
-  private startPoll(sessionID: string) {
-    if (this.polling.has(sessionID)) return
+  private startPoll(sessionID: string, forceRestart = false) {
+    if (this.polling.has(sessionID)) {
+      if (!forceRestart) return
+      // 新一轮显式发送/命令/压缩：必须终止上一轮（可能仍处于 4.5s graceDeadline 宽限期）再启新一代，
+      // 否则上一轮的 graceDeadline 到点会把刚发出的新一轮提前强行置 idle
+      this.stopPoll(sessionID)
+    }
     const gen = (this.pollGen.get(sessionID) ?? 0) + 1
     this.pollGen.set(sessionID, gen)
     this.polling.add(sessionID)
@@ -551,8 +556,8 @@ export class OpencodeV2Engine implements EngineClient {
     console.log(`[OpencodeV2] prompt committed ${sessionID}`)
     if (queued) return
     // prompt 返回即用户消息已提交；assistant 回复靠轮询补齐。
-    // 同一会话已有轮询在跑时复用它（发送时刻已更新，它自然只认新一轮的 idle 行）
-    this.startPoll(sessionID)
+    // 强制重启新一代轮询，清掉上一轮可能残留的 graceDeadline 宽限期
+    this.startPoll(sessionID, true)
   }
 
   async abortSession(sessionID: string): Promise<void> {
@@ -735,7 +740,7 @@ export class OpencodeV2Engine implements EngineClient {
       if (wasDone) this.turnDone.add(sessionID)
       return r
     }
-    this.startPoll(sessionID)
+    this.startPoll(sessionID, true)
     return r
   }
 
@@ -761,7 +766,7 @@ export class OpencodeV2Engine implements EngineClient {
       if (wasDone) this.turnDone.add(sessionID)
       return { ok: false, error: r?.error }
     }
-    this.startPoll(sessionID)
+    this.startPoll(sessionID, true)
     return { ok: true }
   }
 

@@ -2467,3 +2467,34 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 **验证**：typecheck 0 错；lint 0 error / 163 warnings；vitest 27 文件 436 passed / 2 skipped（较改动前 +48 例）；`npm run build` 通过；`scripts/electron-dev.cjs` 经 spawn 探针确认向子进程传入 `NODE_ENV=development` / `VITE_DEV_SERVER_URL=http://localhost:5173`。
 
 **未做**：`question` 工具的真机验证（需要模型实际调用才会触发；本次未起模型会话）；`question` 是否真的会弹权限卡待真机复核（`PermissionDialog` 已补中文标签与图标）。
+
+---
+
+## 全量代码审计修复与二次复审补强（2026-12-23，未发版）
+
+**背景**：对 v1.9.1 + `e85bd8d` 做全量代码审计（主进程 / 引擎状态机 / 视图交互三条线并行排查）并在首轮提交（`9431f8d`）后做红队二次复审，集中清理安全漏洞、配置写入锁死、长会话截断、异步竞态与交互失效等缺陷。
+
+**第一轮修复（提交 `9431f8d`，60 文件）**：
+
+- **主进程安全与配置**（`electron/main.cjs`、`electron/services/{opencodeHost,opencodeConfig,mcpConfig,secret,files,database}.cjs`、`package.json`）：
+  - `setWindowOpenHandler` 加 `http:`/`https:`/`mailto:` 协议白名单；`xiake-app://` 收窄至 `dist/` 并先 `decodeURIComponent`；`VITE_DEV_SERVER_URL` 与 `will-navigate` 按 `origin` 严格比对；
+  - `initLogFile()` 为 `createWriteStream` 绑 `.on('error')` 并在只读安装目录回退 `userData/logs`，安全序列化防循环引用；`updater:check` 改判 `result?.isUpdateAvailable`；`extraResources` 补 `icon.png` 且非 Windows 优先 `.png`；`electron:build` 补 `build-sdk-bundle.cjs`；
+  - `mcpConfig` 空/不存在配置归一化为 `'{}'`、改进程+随机临时文件原子写、支持混合形态删扁平项；`opencodeConfig` 用键序无关 `deepEqual` 替代 `JSON.stringify` 复核、记账延至 `atomicWrite` 成功后提交、自定义模型 ID 补 `.trim()`；`secret` 新增 `getAllApiKeysWithStatus()` 防解密失败误删磁盘托管 Key；
+  - `opencodeHost` 长会话全量 `engine:session:messages` 按 `cursor.next` 翻页（`limit: 200` + 去重）；修复 `hostStarting`/`stopHost`/事件泵自愈竞态与停机空转 60s；`files.cjs` 兼容 Windows CRLF 与默认技能名删除并加 `readAsDataUrl` 20MB 校验；`database.cjs` 复制迁移改走临时目录原子改名、DB+WAL 改名失败回滚。
+- **引擎、表单与状态机**（`src/lib/{markdown,directChat,freeModelState,errorTranslate,modelParams,fileUrl,attachments,api}.ts`、`src/lib/engine/{form,opencodev2,v2message}.ts`、`src/stores/*.ts`）：
+  - `markdown.ts` 给安全协议链接补 `target="_blank" rel="noopener noreferrer"`（修复 Electron 下所有 Markdown 外链点不动）；`form.ts` 补齐 `external` 协议白名单、多级 `when` 级联、空串/空数组视作未填、非必填空 `multiselect` 跳过 `minItems`、`external` 强制 `true` 与 IPC 错误归类；
+  - `opencodev2` 用 `inFlightTurns` 防止 `busy` 覆写 `turnSentAt`/擦除 `turnDone`、轮询超时补 `emitIdle`、删会话/断连中止轮询、`compactSession` 补轮询、`fingerprint` 补 `metadata`/`time`、`v2message` 缺省时间改 `0`；
+  - `chatStore` / `chatFlow` / `sseHandlers`：`loadMessages` 跳过 `ephemeral-` 与断连态并补 `seq`；`AbortController` 按会话隔离；`loadSessions` / `loadProjects` / `refreshInbox` / `refreshForms` 与各业务 store 补 `seq` / 并发锁；`connectToServer` 单飞复用；`deleteSession` 先删内核再改本地并清附件/diff；`directChat` 补 `PROVIDER_TEMPLATES` 与 SSE 尾块 flush；`errorTranslate` 补 `/free-limit/i`；`fileUrl` 修 Windows UNC 编码；`attachments` 收紧图片 MIME 白名单。
+- **视图与交互**（`src/App.tsx`、`src/views/**`、`src/components/**`）：
+  - 新增全局/视图级 `ViewErrorBoundary`；`ConversationList` 用自定义 `Modal` 替换 Electron 不支持的 `window.prompt()`；
+  - 修复 `MemoryView` 点击当前 Tab 永久转圈与加载中 `Ctrl+S` 串写、`KernelTab` 保存失败清空草稿、全站 `Enter` 缺 IME 组字拦截、`MessageBubble` 漏订阅外观开关、`ModelPicker` 过期闭包与 StrictMode 重试失效、`SettingsView` 自定义模型漏参数/中文 Provider ID 碰撞/空行误删、`CommandPalette` 离线锁死空缓存与 `Esc` 行为、`Sidebar` 跨视图新建对话丢事件、`ContextMenu` 视口裁剪、各弹窗缺 `try/finally` 等。
+
+**第二轮红队复审补强（29 文件）**：
+
+- **主进程补强**：`exitApp()` 已下载更新安装加 1500ms 硬退兜底与 `error` 退出（跳过 macOS 冲突路径），`updater:install` 改为先 `await cleanupAll()` 再装包；修正 `opencodeHost.cjs` 开发态日志路径误落 `electron/` 的回归并补打包态只读回退，`package.json` 排除 `!electron/**/*.log`；`ensureHost()` 自动重跑被作废的 `superseded` 启动，事件泵自愈接入 `restartHostSerialized()` 并用 `restartingCount` 覆盖停机窗口；`readKeysWithStatus()` 读库异常中止同步绝不删盘 Key；`engine:session:messages` 全量读取改走 `requireHostForList()` 防重启期返空清空当前聊天；`mcpConfig` 混合形态补 `saveServer` 就地更新扁平项与同名并存一并删除；`files.cjs` 剥离 frontmatter `name` 外层引号并允许删除含引号/冒号的有效技能名；`opencodeConfig` 补 `Number.isFinite` 校验与 `writeText` 键序无关 `deepEqual`；`zenCatalog` `fetch` 加 10s 超时，`mainWindow` 补 `closed` 置空与 `!isDestroyed()` 守卫。
+- **渲染层补强**：修复 4 个 Store（`pluginsStore` / `automationsStore` / `jobsStore` / `usageStore`）因 `!silent` 与 `seq` 耦合导致的 `loading` 卡死；`FormPanel` `MultiSelect` 改为正交独立 state 修复吞勾选；`ConversationList` 将 `ProjectPicker` / 重命名 `Modal` 提到早退前渲染，修复折叠态跨视图新建对话被吞；`markdown.ts` 移除 `ADD_ATTR: ['target']` 并在 hook 中先剥离所有原始 `target`；`opencodev2` 新非排队轮次强制重启轮询清掉上一轮 4.5s `graceDeadline`；`chatFlow`/`chatStore` 支持内核恢复后在 `ephemeral-` 会话自动建真实会话、删除 `ephemeral-` 跳过内核、迁移 `'__pending__'` `AbortController`、`cancelForm` 补 `refreshFormsSeq`、`renameSession` 失败 rethrow；`CustomProviderCard` 补 `enabled: true` 且 `directChat` 判 `enabled !== false`；`UsageTab` 改为 `raw / 100`（内核 schema 恒为 0–100）；`KernelTab` 用 `rawDirtyRef` 覆盖全部 4 处回读；`MemoryView` 切 Tab 同步置 `loading` 且读错禁保存防覆写；`SkillsView` 兼容内核 `path` 与首个 frontmatter 块；`CommandPalette` `Esc` 补 IME 拦截与子页实时派生；`ModelPicker` 补判 `modelPickedByUser` 变更；`App` 错误边界补写日志、重连补拉当前会话数据。
+- **文档同步**：`AGENTS.md` / `CLAUDE.md`（保持字节一致）更新陷阱 1 / 3 / 6 / 9 / 19 / 22 / 37 并新增陷阱 38；`FORM-PLAN.md` §9 补记审计补强；`PROJECT.md` 补记本轮完整改动与验证。
+
+**验证**：`npm run typecheck` 0 错；`npm run lint` 0 error；`npm run test` 27/27 文件 **451 passed | 2 skipped**（较 `e85bd8d` 新增 15 条回归单测）；`npm run build`（Vite 生产构建）通过。
+
+**未做**：全量 GUI 真机回归（待启动 `npm run electron:dev` 或打包后手工抽测重点路径：重命名弹窗、Markdown 外链、MCP 首次添加、长会话历史加载、提问表单多选）。

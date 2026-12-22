@@ -36,6 +36,8 @@ export interface ChatFlowDeps {
   set: (partial: Partial<ChatState> | ((s: ChatState) => Partial<ChatState>)) => void
   trackSession: (id: string) => Promise<void>
   loadSessions: () => Promise<void>
+  /** 新对话创建出真实/ephemeral sessionID 后，将当前请求的 AbortController 绑定到该 sessionID */
+  bindAbortController?: (sessionID: string) => void
 }
 
 // ── 路径 1：Agent 模式（opencode-v2 内核在线） ──
@@ -59,8 +61,9 @@ async function sendViaAgent(
 
   let sessionID = state.currentSessionID
 
-  // 如果没有当前 session，在服务端创建一个
-  if (!sessionID) {
+  // 如果没有当前 session，或当前是内核离线时创建的 ephemeral- 临时会话，在内核里新建真实会话
+  // （直接把 ephemeral- ID 发给内核会必报 Session not found 且永久卡死）
+  if (!sessionID || isEphemeralSessionId(sessionID)) {
     // title 优先用文本，否则用第一个附件文件名
     const titleSrc = text.trim() || attachments[0]?.filename || '新会话'
     try {
@@ -70,6 +73,7 @@ async function sendViaAgent(
         directory: pickDefaultDirectory(state),
       })
       sessionID = session.id
+      deps.bindAbortController?.(sessionID)
       // 走 setCurrentSession 而不是裸 set：它会记一次「显式切换」，
       // 挂起的 createSession 回来时就不会把这条刚建好的会话抢走
       deps.get().setCurrentSession(sessionID)
@@ -220,6 +224,7 @@ async function sendViaDirectChat(
 
   if (!sessionID) {
     sessionID = makeEphemeralSessionId()
+    deps.bindAbortController?.(sessionID)
     // 同上：离线兜底建的会话也要算一次「显式切换」
     deps.get().setCurrentSession(sessionID)
   }

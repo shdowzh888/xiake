@@ -129,7 +129,7 @@ function detectFinished(jobs: JobInfo[]) {
   for (const job of finished) void notifyJobFinished(job)
 }
 
-export const useJobsStore = create<JobsState>()((set) => ({
+export const useJobsStore = create<JobsState>()((set, get) => ({
   jobs: [],
   loading: false,
   error: null,
@@ -164,7 +164,7 @@ export const useJobsStore = create<JobsState>()((set) => ({
       if (!silent) useUIStore.getState().addToast(message, 'error')
       return false
     } finally {
-      if (!silent && seq === jobsLoadSeq) set({ loading: false })
+      if (seq === jobsLoadSeq && get().loading) set({ loading: false })
     }
   },
 }))

@@ -76,7 +76,7 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
     } finally {
       if (seq === loadSeq) {
         listInFlight = false
-        if (!silent) set({ loading: false })
+        if (get().loading) set({ loading: false })
       }
     }
   }

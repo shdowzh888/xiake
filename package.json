@@ -51,7 +51,8 @@
       "dist/**/*",
       "electron/**/*",
       "opencode-dist/**/*",
-      "!electron/**/*.test.*"
+      "!electron/**/*.test.*",
+      "!electron/**/*.log"
     ],
     "asar": true,
     "asarUnpack": [

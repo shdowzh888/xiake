@@ -32,13 +32,12 @@ function formatCost(n: number | undefined): string {
 }
 
 /**
- * 额度百分比归一化：内核给的 percent 通常是 0–100 的百分数；若落在 (0, 1) 开区间按小数比例处理。
- * （不用 <= 1：否则百分数口径下的 1% 会被误算成 100%）
+ * 额度百分比归一化：内核 UsageLimits.Meter.percent schema 固定为 0–100 百分数。
+ * 不再猜测 (0,1) 区间为比例，避免 0.5% 被误放大成 50%。
  */
 function meterPercent(percent: number): { ratio: number; label: string } {
   const raw = Number.isFinite(percent) ? percent : 0
-  const ratio = raw > 0 && raw < 1 ? raw : raw / 100
-  const clamped = Math.max(0, Math.min(1, ratio))
+  const clamped = Math.max(0, Math.min(1, raw / 100))
   const pct = clamped * 100
   return { ratio: clamped, label: `${pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)}%` }
 }

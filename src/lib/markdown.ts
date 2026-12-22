@@ -27,12 +27,12 @@ async function loadParserOnce(): Promise<MarkdownParser> {
     throw new Error('DOMPurify 不可用：当前环境没有 DOM')
   }
   marked.setOptions({ gfm: true, breaks: true })
-  // DOMPurify 默认会剥离 target 属性，且 marked 不给 <a> 加 target="_blank"；
-  // Electron 主进程 will-navigate 拦截所有外部跳转，仅 target="_blank" 会走 setWindowOpenHandler 打开系统浏览器。
-  // 用 hook 只给 http(s)/mailto 链接补上 target="_blank" rel="noopener noreferrer"
+  // DOMPurify 默认会剥离所有原始 target 属性；afterSanitizeAttributes 在清理之后执行，
+  // 无需 ADD_ATTR: ['target']，只需先剥离任意残留 target，再仅给白名单协议的 <a> 补上 target="_blank" rel="noopener noreferrer"
   const SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
   DOMPurify.removeAllHooks()
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.hasAttribute('target')) node.removeAttribute('target')
     if (node.tagName !== 'A') return
     const href = node.getAttribute('href')
     if (!href) return
@@ -46,7 +46,7 @@ async function loadParserOnce(): Promise<MarkdownParser> {
       // 相对路径或锚点不加 target="_blank"
     }
   })
-  return (content: string) => DOMPurify.sanitize(marked.parse(content) as string, { ADD_ATTR: ['target'] })
+  return (content: string) => DOMPurify.sanitize(marked.parse(content) as string)
 }
 
 /** 加载失败后的重试节奏（累计约 6 秒窗口） */

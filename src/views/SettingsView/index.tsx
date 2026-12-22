@@ -763,6 +763,7 @@ function CustomProviderCard({ apiKeys, serverOk, onKeysUpdate }: {
           name: name.trim(),
           endpoint: endpoint.trim(),
           type: 'openai-compatible' as const,
+          enabled: true,
           models: modelIds.map((id) => ({ id, name: id })),
         },
       ]

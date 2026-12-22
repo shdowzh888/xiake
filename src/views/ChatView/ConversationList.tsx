@@ -291,7 +291,72 @@ export default function ConversationList() {
   const convListVisible = useAppearanceStore((s) => s.convListVisible)
   const convListWidth = useAppearanceStore((s) => s.convListWidth)
 
-  if (!conversationListOpen || !convListVisible) return null
+  // 弹层与重命名 Modal 独立提取：对话栏折叠或隐藏时点侧栏「+ 新建对话」仍须正常弹出 ProjectPicker，
+  // 不能被 `if (!conversationListOpen || !convListVisible) return null` 吞掉
+  const overlays = (
+    <>
+      {picker && (
+        <ProjectPicker
+          title={picker.mode === 'new' ? '新建对话' : '移到项目'}
+          projects={projects}
+          currentDirectory={
+            picker.mode === 'move' ? projectOfSession.get(picker.sessionID)?.directory : undefined
+          }
+          onPick={(dir) => {
+            if (picker.mode === 'new') {
+              void handleNewInProject(dir)
+            } else {
+              void handleMoveToProject(picker.sessionID, dir)
+            }
+          }}
+          onAddProject={handlePickProject}
+          onClose={() => setPicker(null)}
+        />
+      )}
+      {renameTarget && (
+        <Modal
+          open
+          onClose={() => { if (!renameBusy) setRenameTarget(null) }}
+          title={renameTarget.kind === 'session' ? '重命名对话' : '重命名项目'}
+          width="max-w-sm"
+        >
+          <div className="space-y-4">
+            <Input
+              variant="box"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void submitRename()
+                } else if (e.key === 'Escape' && !renameBusy) {
+                  setRenameTarget(null)
+                }
+              }}
+              placeholder={renameTarget.kind === 'session' ? '输入新的对话标题' : '输入新的项目名称'}
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" disabled={renameBusy} onClick={() => setRenameTarget(null)}>
+                取消
+              </Button>
+              <Button
+                variant="brand"
+                size="sm"
+                disabled={renameBusy || !renameDraft.trim()}
+                onClick={() => void submitRename()}
+              >
+                保存
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+
+  if (!conversationListOpen || !convListVisible) return overlays
 
   return (
     <div
@@ -471,64 +536,7 @@ export default function ConversationList() {
         />
       )}
 
-      {picker && (
-        <ProjectPicker
-          title={picker.mode === 'new' ? '新建对话' : '移到项目'}
-          projects={projects}
-          currentDirectory={
-            picker.mode === 'move' ? projectOfSession.get(picker.sessionID)?.directory : undefined
-          }
-          onPick={(dir) => {
-            if (picker.mode === 'new') {
-              void handleNewInProject(dir)
-            } else {
-              void handleMoveToProject(picker.sessionID, dir)
-            }
-          }}
-          onAddProject={handlePickProject}
-          onClose={() => setPicker(null)}
-        />
-      )}
-      {renameTarget && (
-        <Modal
-          open
-          onClose={() => { if (!renameBusy) setRenameTarget(null) }}
-          title={renameTarget.kind === 'session' ? '重命名对话' : '重命名项目'}
-          width="max-w-sm"
-        >
-          <div className="space-y-4">
-            <Input
-              variant="box"
-              autoFocus
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  void submitRename()
-                } else if (e.key === 'Escape' && !renameBusy) {
-                  setRenameTarget(null)
-                }
-              }}
-              placeholder={renameTarget.kind === 'session' ? '输入新的对话标题' : '输入新的项目名称'}
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" disabled={renameBusy} onClick={() => setRenameTarget(null)}>
-                取消
-              </Button>
-              <Button
-                variant="brand"
-                size="sm"
-                disabled={renameBusy || !renameDraft.trim()}
-                onClick={() => void submitRename()}
-              >
-                保存
-              </Button>
-            </div>
-          </div>
-        </Modal>
-      )}
+      {overlays}
     </div>
   )
 }

@@ -554,4 +554,20 @@ describe('agents / commands 条目构造', () => {
     expect(snap.data.provider.openai.options.apiKey).toBe('keep-me')
     expect(snap.data.provider.deepseek.options.apiKey).toBeUndefined()
   })
+
+  it('writeText 仅调换键序时语义无变化不写盘；NaN 参数不破坏复核', () => {
+    write('{\n  "a": 1,\n  "b": 2\n}\n')
+    const r = cfg.writeText('{\n  "b": 2,\n  "a": 1\n}\n', cfgPath)
+    expect(r).toEqual({ ok: true, changed: false })
+
+    const store = cfg.memoryStore()
+    const s = cfg.syncProviderConfig(
+      { deepseek: 'sk-test' },
+      { deepseek: { temperature: Number.NaN, topP: Number.POSITIVE_INFINITY } },
+      { deepseek: ['deepseek-chat'] },
+      cfgPath,
+      store,
+    )
+    expect(s.ok).toBe(true)
+  })
 })

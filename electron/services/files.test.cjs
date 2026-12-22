@@ -71,4 +71,18 @@ describe('技能目录名校验（防路径穿越）', () => {
     files.deleteSkill('Xiake Workflow')
     expect(fs.existsSync(dir)).toBe(false)
   })
+
+  it('带引号与冒号的 frontmatter name 可正常解析与删除', () => {
+    const dir = path.join(skillsDir, 'quoted-skill')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'SKILL.md'),
+      '---\nname: "Plan: Review"\ndescription: "desc"\n---\nbody',
+      'utf-8',
+    )
+    const found = files.readSkills().find((s) => s.dirName === 'quoted-skill')
+    expect(found.name).toBe('Plan: Review')
+    files.deleteSkill('Plan: Review')
+    expect(fs.existsSync(dir)).toBe(false)
+  })
 })

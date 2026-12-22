@@ -256,11 +256,24 @@ function saveServer(input, configPath) {
   const nameError = validateName(name, shape)
   if (nameError) return { ok: false, error: nameError }
 
-  const container = shape === 'native' ? ['mcp', 'servers'] : ['mcp']
-  const existing = shape === 'native'
-    ? (mcp && isRecord(mcp.servers) ? mcp.servers[name] : undefined)
-    : (mcp ? mcp[name] : undefined)
-  const built = buildEntry(existing, input || {}, shape)
+  // 混合形态（native 的 mcp.servers 与 legacy 扁平 mcp.<name> 并存）：
+  // 若 native 容器里没有该项但扁平层有，就地按 legacy 形态更新，避免开关报错或产生双份幽灵项
+  const hasNative = shape === 'native' && mcp && isRecord(mcp.servers) && isRecord(mcp.servers[name])
+  const hasLegacyFlat =
+    shape === 'native' &&
+    !hasNative &&
+    mcp &&
+    isRecord(mcp[name]) &&
+    (!RESERVED_LEGACY_KEYS.has(name) || isDirectLegacyServer(mcp[name]))
+
+  const effectiveShape = hasLegacyFlat ? 'legacy' : shape
+  const container = effectiveShape === 'native' ? ['mcp', 'servers'] : ['mcp']
+  const existing = hasLegacyFlat
+    ? mcp[name]
+    : shape === 'native'
+      ? (mcp && isRecord(mcp.servers) ? mcp.servers[name] : undefined)
+      : (mcp ? mcp[name] : undefined)
+  const built = buildEntry(existing, input || {}, effectiveShape)
   if (built.error) return { ok: false, error: built.error }
   return writeNode(text, container.concat(name), built.entry, target)
 }
@@ -277,14 +290,25 @@ function removeServer(name, configPath) {
   const shape = isNativeShape(mcp) ? 'native' : 'legacy'
   const key = typeof name === 'string' ? name.trim() : ''
   if (shape === 'native') {
-    if (mcp && isRecord(mcp.servers) && isRecord(mcp.servers[key])) {
-      return writeNode(text, ['mcp', 'servers', key], undefined, target)
+    const inNative = !!(mcp && isRecord(mcp.servers) && isRecord(mcp.servers[key]))
+    const inFlat = !!(mcp && isRecord(mcp[key]) && (!RESERVED_LEGACY_KEYS.has(key) || isDirectLegacyServer(mcp[key])))
+    if (!inNative && !inFlat) return { ok: false, error: '未找到服务器 ' + key }
+    // 两处同名并存时一次性一并清理，防止删完 native 后扁平旧项立刻复活
+    let next = text
+    const formattingOptions = detectFormatting(text)
+    if (inNative) {
+      const edits = modify(next, ['mcp', 'servers', key], undefined, { formattingOptions })
+      if (edits.length) next = applyEdits(next, edits)
     }
-    // 混合形态兜底：listServers 同时展示 mcp.servers 与扁平 mcp.<name>，删除也须能删掉扁平项
-    if (mcp && isRecord(mcp[key]) && (!RESERVED_LEGACY_KEYS.has(key) || isDirectLegacyServer(mcp[key]))) {
-      return writeNode(text, ['mcp', key], undefined, target)
+    if (inFlat) {
+      const edits = modify(next, ['mcp', key], undefined, { formattingOptions })
+      if (edits.length) next = applyEdits(next, edits)
     }
-    return { ok: false, error: '未找到服务器 ' + key }
+    if (deepEqual(parseJsonc(text).data, parseJsonc(next).data)) return { ok: true, changed: false }
+    if (!next.endsWith('\n')) next += formattingOptions.eol
+    const written = atomicWrite(target, next)
+    if (!written.ok) return written
+    return { ok: true, changed: true }
   }
   const existing = mcp ? mcp[key] : undefined
   if (!isRecord(existing)) return { ok: false, error: '未找到服务器 ' + key }

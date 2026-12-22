@@ -71,7 +71,7 @@ export const useUsageStore = create<UsageState>()((set, get) => ({
       if (!silent) useUIStore.getState().addToast(msg, 'error')
       return false
     } finally {
-      if (!silent && seq === usageLoadSeq) set({ loading: false })
+      if (seq === usageLoadSeq && get().loading) set({ loading: false })
     }
   },
 }))

@@ -100,7 +100,8 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
         if (seq !== pluginsLoadSeq) return false
         return fail(e instanceof Error ? e.message : '读取插件列表失败')
       } finally {
-        if (!silent && seq === pluginsLoadSeq) set({ loading: false })
+        // 即使本次是 silent 刷新，只要它是最新请求且 loading 仍为 true（上一条非静默 load 被抢占跳过），也须收尾 loading
+        if (seq === pluginsLoadSeq && get().loading) set({ loading: false })
       }
     },
 
@@ -123,9 +124,11 @@ export const usePluginsStore = create<PluginsState>()((set, get) => {
           )
         return true
       } catch (e) {
+        if (seq !== pluginsLoadSeq) return false
         return fail(e instanceof Error ? e.message : '检查更新失败')
       } finally {
         set({ checking: false })
+        if (seq === pluginsLoadSeq && get().loading) set({ loading: false })
       }
     },
 

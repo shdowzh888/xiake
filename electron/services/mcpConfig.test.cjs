@@ -228,15 +228,23 @@ describe('readSnapshot', () => {
     expect(after.servers.map((x) => x.name)).toEqual(['first'])
   })
 
-  it('混合形态（mcp.servers + 扁平项）下可删除扁平项', () => {
+  it('混合形态（mcp.servers + 扁平项）下可开关与删除扁平项，同名并存一并清理', () => {
     write(JSON.stringify({
       mcp: {
-        servers: { a: { type: 'remote', url: 'https://a.test/mcp' } },
-        legacyFlat: { type: 'remote', url: 'https://flat.test/mcp' },
+        servers: { a: { type: 'remote', url: 'https://a.test/mcp' }, dup: { type: 'remote', url: 'https://d1.test/mcp' } },
+        legacyFlat: { type: 'remote', url: 'https://flat.test/mcp', enabled: true },
+        dup: { type: 'remote', url: 'https://d2.test/mcp', enabled: true },
       },
     }, null, 2))
+    const toggled = mcp.saveServer({ name: 'legacyFlat', enabled: false }, cfgPath)
+    expect(toggled.ok).toBe(true)
+    const afterToggle = mcp.readSnapshot(cfgPath)
+    expect(afterToggle.servers.find((x) => x.name === 'legacyFlat')?.enabled).toBe(false)
+
     const rm = mcp.removeServer('legacyFlat', cfgPath)
     expect(rm.ok).toBe(true)
+    const rmDup = mcp.removeServer('dup', cfgPath)
+    expect(rmDup.ok).toBe(true)
     const after = mcp.readSnapshot(cfgPath)
     expect(after.servers.map((x) => x.name)).toEqual(['a'])
   })

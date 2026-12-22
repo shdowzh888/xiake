@@ -257,9 +257,14 @@ function exitApp() {
     app.quit()
     return
   }
-  if (hasDownloadedUpdate && autoUpdater) {
-    // 已下载更新且开启了 autoInstallOnAppQuit：不能直接 app.exit(0) 跳过 quit 事件
+  // Windows / Linux 已下载更新：尝试静默安装，并挂硬退兜底定时器。
+  // electron-updater 的 install() 内部 catch 异常后不 throw 也不退进程，不加兜底会卡成无托盘无 DB 的僵尸进程；
+  // macOS 下 Squirrel.Mac 同步拉取机制不同且会自动重启应用，普通退出仍直接硬退
+  if (hasDownloadedUpdate && autoUpdater && process.platform !== 'darwin') {
     isUpdating = true
+    const forceExit = setTimeout(() => app.exit(0), 1500)
+    forceExit.unref?.()
+    autoUpdater.once?.('error', () => app.exit(0))
     try {
       autoUpdater.quitAndInstall(true, false)
       return
@@ -299,6 +304,11 @@ function createWindow() {
     frame: process.platform !== 'darwin',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     show: false,
+  })
+
+  // 窗口真正销毁后清空引用，避免 macOS 关窗保活态触发 IPC 访问已销毁的 BrowserWindow
+  mainWindow.on('closed', () => {
+    mainWindow = null
   })
 
   // 最大化状态变化广播给渲染端（让按钮在 ▢ ↔ ❐ 切换）
@@ -506,7 +516,8 @@ function setupIPC() {
 
   // === 原生功能 ===
   ipcMain.handle('native:openDirectory', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const result = await dialog.showOpenDialog(win, {
       properties: ['openDirectory'],
     })
     return result.canceled ? null : result.filePaths[0]
@@ -549,7 +560,8 @@ function setupIPC() {
     if (safeFilters.length > 0 && process.platform !== 'win32') {
       dialogOpts.filters = safeFilters
     }
-    const result = await dialog.showOpenDialog(mainWindow, dialogOpts)
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const result = await dialog.showOpenDialog(win, dialogOpts)
     return result.canceled ? null : result.filePaths[0]
   })
 
@@ -580,7 +592,10 @@ function setupIPC() {
   const fetchZenCatalog = async () => {
     const now = Date.now()
     try {
-      const res = await fetch('https://opencode.ai/zen/v1/models', { headers: { accept: 'application/json' } })
+      const res = await fetch('https://opencode.ai/zen/v1/models', {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      })
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
       const json = await res.json()
       const list = Array.isArray(json?.data) ? json.data : []
@@ -736,14 +751,18 @@ app.whenReady().then(async () => {
     createTray()
 
     // === 窗口控制 IPC（自绘三按钮调用，挂在 app 级别避免 activate 二次注册） ===
-    ipcMain.handle('window:minimize', () => mainWindow?.minimize())
+    ipcMain.handle('window:minimize', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize()
+    })
     ipcMain.handle('window:maximize', () => {
-      if (!mainWindow) return false
+      if (!mainWindow || mainWindow.isDestroyed()) return false
       if (mainWindow.isMaximized()) mainWindow.unmaximize()
       else mainWindow.maximize()
       return mainWindow.isMaximized()
     })
-    ipcMain.handle('window:close', () => mainWindow?.close())
+    ipcMain.handle('window:close', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close()
+    })
 
     // 桌面通知：托盘后台运行时，任务完成/失败要能弹出来提醒用户
     ipcMain.handle('notify', (_e, payload) => {
@@ -760,7 +779,7 @@ app.whenReady().then(async () => {
         return { ok: false, error: e.message }
       }
     })
-    ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized() ?? false)
+    ipcMain.handle('window:isMaximized', () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false))
 
     // v1.7 起为 opencode-v2 单内核（进程内 SDK 宿主），旧版内置 CLI 不再参与运行链路。
     // 旧版「首次启动自动安装内置 CLI」已移除：新用户不会静默下载用不上的 CLI 二进制。
@@ -905,9 +924,19 @@ ipcMain.handle('updater:check', async () => {
 })
 
 // IPC: 安装已下载的更新
-ipcMain.handle('updater:install', () => {
+ipcMain.handle('updater:install', async () => {
   if (!autoUpdater) return
-  // 标记「这次退出是为了装更新」：日志与排查用；退出本身走统一的 before-quit 清理流程
+  // 先完成停宿主与关库清理，再拉起安装器，防止安装器在 DB 未关闭时覆写文件
+  isQuitting = true
   isUpdating = true
-  autoUpdater.quitAndInstall()
+  await cleanupAll()
+  const forceExit = setTimeout(() => app.exit(0), 2000)
+  forceExit.unref?.()
+  autoUpdater.once?.('error', () => app.exit(0))
+  try {
+    autoUpdater.quitAndInstall()
+  } catch (e) {
+    debugError('updater:install quitAndInstall failed:', e)
+    app.exit(0)
+  }
 })
