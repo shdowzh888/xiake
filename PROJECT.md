@@ -2498,3 +2498,38 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 **验证**：`npm run typecheck` 0 错；`npm run lint` 0 error；`npm run test` 27/27 文件 **451 passed | 2 skipped**（较 `e85bd8d` 新增 15 条回归单测）；`npm run build`（Vite 生产构建）通过。
 
 **未做**：全量 GUI 真机回归（待启动 `npm run electron:dev` 或打包后手工抽测重点路径：重命名弹窗、Markdown 外链、MCP 首次添加、长会话历史加载、提问表单多选）。
+
+
+---
+
+## 第三轮全量体检与修复（2026-12-23）
+
+在 `9431f8d`（全量审计）与 `0089e1d`（二次红队复审）基础上，逐行复核工程基线、主进程、引擎状态机、全视图与 CI 配置，修掉以下经源码与 SDK 核实的存量缺陷：
+
+- **启动期错误捕获与主进程安全**（`public/error-catcher.js`、`src/main.tsx`、`electron/main.cjs`、`electron/preload.cjs`、`src/lib/ipc.ts`、`electron/services/secret.cjs`、`electron/services/opencodeHost.cjs`）：
+  - `error-catcher.js` 改为仅限启动期生效且只拦截 `SCRIPT`/`LINK` 加载失败，React 挂载后由 `main.tsx` 调用 `__XIAKE_DISARM_ERROR_CATCHER__()` 撤除全局捕获监听与定时器（修复生产环境 CSP `img-src` 拦截聊天 Markdown 外链图片时全屏血红报错锁死应用的严重隐患）；
+  - `main.cjs` 新增 `updater:status` IPC（`preload.cjs` / `ipc.ts` 同步暴露）供懒挂载的关于页同步后台自动更新进度/已下载状态；`cleanupAll()` 末尾刷出并关闭 `logStream`（150ms 上限兜底）；`dialog.showOpenDialog` 在无窗口态走单参重载；更新退出提示文案移除已下线的「终端」；
+  - `secret.cjs` 的 `getAllApiKeysWithStatus()` 改为严格读取（`apiKeys.encrypted` JSON 损坏时抛错中止配置同步，绝不清空磁盘托管 Key）；
+  - `opencodeHost.cjs` 的 `requireHostForList()` 同步覆盖 `restartingCount > 0`（`stopHost()` 2s 停机窗口）与 `superseded` 启动重试（总预算 5s，仍不主动拉起宿主），`restartHostSerialized()` 返回真实的 `ensureHost().ok`。
+- **引擎、直连与状态机**（`src/lib/engine/opencodev2.ts`、`src/lib/api.ts`、`src/lib/errorTranslate.ts`、`src/lib/directChat.ts`、`src/stores/chatStore.ts`、`src/stores/automationsStore.ts`）：
+  - `opencodev2` 追踪 `pollInGrace`，排队消息在上一轮刚进入收尾/宽限期时紧接送达（`session.status: busy`）强制重启新一代轮询并推进 `turnSentAt`，不再被旧 `idleRow` / 旧宽限期提前置空闲吞掉整轮回复；
+  - `api.ts` 的 `connectToServer` 改为订阅连接结果，宿主明确启动失败立即返回而非盲等 20s；
+  - `errorTranslate.ts` 收窄 `QUOTA_EXHAUSTED_PATTERNS`，避免带 `resets in ...` 的付费限流误判为「免费额度暂时用完」；
+  - `directChat.ts` 默认模型改从 `PROVIDER_TEMPLATES` 单一事实源派生（去除过期的 `gpt-4o` / `claude-sonnet-4-6`），并支持读取 `modelParams` 中用户自定义的 `baseURL`；
+  - `chatStore.ts`：`createSession` 按 `id` 去重、`deleteSession` 失败写 `lastError`、`stageRevert`/`clearRevert`/`commitRevert`/`setSessionArchived`/`moveSessionToProject` 拦截 `ephemeral-` 会话；
+  - `automationsStore.ts` / `AutomationsView`：创建定时任务彻底剥离 `ephemeral-` 假会话 ID 并保留原任务 `sessionID`。
+- **视图、交互与 CI**（`src/views/**`、`src/components/**`、`.github/workflows/**`）：
+  - `SkillsView`：下载链接强制校验 `http:`/`https:` 协议白名单与 1MB 体积上限；内置技能分类与详情路径兼容内核 `SkillInfo.path`；补 `loadSeqRef` 并发守卫；
+  - `ContextUsageBar` + `toolMeta.sumTokenInfo()`：兼容 v2 `TokenUsageInfo`（无 `total`，分项求和）并按 `sessionRevert` 截断；
+  - `TodoPanel`：按 `sessionRevert` 截断并兼容 `todo_write` 工具名；
+  - `MessageInput` / `MessageBubble` / `ChatToolsMenu` / `CommandPalette` / `SessionDiffModal` / `PermissionsModal`：全入口拦截 `ephemeral-` 离线会话；修复 `MessageInput` 忙碌切换时拖放遮罩卡死与 `@` 技能词边界匹配；`CommandPalette` 清理 4 条冗余 `eslint-disable` 并允许空子页钻取；
+  - `SettingsView`：新增已保存自定义 Provider 卡片列表（查看 / 改 Key / 删除），清理未使用常量与 hooks 顺序警告；`AboutTab` 挂载同步 `updater.status()`；`PermissionsTab` 补 `seq` 守卫与 `finally` 无条件回读；`FormPanel` 数字输入改用字符串草稿防吞尾零；`McpView` 全局 `busyName` 防并发串写；`UsageTab` / `ModelPicker` / `AppearanceTab` / `MemoryView` / `ImageGenDialog` 补齐文案一致性、跳转行偏移、读错重试与生成中关闭保护；
+  - `.github/workflows/release.yml` 补传 `**/*.blockmap` 恢复 Windows 差分更新；`gitee-release.yml` 改 `jq -nc` 构体并补翻页查询。
+
+---
+
+## v1.10.0 发布（2026-12-23）
+
+**内容**：合并自 v1.9.1 以来的全部功能与三轮全量审计修复 —— 提问表单（`session.form` / `question` 工具）、自定义 Provider 完整管理、三轮安全与状态机全面加固及 CI 差分更新修复。
+
+**验证**：`npm run typecheck` 0 错；`npm run lint` 0 error；`npm run test` 27/27 文件 **455 passed | 2 skipped**；`npm run build` 通过；`AGENTS.md` 与 `CLAUDE.md` 字节一致。
