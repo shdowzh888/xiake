@@ -30,6 +30,7 @@ import ViewHeader from '@/components/ui/ViewHeader'
 import { getAPI, isElectron } from '@/lib/ipc'
 import { useAutomationsStore } from '@/stores/automationsStore'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { useUIStore } from '@/stores/uiStore'
 import type {
   AutomationAction,
@@ -265,8 +266,9 @@ function buildInput(form: FormState, currentSessionID: string | null): Automatio
     trigger.event = form.event.trim()
   }
 
-  // 编辑已有任务时优先沿用原落点会话；新建任务才用当前打开的会话
-  const targetSession = form.targetSession || currentSessionID
+  // 编辑已有任务时优先沿用原落点会话；新建任务才用当前打开的真实内核会话（排除离线 ephemeral- 临时会话）
+  const realCurrent = currentSessionID && !isEphemeralSessionId(currentSessionID) ? currentSessionID : null
+  const targetSession = (form.targetSession && !isEphemeralSessionId(form.targetSession) ? form.targetSession : null) || realCurrent
 
   const action: AutomationAction = { type: form.actionType }
   if (form.actionType === 'prompt') {
@@ -303,6 +305,7 @@ export default function AutomationsView() {
   const stopPolling = useAutomationsStore((s) => s.stopPolling)
 
   const currentSessionID = useChatStore((s) => s.currentSessionID)
+  const realCurrentSessionID = currentSessionID && !isEphemeralSessionId(currentSessionID) ? currentSessionID : null
 
   // subagent 目标必须是内核里真正可作子代理的 Agent：
   // 实测填 primary-only 的 agent（如 build）会被内核拒绝 —— "Agent build is primary-only"。
@@ -447,7 +450,7 @@ export default function AutomationsView() {
 
       <Modal
         open={editorOpen}
-        onClose={() => setEditorOpen(false)}
+        onClose={() => { if (!submitting) setEditorOpen(false) }}
         title={editing ? `编辑：${editing.name}` : '新建定时任务'}
         width="max-w-lg"
       >
@@ -555,9 +558,9 @@ export default function AutomationsView() {
                   <p className="text-2xs text-mc-text-muted">
                     {form.targetSession
                       ? `发到原会话 ${form.targetSession.slice(0, 8)}`
-                      : currentSessionID
-                        ? `发到当前会话 ${currentSessionID.slice(0, 8)}`
-                        : '未打开会话，保存时会自动新建一个会话作为运行容器'}
+                      : realCurrentSessionID
+                        ? `发到当前会话 ${realCurrentSessionID.slice(0, 8)}`
+                        : '未打开内核会话，保存时会自动新建一个会话作为运行容器'}
                   </p>
                 ) : (
                   <div className="space-y-1.5">

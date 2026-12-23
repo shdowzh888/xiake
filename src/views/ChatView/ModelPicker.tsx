@@ -50,7 +50,6 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   const addToast = useUIStore((s) => s.addToast)
   const applyDefaultModel = useChatStore((s) => s.applyDefaultModel)
   const setAvailableModelCount = useChatStore((s) => s.setAvailableModelCount)
-  const modelPickedByUser = useChatStore((s) => s.modelPickedByUser)
   // 出错后也要重跑一次：额度 / 地区墙是在失败时才知道的，得给机会换掉刚撞墙的免费模型
   const lastError = useChatStore((s) => s.lastError)
 
@@ -210,8 +209,8 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
     setOptions(list)
     // 上报内核目录里的可用模型数：0 表示用户还没配置任何能用的模型，状态条据此出引导
     setAvailableModelCount(serverConnected ? list.filter((o) => o.source === 'kernel').length : null)
-    // 免费额度状态与「用户是否手动选过模型」无关：弹层顶部的提示要一直准确
-    setFreeNote(freeModelsAvailable() ? '' : '今日额度已用完')
+    // 免费额度状态与「用户是否手动选过模型」无关：弹层顶部的提示要一直准确（1 分钟短冷却，与陷阱 29 一致）
+    setFreeNote(freeModelsAvailable() ? '' : '免费额度暂时用完')
 
     if (stale()) return
     // ── 缺省模型：能力过滤 + 偏好名单（见 freeModelState.rankFreeModels）──
@@ -343,7 +342,7 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
           {freeNote && (
             <div className="mx-1.5 mb-1 rounded-lg bg-mc-warning/10 px-2.5 py-2">
               <p className="text-2xs leading-relaxed text-mc-text-secondary">
-                今日免费额度已用完 — 下面的免费模型现在都会失败。换一个有 Key 的 Provider，或登录 OpenCode 账号继续。
+                免费额度暂时用完 — 请稍后重试，或换一个有 Key 的 Provider / 登录 OpenCode 账号继续。
               </p>
               <button
                 onClick={() => { setPickerOpen(false); goProviderSettings() }}

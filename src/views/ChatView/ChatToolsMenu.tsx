@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { useUIStore } from '@/stores/uiStore'
 import { getEngine } from '@/lib/engine'
 import { openCommandPalette } from '@/components/Layout/CommandPalette'
@@ -61,6 +62,7 @@ export default function ChatToolsMenu() {
 
   const compact = async () => {
     if (!currentSessionID) return addToast('先打开一个会话', 'error')
+    if (isEphemeralSessionId(currentSessionID)) return addToast('离线临时对话不支持压缩上下文', 'error')
     const sid = currentSessionID
     const setStatus = (type: 'busy' | 'idle') =>
       useChatStore.setState((s) => ({ sessionStatus: { ...s.sessionStatus, [sid]: { type } } }))
@@ -82,6 +84,7 @@ export default function ChatToolsMenu() {
 
   const fork = async () => {
     if (!currentSessionID) return addToast('先打开一个会话', 'error')
+    if (isEphemeralSessionId(currentSessionID)) return addToast('离线临时对话不支持分叉', 'error')
     const r = await getEngine().forkSession(currentSessionID)
     if (!r.ok) return addToast(`分叉失败：${r.error}`, 'error')
     await useChatStore.getState().loadSessions()
@@ -90,6 +93,7 @@ export default function ChatToolsMenu() {
 
   const archive = async () => {
     if (!currentSessionID) return addToast('先打开一个会话', 'error')
+    if (isEphemeralSessionId(currentSessionID)) return addToast('离线临时对话不支持归档', 'error')
     const ok = await useChatStore.getState().setSessionArchived(currentSessionID, true)
     addToast(ok ? '已归档，可在「已归档的对话」里找回' : '归档失败', ok ? 'success' : 'error')
   }

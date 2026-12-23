@@ -41,9 +41,9 @@ export async function connectToServer(): Promise<boolean> {
       log.warn('[API] key sync to opencode config failed:', e)
     }
 
-    getEngine().connect({})
-    await waitForConnection(20000)
-    if (getEngine().isConnected) {
+    // 监听本次 connect 结果：宿主明确启动失败时立即结束，不再盲等 20s 超时
+    const connected = await connectWithTimeout(20000)
+    if (connected && getEngine().isConnected) {
       log.info('[API] opencode-v2 host ready')
       // v2 分支没有轮询健康检查，成功即置 ready —— 否则 store 永远停在 initializing/disconnected
       try {
@@ -57,7 +57,7 @@ export async function connectToServer(): Promise<boolean> {
       } catch (e) { log.warn('[API] sync serverState ready failed:', e) }
       return true
     }
-    log.error('[API] opencode-v2 host failed to start within timeout')
+    log.error('[API] opencode-v2 host failed to start')
     return false
   })().finally(() => {
     connectInFlight = null
@@ -65,15 +65,20 @@ export async function connectToServer(): Promise<boolean> {
   return connectInFlight
 }
 
-function waitForConnection(timeoutMs: number): Promise<void> {
+function connectWithTimeout(timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const start = Date.now()
-    const check = () => {
-      if (getEngine().isConnected) { resolve(); return }
-      if (Date.now() - start > timeoutMs) { resolve(); return }
-      setTimeout(check, 100)
+    let settled = false
+    let unsub: (() => void) | null = null
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { unsub?.() } catch {}
+      resolve(ok)
     }
-    check()
+    const timer = setTimeout(() => finish(getEngine().isConnected), timeoutMs)
+    unsub = getEngine().connect({}, (ok) => finish(ok))
+    if (getEngine().isConnected) finish(true)
   })
 }
 

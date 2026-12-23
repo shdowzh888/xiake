@@ -10,7 +10,7 @@
 // 规则条目：action / resource 由内核定词表，effect 决定放行与否。
 // 写错 action 不会报错，但规则不会生效 —— 所以表里把这点说清楚。
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, RefreshCw, Save, ShieldCheck, Trash2, Undo2, AlertTriangle } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import Spinner from '@/components/ui/Spinner'
@@ -96,15 +96,18 @@ export default function PermissionsTab() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const loadSeqRef = useRef(0)
 
   const load = useCallback(async (silent = false) => {
     if (!isElectron()) {
-      if (!silent) setLoading(false)
+      setLoading(false)
       return
     }
+    const seq = ++loadSeqRef.current
     if (!silent) setLoading(true)
     try {
       const r = await getAPI().engine.permissionRules()
+      if (seq !== loadSeqRef.current) return
       if (!r.ok) {
         setError(r.error ?? '读取权限规则失败')
         return
@@ -115,9 +118,10 @@ export default function PermissionsTab() {
       setDraft(loaded)
       setSaved(Array.isArray(r.saved) ? r.saved : [])
     } catch (e) {
+      if (seq !== loadSeqRef.current) return
       setError(e instanceof Error ? e.message : '读取权限规则失败')
     } finally {
-      if (!silent) setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [])
 
@@ -171,14 +175,14 @@ export default function PermissionsTab() {
       if (!r.changed) addToast('内容无变化，未写盘', 'info')
       else if (r.restarted) addToast('权限规则已保存，内核已重启生效', 'success')
       else addToast('权限规则已保存', 'success')
-      // 保存会重启内核宿主，回读一次让列表与文件保持一致
-      await load(true)
     } catch (e) {
       const msg = e instanceof Error ? e.message : '保存权限规则失败'
       setError(msg)
       addToast(msg, 'error')
     } finally {
       setBusy(false)
+      // 无论成败都回读：写入已落盘但宿主重启失败时列表不能停在旧状态
+      await load(true)
     }
   }
 

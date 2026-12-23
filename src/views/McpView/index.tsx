@@ -93,7 +93,7 @@ export default function McpView() {
   }
 
   const handleToggle = async (server: McpServerConfig) => {
-    if (!isElectron()) return
+    if (!isElectron() || busyName !== null) return
     setBusyName(server.name)
     try {
       const r = await getAPI().engine.mcpSave({ name: server.name, enabled: !server.enabled })
@@ -112,7 +112,7 @@ export default function McpView() {
   }
 
   const handleDelete = async (server: McpServerConfig) => {
-    if (!isElectron()) return
+    if (!isElectron() || busyName !== null) return
     setBusyName(server.name)
     try {
       const r = await getAPI().engine.mcpRemove(server.name)
@@ -206,7 +206,7 @@ export default function McpView() {
 
                   <Switch
                     checked={server.enabled}
-                    disabled={busyName === server.name}
+                    disabled={busyName !== null}
                     onChange={() => handleToggle(server)}
                     label={`启用 ${server.name}`}
                   />
@@ -215,14 +215,15 @@ export default function McpView() {
                     <div className='flex items-center gap-1'>
                       <button
                         onClick={() => handleDelete(server)}
-                        disabled={busyName === server.name}
+                        disabled={busyName !== null}
                         className='mc-press h-7 px-2.5 rounded-lg text-xs font-medium text-mc-error bg-mc-error/10 hover:bg-mc-error/20 transition-colors cursor-pointer disabled:opacity-50'
                       >
                         确认删除
                       </button>
                       <button
                         onClick={() => setConfirmName(null)}
-                        className='mc-press h-7 px-2 rounded-lg text-xs text-mc-text-muted hover:text-mc-text hover:bg-mc-hover transition-colors cursor-pointer'
+                        disabled={busyName !== null}
+                        className='mc-press h-7 px-2 rounded-lg text-xs text-mc-text-muted hover:text-mc-text hover:bg-mc-hover transition-colors cursor-pointer disabled:opacity-50'
                       >
                         取消
                       </button>
@@ -230,7 +231,8 @@ export default function McpView() {
                   ) : (
                     <button
                       onClick={() => setConfirmName(server.name)}
-                      className='mc-press w-7 h-7 flex items-center justify-center rounded-lg text-mc-text-muted hover:text-mc-error hover:bg-mc-error/10 transition-colors cursor-pointer'
+                      disabled={busyName !== null}
+                      className='mc-press w-7 h-7 flex items-center justify-center rounded-lg text-mc-text-muted hover:text-mc-error hover:bg-mc-error/10 transition-colors cursor-pointer disabled:opacity-50'
                       title='删除'
                       aria-label={`删除 ${server.name}`}
                     >

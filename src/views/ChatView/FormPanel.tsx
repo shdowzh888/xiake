@@ -171,26 +171,7 @@ function FieldControl({
   }
 
   if (field.type === 'number' || field.type === 'integer') {
-    return (
-      <input
-        type="number"
-        value={typeof value === 'number' && Number.isFinite(value) ? String(value) : ''}
-        onChange={(e) => {
-          const raw = e.target.value
-          if (raw === '') {
-            onChange(undefined)
-            return
-          }
-          const num = Number(raw)
-          onChange(Number.isFinite(num) ? num : undefined)
-        }}
-        min={field.minimum}
-        max={field.maximum}
-        step={field.type === 'integer' ? 1 : 'any'}
-        placeholder={field.type === 'integer' ? '整数' : '数字'}
-        className={INPUT_CLASS}
-      />
-    )
+    return <NumberField field={field} value={value} onChange={onChange} />
   }
 
   if (field.type === 'external') {
@@ -238,6 +219,42 @@ function FieldControl({
       value={typeof value === 'string' ? value : ''}
       onChange={(e) => onChange(e.target.value)}
       placeholder={field.placeholder ?? '输入你的回答'}
+      className={INPUT_CLASS}
+    />
+  )
+}
+
+function NumberField({
+  field,
+  value,
+  onChange,
+}: {
+  field: FormField
+  value: FormValue | undefined
+  onChange: (v: FormValue | undefined) => void
+}) {
+  // 用独立字符串草稿维护输入，避免输入 1.05 途经 1.0 时被 String(Number(raw)) 立刻归一化吃掉尾零
+  const [draft, setDraft] = useState(() =>
+    typeof value === 'number' && Number.isFinite(value) ? String(value) : '',
+  )
+  return (
+    <input
+      type="number"
+      value={draft}
+      onChange={(e) => {
+        const raw = e.target.value
+        setDraft(raw)
+        if (raw.trim() === '') {
+          onChange(undefined)
+          return
+        }
+        const num = Number(raw)
+        onChange(Number.isFinite(num) ? num : undefined)
+      }}
+      min={field.minimum}
+      max={field.maximum}
+      step={field.type === 'integer' ? 1 : 'any'}
+      placeholder={field.type === 'integer' ? '整数' : '数字'}
       className={INPUT_CLASS}
     />
   )

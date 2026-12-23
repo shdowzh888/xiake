@@ -559,6 +559,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   setSessionArchived: async (sessionID: string, archived: boolean) => {
+    if (isEphemeralSessionId(sessionID)) return false
     try {
       // 内核 session.update 无返回值，主进程写完回读一次，这里拿到的是最新会话
       const updated = await getEngine().updateSession(sessionID, { archived })
@@ -711,6 +712,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   // 内核三个方法都要求会话 idle：忙时回 BusyError，这里统一转成 lastError 提示，不静默
 
   stageRevert: async (sessionID: string, messageID: string, files?: boolean) => {
+    if (isEphemeralSessionId(sessionID)) {
+      set({ lastError: '离线临时对话不支持检查点回滚', lastErrorInfo: null })
+      return false
+    }
     try {
       const rv = await getEngine().stageRevert(sessionID, messageID, files ? { files: true } : undefined)
       set((s) => ({ sessionRevert: { ...s.sessionRevert, [sessionID]: rv } }))
@@ -723,6 +728,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   clearRevert: async (sessionID: string) => {
+    if (isEphemeralSessionId(sessionID)) return
     try {
       await getEngine().clearRevert(sessionID)
       set((s) => {
@@ -737,6 +743,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   commitRevert: async (sessionID: string) => {
+    if (isEphemeralSessionId(sessionID)) return
     try {
       await getEngine().commitRevert(sessionID)
       set((s) => {
@@ -994,6 +1001,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       })
     } catch (err) {
       console.error('deleteSession error:', err)
+      set({
+        lastError: `删除会话失败：${err instanceof Error ? err.message : String(err)}`,
+        lastErrorInfo: null,
+      })
     }
   },
 
@@ -1007,7 +1018,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       await trackSession(session.id)
       if (dir) await setLastProjectDir(dir)
       set((state) => ({
-        sessions: sortSessions([session, ...state.sessions], state.pinnedSessionIds),
+        // 按 id 去重：避免与并发的 loadSessions / session.created 事件重复插入同一条会话
+        sessions: sortSessions(
+          [session, ...state.sessions.filter((s) => s.id !== session.id)],
+          state.pinnedSessionIds,
+        ),
         // 等待期间用户切走了会话：新会话照进列表，但不抢当前会话
         currentSessionID: sessionSwitchSeq === seq ? session.id : state.currentSessionID,
         lastProjectDirectory: dir ?? state.lastProjectDirectory,
@@ -1295,6 +1310,11 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   // 移到项目 = 内核 session.move：真正把会话的 cwd 换到目标目录，不是本地记一笔归属
   moveSessionToProject: async (sessionID: string, directory: string) => {
+    if (isEphemeralSessionId(sessionID)) {
+      await setLastProjectDir(directory)
+      set({ lastProjectDirectory: directory })
+      return { ok: true }
+    }
     const r = await getEngine().moveSession(sessionID, directory)
     if (!r.ok) return r
     await setLastProjectDir(directory)

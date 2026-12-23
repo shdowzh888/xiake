@@ -48,12 +48,13 @@ const AUTH_PATTERNS: RegExp[] = [
 const RATE_LIMIT_PATTERNS: RegExp[] = [/\b429\b/, /rate.*limit/i, /quota/i, /too many requests/i]
 
 // 免费额度用尽（OpenCode Zen FreeUsageLimitError 等）：带每日重置时间，和普通限流分开提示
+// 注意：不要裸匹配 `resets in ...`，付费 Provider 的普通 429 限流也会带 `resets in 30s`
 const QUOTA_EXHAUSTED_PATTERNS: RegExp[] = [
   /FreeUsageLimit/i,
   /free-limit/i,
   /free (?:message|usage|tier).*(?:limit|exceed|exhausted)/i,
   /(?:daily|free).*(?:quota|limit).*(?:exceed|exhausted|reached)/i,
-  /resets? (?:at|in)\s/i,
+  /(?:free|daily).{0,40}resets? (?:at|in)\s/i,
 ]
 
 /** 从报错里抽取额度重置时间（如 "Resets at 2026-11-30T00:00:00Z" 或 "resets in 5 hours"） */

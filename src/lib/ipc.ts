@@ -202,6 +202,7 @@ export interface ElectronAPI {
 
   // === 自动更新 ===
   updater: {
+    status: () => Promise<{ status: 'idle' | 'available' | 'downloading' | 'downloaded' | 'error'; version: string | null; percent: number }>
     check: () => Promise<{ available: boolean; version?: string | null; error?: string }>
     install: () => Promise<void>
     onAvailable: (callback: (data: { version: string }) => void) => () => void

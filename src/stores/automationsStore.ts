@@ -136,17 +136,26 @@ export const useAutomationsStore = create<AutomationsState>()((set, get) => {
       toast('定时任务需要桌面端环境', 'error')
       return false
     }
-    let payload = input
-    if (input.action?.type === 'prompt') {
-      const sessionID = await ensureSession()
+    // 剥离离线 ephemeral- 假会话 ID：不能把临时 ID 透传给内核，否则所有动作类型都会报 Session not found
+    let payload: AutomationCreateInput = { ...input }
+    if (payload.sessionID && isEphemeralSessionId(payload.sessionID)) {
+      delete payload.sessionID
+    }
+    if (payload.action?.type === 'prompt') {
+      const explicitSession =
+        (payload.action.to?.session && !isEphemeralSessionId(payload.action.to.session)
+          ? payload.action.to.session
+          : null) ||
+        (payload.sessionID && !isEphemeralSessionId(payload.sessionID) ? payload.sessionID : null)
+      const sessionID = explicitSession || (await ensureSession())
       if (!sessionID) {
         fail('提示类定时任务需要一个会话作为落点', false)
         return false
       }
-      payload = { ...input, sessionID }
-      // 没指定落点时默认发到刚准备好的会话；指定了 subagent 就保留它（父会话仍要带上）
-      if (!input.action.to?.session && !input.action.to?.subagent) {
-        payload.action = { ...input.action, to: { session: sessionID } }
+      payload = { ...payload, sessionID }
+      // 没指定有效落点（或原落点为 ephemeral-）时默认发到刚准备好的真实会话；指定了 subagent 就保留它
+      if (!payload.action.to?.subagent) {
+        payload.action = { ...payload.action, to: { session: sessionID } }
       }
     }
     try {

@@ -497,6 +497,45 @@ describe('消息排队', () => {
     expect(onIdle).toHaveBeenCalledTimes(2)
   })
 
+  it('排队消息在上一轮刚进入宽限期时紧接送达：重启轮询且不被旧 idle 提前吞掉', async () => {
+    const t0 = Date.now()
+    await engine.sendMessage(S, [{ type: 'text', text: 'turn 1' }])
+    await advance(0)
+    // 第一轮进入收尾宽限期（模拟中断 / 尾拍尚在轮询中，polling.has(S) 仍为 true）
+    h.state.pushEvent?.({ type: 'session.turn.done', properties: { sessionID: S } })
+    await advance(0)
+    // 第一轮的旧 idle 行随后落地
+    h.state.messages = [
+      msg('assistant', t0 + 10, { content: [{ type: 'text', text: 'a1' }] }),
+      msg('idle', t0 + 20, { outcome: 'succeeded' }),
+    ]
+    // 推进 100ms，内核立刻投递排队消息，开启第二轮（此时第一轮轮询尚未退出）
+    await advance(100)
+    const t2 = Date.now()
+    h.state.pushEvent?.({ type: 'session.status', properties: { sessionID: S, status: { type: 'busy' } } })
+    await advance(0)
+    // 第一轮旧 idle 与 4.5s 旧宽限期都不应把第二轮提前置 idle
+    await advance(5000)
+    expect(onIdle).not.toHaveBeenCalled()
+
+    // 直到第二轮真正产出内容并落盘新的 idle 行才收尾
+    const onPart = vi.fn<Handler>()
+    engine.on('message.part.updated', onPart)
+    h.state.messages = [
+      ...h.state.messages,
+      msg('assistant', t2 + 5200, { content: [{ type: 'text', text: 'a2' }] }),
+      msg('idle', t2 + 5300, { outcome: 'succeeded' }),
+    ]
+    await advance(2000)
+    expect(onPart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        properties: expect.objectContaining({ part: expect.objectContaining({ text: 'a2' }) }),
+      }),
+      expect.anything(),
+    )
+    expect(onIdle).toHaveBeenCalledTimes(1)
+  })
+
   // ── 检查点回滚（session.revert）──
 
   describe('检查点回滚', () => {

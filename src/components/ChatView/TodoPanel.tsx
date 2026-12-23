@@ -22,9 +22,9 @@ interface TodoItem {
   status: TodoStatus
 }
 
-// 工具名匹配：大小写不敏感，允许带前缀后缀（todowrite / todo_write / opencode-todowrite）
+// 工具名匹配：大小写不敏感，允许带下划线/连字符与前后缀（todowrite / todo_write / opencode-todowrite）
 function isTodoTool(tool: string): boolean {
-  return typeof tool === 'string' && tool.toLowerCase().includes('todowrite')
+  return typeof tool === 'string' && tool.toLowerCase().replace(/[_-]/g, '').includes('todowrite')
 }
 
 function normalizeStatus(raw: unknown): TodoStatus {
@@ -113,9 +113,17 @@ function StatusIcon({ status }: { status: TodoStatus }) {
 export default function TodoPanel() {
   const currentSessionID = useChatStore((s) => s.currentSessionID)
   const messages = useChatStore((s) => (currentSessionID ? s.messages[currentSessionID] : undefined))
+  const revert = useChatStore((s) => (currentSessionID ? s.sessionRevert[currentSessionID] : undefined))
   const [expanded, setExpanded] = useState(false)
 
-  const todos = useMemo(() => extractTodos(messages), [messages])
+  // 已标记回滚点时与 MessageList 一致：只从界限之前的可见消息里提取待办，不展示被回滚藏起的未来清单
+  const visibleMessages = useMemo(() => {
+    if (!messages || !revert) return messages
+    const idx = messages.findIndex((m) => m.info.id === revert.messageID)
+    return idx >= 0 ? messages.slice(0, idx) : messages
+  }, [messages, revert])
+
+  const todos = useMemo(() => extractTodos(visibleMessages), [visibleMessages])
 
   // 切会话时收起；清单被清空时也收起（组件本身会因没有 todo 而卸载）
   useEffect(() => {

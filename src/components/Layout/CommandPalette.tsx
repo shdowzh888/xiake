@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { useSkillsStore } from '@/stores/skillsStore'
 import { useUIStore, type SettingsTab } from '@/stores/uiStore'
 import { useThemeStore, type ThemeId } from '@/stores/themeStore'
@@ -57,6 +58,7 @@ export default function CommandPalette() {
   const [models, setModels] = useState<KernelModelInfo[]>([])
   const [agents, setAgents] = useState<KernelAgentInfo[]>([])
   const [commands, setCommands] = useState<KernelCommandInfo[]>([])
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
   const [pendingDrill, setPendingDrill] = useState<PaletteDrill | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -122,6 +124,7 @@ export default function CommandPalette() {
   useEffect(() => {
     if (!open) return
     let alive = true
+    setCatalogLoaded(false)
     inputRef.current?.focus()
     loadSkills()
     const engine = getEngine()
@@ -134,6 +137,7 @@ export default function CommandPalette() {
       if (m) setModels(m)
       if (a) setAgents(a)
       if (c) setCommands(c)
+      setCatalogLoaded(true)
     })
     return () => { alive = false }
   }, [open, loadSkills])
@@ -173,7 +177,6 @@ export default function CommandPalette() {
             toast(`已切换模型：${m.name || m.id}`, 'success')
           },
         })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [models]
   )
 
@@ -191,11 +194,11 @@ export default function CommandPalette() {
           tint: 'mc-tile-indigo',
           run: async () => {
             if (!currentSessionID) return toast('先打开一个会话再切换 Agent', 'error')
+            if (isEphemeralSessionId(currentSessionID)) return toast('离线临时对话不支持切换 Agent', 'error')
             const r = await getEngine().switchAgent(currentSessionID, a.name)
             toast(r.ok ? `已切换 Agent：${a.name}` : `切换失败：${r.error}`, r.ok ? 'success' : 'error')
           },
         })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [agents, currentSessionID]
   )
 
@@ -211,6 +214,7 @@ export default function CommandPalette() {
         tint: 'mc-tile-amber',
         run: async () => {
           if (!currentSessionID) return toast('先打开一个会话再运行命令', 'error')
+          if (isEphemeralSessionId(currentSessionID)) return toast('离线临时对话不支持运行内核命令', 'error')
           setBusy(currentSessionID)
           try {
             const r = await getEngine().runCommand(currentSessionID, c.name, '')
@@ -225,11 +229,10 @@ export default function CommandPalette() {
           }
         },
       })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [commands, currentSessionID]
   )
 
-  // 带 drill 打开时：等目录到齐再进二级列表（目录还没到就停在根列表，别闪一个空页）
+  // 带 drill 打开时：目录有条目立刻进子页；加载完成后即使为空也进入子页（显示「暂无可用项」而非静默停在根列表）
   useEffect(() => {
     if (!open || !pendingDrill) return
     const count =
@@ -238,10 +241,10 @@ export default function CommandPalette() {
         : pendingDrill === 'agent'
           ? agentItems.length
           : commandItems.length
-    if (count === 0) return
+    if (count === 0 && !catalogLoaded) return
     setSubpageKind(pendingDrill)
     setPendingDrill(null)
-  }, [open, pendingDrill, modelItems.length, agentItems.length, commandItems.length])
+  }, [open, pendingDrill, catalogLoaded, modelItems.length, agentItems.length, commandItems.length])
 
   const subpage = useMemo(() => {
     if (!subpageKind) return null
@@ -270,6 +273,7 @@ export default function CommandPalette() {
         icon: Minimize2, tint: 'mc-tile-teal', pinned: hasSession,
         run: async () => {
           if (!currentSessionID) return toast('先打开一个会话', 'error')
+          if (isEphemeralSessionId(currentSessionID)) return toast('离线临时对话不支持压缩上下文', 'error')
           setBusy(currentSessionID)
           try {
             const r = await getEngine().compactSession(currentSessionID)
@@ -287,6 +291,7 @@ export default function CommandPalette() {
         icon: GitBranch, tint: 'mc-tile-violet', pinned: hasSession,
         run: async () => {
           if (!currentSessionID) return toast('先打开一个会话', 'error')
+          if (isEphemeralSessionId(currentSessionID)) return toast('离线临时对话不支持分叉', 'error')
           const r = await getEngine().forkSession(currentSessionID)
           if (!r.ok) return toast(`分叉失败：${r.error}`, 'error')
           await useChatStore.getState().loadSessions()
@@ -353,7 +358,6 @@ export default function CommandPalette() {
       })
     }
     return items
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentSessionID, modelItems, agentItems, commandItems, sessions, skills])
 
   const q = query.trim().toLowerCase()

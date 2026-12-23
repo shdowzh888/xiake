@@ -20,6 +20,7 @@ import Button from '@/components/ui/Button'
 import Spinner from '@/components/ui/Spinner'
 import { getEngine } from '@/lib/engine'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { useUIStore } from '@/stores/uiStore'
 import type { KernelPermissionRule, SavedPermission } from '@/lib/xiakeTypes'
 
@@ -60,12 +61,14 @@ export default function PermissionsModal({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [draft, setDraft] = useState<DraftRule | null>(null)
 
+  const realSessionID = currentSessionID && !isEphemeralSessionId(currentSessionID) ? currentSessionID : null
+
   useEffect(() => {
     let alive = true
     const run = async () => {
       try {
         const [session, savedRes] = await Promise.all([
-          currentSessionID ? getEngine().getSession(currentSessionID) : Promise.resolve(null),
+          realSessionID ? getEngine().getSession(realSessionID) : Promise.resolve(null),
           getEngine().listSavedPermissions(),
         ])
         if (!alive) return
@@ -83,7 +86,7 @@ export default function PermissionsModal({ onClose }: { onClose: () => void }) {
     return () => {
       alive = false
     }
-  }, [currentSessionID, tick])
+  }, [realSessionID, tick])
 
   const reload = () => {
     setLoading(true)
@@ -102,7 +105,7 @@ export default function PermissionsModal({ onClose }: { onClose: () => void }) {
 
   // 写规则统一走这里：内核 session.update 无返回值，写完回读一次
   const writeRules = async (next: KernelPermissionRule[], okMsg: string) => {
-    const targetSessionID = currentSessionID
+    const targetSessionID = realSessionID
     if (!targetSessionID) return false
     setBusy('rules')
     try {
@@ -174,7 +177,7 @@ export default function PermissionsModal({ onClose }: { onClose: () => void }) {
                 <Shield size={12} strokeWidth={1.75} />
                 本会话规则
               </div>
-              {currentSessionID && (
+              {realSessionID && (
                 <div className="flex items-center gap-1">
                   {rules.length > 0 && (
                     <Button
@@ -200,8 +203,10 @@ export default function PermissionsModal({ onClose }: { onClose: () => void }) {
               )}
             </div>
 
-            {!currentSessionID ? (
-              <p className="text-xs text-mc-text-muted">先打开一个会话，才能查看它的会话级规则。</p>
+            {!realSessionID ? (
+              <p className="text-xs text-mc-text-muted">
+                {currentSessionID ? '离线临时对话没有会话级权限规则。' : '先打开一个会话，才能查看它的会话级规则。'}
+              </p>
             ) : (
               <>
                 {rules.length === 0 ? (

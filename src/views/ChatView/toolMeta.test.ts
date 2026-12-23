@@ -11,6 +11,7 @@ import {
   assignTurnErrors,
   splitTurnParts,
   summarizeTurn,
+  sumTokenInfo,
 } from './toolMeta'
 import type { MessageWithParts, Part, ToolPart } from '@/lib/xiakeTypes'
 import type { ChatErrorInfo } from '@/lib/errorTranslate'
@@ -306,5 +307,11 @@ describe('文案小工具', () => {
     expect(formatDuration(42000)).toBe('42s')
     expect(formatDuration(null)).toBeNull()
     expect(formatDuration(-1)).toBeNull()
+  })
+
+  it('sumTokenInfo：兼容 v2 无 total 的分项求和与带 total 的旧结构', () => {
+    expect(sumTokenInfo(undefined)).toBe(0)
+    expect(sumTokenInfo({ input: 100, output: 50, reasoning: 20, cache: { read: 30, write: 10 } } as any)).toBe(210)
+    expect(sumTokenInfo({ input: 10, output: 5, reasoning: 0, total: 99, cache: { read: 0, write: 0 } })).toBe(99)
   })
 })

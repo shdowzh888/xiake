@@ -6,6 +6,7 @@ import { isElectron, getAPI } from './ipc'
 import { loadAllApiKeys } from './secret'
 import { safeJsonParse } from './safeJson'
 import { PROVIDER_TEMPLATES } from '@/config/providerTemplates'
+import { loadModelParams } from './modelParams'
 import type { MessageWithParts, TextPart, StepFinishPart } from './xiakeTypes'
 
 interface ProviderEntry {
@@ -46,16 +47,17 @@ async function loadApiKeys(): Promise<Record<string, string>> {
 export async function getDefaultProvider(): Promise<{ providerId: string; modelId: string } | null> {
   const keys = await loadApiKeys()
 
-  // 尝试 OpenAI
-  if (keys['openai']) {
-    return { providerId: 'openai', modelId: 'gpt-4o' }
+  // 内置模板的首选模型（OpenAI / Anthropic 排最前，模型 ID 与 PROVIDER_TEMPLATES 保持单一事实源）
+  for (const preferredId of ['openai', 'anthropic']) {
+    if (!keys[preferredId]) continue
+    const tpl = PROVIDER_TEMPLATES.find((p) => p.id === preferredId)
+    if (tpl && tpl.models.length > 0) {
+      return { providerId: tpl.id, modelId: tpl.models[0].id }
+    }
   }
-  // 尝试 Anthropic
-  if (keys['anthropic']) {
-    return { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' }
-  }
-  // 尝试内置模板（DeepSeek / 智谱 / 阿里百炼 / 硅基流动 / Groq 等）
+  // 尝试其余内置模板（DeepSeek / 智谱 / 阿里百炼 / 硅基流动 / Groq 等）
   for (const tpl of PROVIDER_TEMPLATES) {
+    if (tpl.id === 'openai' || tpl.id === 'anthropic') continue
     if (keys[tpl.id] && tpl.models.length > 0) {
       return { providerId: tpl.id, modelId: tpl.models[0].id }
     }
@@ -373,6 +375,13 @@ export async function directChat(
   }
 
   if (!apiKey) throw new Error(`No API key configured for ${providerId}`)
+
+  // 尊重用户在设置页「高级配置」中填写的自定义 Endpoint（baseURL），离线降级时同样生效
+  try {
+    const paramsMap = await loadModelParams()
+    const customBase = paramsMap[providerId]?.baseURL?.trim()
+    if (customBase) endpoint = customBase
+  } catch {}
 
   if (type === 'anthropic') {
     await streamAnthropic(providerId, endpoint, apiKey, modelId, messages, callbacks, signal)

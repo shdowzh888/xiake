@@ -7,6 +7,7 @@ import type { Part, TextPart, FilePart } from '@/lib/xiakeTypes'
 import { User, Bot, FileText, Image as ImageIcon, RotateCcw } from 'lucide-react'
 import { memo, useMemo } from 'react'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { formatMessageTime } from '@/lib/formatTime'
 import { renderPart } from './messageParts'
 import { splitTurnParts, isEmptyTurnEnd, isSameTurn, type TurnGroup } from './toolMeta'
@@ -126,18 +127,20 @@ function MessageBubbleImpl({ turn, isLastAssistant, turnError }: MessageBubblePr
             {textContent && <p className="text-sm whitespace-pre-wrap leading-relaxed">{textContent}</p>}
           </div>
           <div className="mt-1 pr-1 flex items-center gap-2 text-2xs tracking-caption text-mc-text-muted tabular-nums">
-            {/* 回滚入口：懒读 store（不进订阅，保住 memo 比较器）；忙时内核会回 BusyError，直接禁掉 */}
-            <button
-              onClick={() => {
-                void useChatStore.getState().stageRevert(first.info.sessionID, first.info.id)
-              }}
-              disabled={isBusy}
-              title={isBusy ? '等这一轮结束后再回滚' : '回滚到这条消息之前'}
-              className="mc-press opacity-0 group-hover/turn:opacity-100 flex items-center gap-1 rounded px-1 py-0.5 text-2xs text-mc-text-muted hover:text-mc-text hover:bg-mc-hover disabled:opacity-0 cursor-pointer"
-            >
-              <RotateCcw size={11} strokeWidth={2} />
-              回滚
-            </button>
+            {/* 回滚入口：离线 ephemeral- 会话不在内核库中不显示；懒读 store 保住 memo 比较器，忙时禁掉 */}
+            {!isEphemeralSessionId(first.info.sessionID) && (
+              <button
+                onClick={() => {
+                  void useChatStore.getState().stageRevert(first.info.sessionID, first.info.id)
+                }}
+                disabled={isBusy}
+                title={isBusy ? '等这一轮结束后再回滚' : '回滚到这条消息之前'}
+                className="mc-press opacity-0 group-hover/turn:opacity-100 flex items-center gap-1 rounded px-1 py-0.5 text-2xs text-mc-text-muted hover:text-mc-text hover:bg-mc-hover disabled:opacity-0 cursor-pointer"
+              >
+                <RotateCcw size={11} strokeWidth={2} />
+                回滚
+              </button>
+            )}
             <span>你 · {timestamp}</span>
           </div>
         </div>

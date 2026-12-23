@@ -20,6 +20,8 @@ const engineMock = vi.hoisted(() => ({
   replyForm: vi.fn((): Promise<{ ok: boolean; error?: string; code?: string }> => Promise.resolve({ ok: true })),
   cancelForm: vi.fn((): Promise<{ ok: boolean; error?: string; code?: string }> => Promise.resolve({ ok: true })),
   abortSession: vi.fn(() => Promise.resolve()),
+  updateSession: vi.fn(() => Promise.resolve({ id: 'sess-1', title: 't', time: { updated: 0 } })),
+  moveSession: vi.fn(() => Promise.resolve({ ok: true })),
   deleteSession: vi.fn(() => Promise.resolve()),
   setAuth: vi.fn(() => Promise.resolve()),
   on: vi.fn((..._args: any[]) => () => {}),
@@ -614,6 +616,36 @@ describe('session.revert.committed 消息重载', () => {
     await useChatStore.getState().deleteSession('ephemeral-old')
     expect(engineMock.deleteSession).not.toHaveBeenCalled()
     expect(useChatStore.getState().messages['ephemeral-old']).toBeUndefined()
+  })
+
+  it('createSession 去重、deleteSession 失败写 lastError、ephemeral- 拦截内核写操作', async () => {
+    vi.clearAllMocks()
+    const existing = {
+      id: 'sess-dup',
+      slug: 'sess-dup',
+      projectID: '',
+      directory: '',
+      title: 'old',
+      version: '',
+      time: { created: 1, updated: 1 },
+    } as any
+    useChatStore.setState({ sessions: [existing], lastError: null, lastErrorInfo: null })
+    engineMock.createSession.mockResolvedValueOnce({ ...existing, title: 'new', time: { created: 1, updated: 2 } })
+    await useChatStore.getState().createSession('new')
+    expect(useChatStore.getState().sessions.filter((s) => s.id === 'sess-dup')).toHaveLength(1)
+
+    engineMock.deleteSession.mockRejectedValueOnce(new Error('disk locked'))
+    await useChatStore.getState().deleteSession('sess-dup')
+    expect(useChatStore.getState().lastError).toContain('disk locked')
+    expect(useChatStore.getState().lastErrorInfo).toBeNull()
+
+    vi.clearAllMocks()
+    expect(await useChatStore.getState().stageRevert('ephemeral-1', 'm1')).toBe(false)
+    expect(engineMock.stageRevert).not.toHaveBeenCalled()
+    expect(await useChatStore.getState().setSessionArchived('ephemeral-1', true)).toBe(false)
+    expect(engineMock.updateSession).not.toHaveBeenCalled()
+    expect(await useChatStore.getState().moveSessionToProject('ephemeral-1', '/tmp/proj')).toEqual({ ok: true })
+    expect(engineMock.moveSession).not.toHaveBeenCalled()
   })
 })
 

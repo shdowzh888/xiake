@@ -11,6 +11,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { useChatStore, selectors, findProjectForSession, normalizeDir } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { useUIStore } from '@/stores/uiStore'
 import { isElectron, getAPI } from '@/lib/ipc'
 import {
@@ -228,9 +229,13 @@ export default function MessageInput() {
       setProjectMenu({ x: rect ? rect.left : 120, y: rect ? rect.top - 8 : 80 })
       return
     }
-    // 只附带正文里还留着 @name 的技能：用户手删了文本就不该再附上
+    // 只附带正文里还留着 @name 的技能（按词边界校验，与 dropMention 口径一致，避免 @git-commit 误匹配 @git）
+    const hasMention = (name: string) => {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return new RegExp(`@${escaped}(?=$|\\s|[，。！？、,.!?;:：])`).test(text)
+    }
     const skills = mentions
-      .filter((m) => m.id && text.includes('@' + m.name))
+      .filter((m) => m.id && hasMention(m.name))
       .map((m) => ({ id: m.id as string }))
     sendMessage(text, attachments, skills.length > 0 ? skills : undefined)
     setText('')
@@ -271,9 +276,10 @@ export default function MessageInput() {
   }
 
   const handleDrop = (e: React.DragEvent) => {
-    if (isBusy) return
     e.preventDefault()
+    // 即使拖入中途会话切换为 isBusy，也必须把 dragDepth 归零并阻断默认导航，避免遮罩永久锁死输入框
     setDragDepth(0)
+    if (isBusy) return
     const files = e.dataTransfer.files
     if (!files || files.length === 0) return
     ingestSources(classifyFiles(files))
@@ -310,13 +316,13 @@ export default function MessageInput() {
     (lastProjectDirectory ? lastProjectDirectory.split(/[\\/]/).pop() : '选择项目')
 
   const chooseProject = async (dir: string) => {
-    if (currentSessionID) {
+    if (currentSessionID && !isEphemeralSessionId(currentSessionID)) {
       if (activeProject && normalizeDir(activeProject.directory) === normalizeDir(dir)) return
-      // 已有会话：切换项目 = 内核 session.move，之后工具调用用新 cwd
+      // 已有真实内核会话：切换项目 = 内核 session.move，之后工具调用用新 cwd
       const r = await moveSessionToProject(currentSessionID, dir)
       addToast(r.ok ? '已切换项目目录' : `切换失败：${r.error || '未知错误'}`, r.ok ? 'success' : 'error')
     } else {
-      // 还没有会话：只定新会话的目录，发第一条消息时生效
+      // 还没有会话或为离线 ephemeral- 会话：只定新会话的默认目录，发下一条消息建真会话时生效
       await setDefaultDirectory(dir)
     }
   }

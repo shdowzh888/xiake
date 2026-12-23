@@ -107,6 +107,11 @@ describe('translateModelError — 其他类别', () => {
     const t = translateModelError('[provider.free-limit] Too many requests (429)')
     expect(t.category).toBe('quota-exhausted')
   })
+
+  it('付费 Provider 普通 429 带 resets in 不误判为免费额度用完', () => {
+    const t = translateModelError('429 Rate limit exceeded, resets in 30 seconds')
+    expect(t.category).toBe('rate-limit')
+  })
 })
 
 describe('formatTranslatedError', () => {

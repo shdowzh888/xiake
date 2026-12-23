@@ -123,6 +123,8 @@ let isQuitting = false
 let isUpdating = false
 // 是否已有后台下载完成的更新包：普通退出走 app.exit(0) 会跳过 quit 事件，需手动触发安装
 let hasDownloadedUpdate = false
+// 记录最新的自动更新状态：关于页是懒挂载的，打开前可能已收到 available / downloaded 事件，靠 updater:status 同步
+let updaterState = { status: 'idle', version: null, percent: 0 }
 // 托盘实例：窗口隐藏之后，唯一能把应用唤回前台的入口
 let tray = null
 // 关闭确认框是否正在等待用户选择：防止连点 X 叠出多个对话框
@@ -407,7 +409,7 @@ function createWindow() {
         cancelId: 2,
         title: '退出 暇客',
         message: '要如何处理 暇客 ？',
-        detail: '「最小化到托盘」让应用继续在后台运行，内核定时任务与终端不会中断。',
+        detail: '「最小化到托盘」让应用继续在后台运行，内核定时任务与后台任务不会中断。',
         noLink: true,
       })
 
@@ -516,10 +518,9 @@ function setupIPC() {
 
   // === 原生功能 ===
   ipcMain.handle('native:openDirectory', async () => {
-    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
-    const result = await dialog.showOpenDialog(win, {
-      properties: ['openDirectory'],
-    })
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+    const opts = { properties: ['openDirectory'] }
+    const result = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     return result.canceled ? null : result.filePaths[0]
   })
 
@@ -560,8 +561,8 @@ function setupIPC() {
     if (safeFilters.length > 0 && process.platform !== 'win32') {
       dialogOpts.filters = safeFilters
     }
-    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
-    const result = await dialog.showOpenDialog(win, dialogOpts)
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+    const result = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
     return result.canceled ? null : result.filePaths[0]
   })
 
@@ -839,6 +840,25 @@ function cleanupAll() {
     try { closeDatabase() } catch {}
 
     debugLog(`cleanupAll 完成，总耗时 ${Date.now() - cleanupStartedAt}ms`)
+
+    // 4. 刷出并关闭文件日志流（带 150ms 上限兜底，不拖慢 app.exit(0)）
+    if (logStream) {
+      const stream = logStream
+      logStream = null
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 150)
+        t.unref?.()
+        try {
+          stream.end(() => {
+            clearTimeout(t)
+            resolve()
+          })
+        } catch {
+          clearTimeout(t)
+          resolve()
+        }
+      })
+    }
   })()
   return cleanupPromise
 }
@@ -875,12 +895,18 @@ function setupAutoUpdater() {
 
   autoUpdater.on('update-available', (info) => {
     console.log(`[updater] Update available: v${info.version}`)
+    updaterState = { status: 'available', version: info.version, percent: 0 }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('updater:available', { version: info.version })
     }
   })
 
   autoUpdater.on('download-progress', (progress) => {
+    updaterState = {
+      status: 'downloading',
+      version: updaterState.version,
+      percent: Math.round(progress.percent || 0),
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('updater:progress', {
         percent: progress.percent,
@@ -893,6 +919,7 @@ function setupAutoUpdater() {
   autoUpdater.on('update-downloaded', (info) => {
     console.log(`[updater] Update downloaded: v${info.version}`)
     hasDownloadedUpdate = true
+    updaterState = { status: 'downloaded', version: info.version, percent: 100 }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('updater:downloaded', { version: info.version })
     }
@@ -900,6 +927,9 @@ function setupAutoUpdater() {
 
   autoUpdater.on('error', (err) => {
     console.warn('[updater] Error:', err?.message || err)
+    if (updaterState.status !== 'downloaded') {
+      updaterState = { status: 'error', version: updaterState.version, percent: updaterState.percent }
+    }
   })
 
   // 延迟 5 秒后检查更新（避免启动时阻塞）
@@ -909,6 +939,11 @@ function setupAutoUpdater() {
     })
   }, 5000)
 }
+
+// IPC: 查询当前自动更新状态（供懒挂载的关于页同步后台下载进度/已完成状态）
+ipcMain.handle('updater:status', () => {
+  return { ...updaterState }
+})
 
 // IPC: 手动检查更新
 ipcMain.handle('updater:check', async () => {

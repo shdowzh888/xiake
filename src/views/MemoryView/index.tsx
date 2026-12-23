@@ -28,6 +28,7 @@ export default function MemoryView() {
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [readError, setReadError] = useState<string | null>(null)
+  const [reloadTick, setReloadTick] = useState(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeTypeRef = useRef<MemoryType>(activeType)
@@ -63,7 +64,7 @@ export default function MemoryView() {
         if (alive) setLoading(false)
       })
     return () => { alive = false }
-  }, [activeType])
+  }, [activeType, reloadTick])
 
   const handleSave = useCallback(async () => {
     // 加载中或读取失败时禁止保存，避免串写另一个 Tab 文件或用模板覆盖原文件
@@ -96,12 +97,12 @@ export default function MemoryView() {
   // 解析 markdown 大纲
   const outline = useMemo(() => parseOutline(content), [content])
 
-  // 跳转到指定行
+  // 跳转到指定行（lineNo > 0 需计入上一行末尾的换行符，确保光标落在目标行开头）
   const jumpTo = useCallback((lineNo: number) => {
     const ta = textareaRef.current
     if (!ta) return
     const lines = ta.value.split('\n')
-    const charPos = lines.slice(0, lineNo).join('\n').length
+    const charPos = lineNo > 0 ? lines.slice(0, lineNo).join('\n').length + 1 : 0
     ta.focus()
     ta.setSelectionRange(charPos, charPos)
     const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 20
@@ -153,9 +154,20 @@ export default function MemoryView() {
           <Spinner size={16} tone="muted" />
         </div>
       ) : readError ? (
-        <div className="flex-1 flex flex-col items-center justify-center gap-2 bg-mc-surface shadow-[inset_1px_0_0_var(--separator)] px-6 text-center">
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-mc-surface shadow-[inset_1px_0_0_var(--separator)] px-6 text-center">
           <p className="text-xs text-mc-error">{readError}</p>
-          <p className="text-2xs text-mc-text-muted">为避免覆盖原有文件，已禁用编辑保存，请检查磁盘权限后重新切换标签页。</p>
+          <p className="text-2xs text-mc-text-muted">为避免覆盖原有文件，已禁用编辑保存，请检查磁盘权限后重试。</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true)
+              setReadError(null)
+              setReloadTick((t) => t + 1)
+            }}
+            className="mc-press px-3 h-7 rounded-lg text-xs border border-mc-separator text-mc-text hover:bg-mc-hover cursor-pointer"
+          >
+            重新读取
+          </button>
         </div>
       ) : (
         <div className="flex flex-1 min-h-0">

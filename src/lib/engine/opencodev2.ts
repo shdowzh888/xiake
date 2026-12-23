@@ -145,12 +145,19 @@ export class OpencodeV2Engine implements EngineClient {
     // 若本会话正处于 sendMessage / runCommand / compactSession 在途提交中，已提前写好 turnSentAt，
     // 不能用更晚的 Date.now() 覆写它或抹掉收尾信号，否则极速轮次的 idleRow 会被漏判
     const status = (payload.properties as any)?.status
-    if (sid && status?.type === 'busy' && !this.polling.has(sid)) {
-      if (!this.inFlightTurns.has(sid)) {
+    if (sid && status?.type === 'busy') {
+      // 外部开启的新一轮（排队消息送达 / 定时任务 / 另一个客户端）：
+      // 1) 上一轮已停（!polling），或
+      // 2) 上一轮已收到收尾信号正处于 4.5s 宽限期 / 尾拍（turnDone 或 pollInGrace）
+      // 两种情况都必须推进 turnSentAt 并强制重启新一代轮询，否则旧轮次的 idleRow / graceDeadline
+      // 会把刚送达的新一轮提前置 idle 并停掉轮询，导致排队回复全程失踪。
+      const endingPrevTurn = this.turnDone.has(sid) || this.pollInGrace.has(sid)
+      if (!this.inFlightTurns.has(sid) && (!this.polling.has(sid) || endingPrevTurn)) {
         this.turnDone.delete(sid)
-        this.turnSentAt.set(sid, Date.now())
+        this.pollInGrace.delete(sid)
+        this.turnSentAt.set(sid, Math.max(Date.now(), (this.turnSentAt.get(sid) ?? 0) + 1))
+        this.startPoll(sid, true)
       }
-      this.startPoll(sid)
     }
     const typeHandlers = this.handlers.get(payload.type)
     if (typeHandlers) {
@@ -206,6 +213,7 @@ export class OpencodeV2Engine implements EngineClient {
     this.snapshots.clear()
     this.turnSentAt.clear()
     this.turnDone.clear()
+    this.pollInGrace.clear()
     this.inFlightTurns.clear()
     this.handlers.clear()
     this.wildcardHandlers.clear()
@@ -327,6 +335,7 @@ export class OpencodeV2Engine implements EngineClient {
     this.snapshots.delete(sessionID)
     this.turnSentAt.delete(sessionID)
     this.turnDone.delete(sessionID)
+    this.pollInGrace.delete(sessionID)
     this.inFlightTurns.delete(sessionID)
     await this.api().sessionDelete(sessionID)
   }
@@ -357,6 +366,8 @@ export class OpencodeV2Engine implements EngineClient {
   // 已收到内核收尾信号（session.turn.done）或 session.error 的会话：
   // 权限被拒这类中断内核不落 idle 行，只能靠信号收尾
   private turnDone = new Set<string>()
+  // 当前轮询已进入收到收尾信号后的 4.5s 宽限期（用于识别宽限期内紧接送达的排队新一轮）
+  private pollInGrace = new Set<string>()
   // 收尾信号到达时叫醒正在等间隔的轮询
   private wakeups = new Map<string, () => void>()
   // 每个会话上次派发出去的内容指纹：这一拍没变就不再派发，
@@ -379,6 +390,7 @@ export class OpencodeV2Engine implements EngineClient {
   private stopPoll(sessionID: string) {
     this.pollGen.set(sessionID, (this.pollGen.get(sessionID) ?? 0) + 1)
     this.polling.delete(sessionID)
+    this.pollInGrace.delete(sessionID)
     this.wakeups.get(sessionID)?.()
     this.wakeups.delete(sessionID)
   }
@@ -466,6 +478,7 @@ export class OpencodeV2Engine implements EngineClient {
       first = false
       if (this.turnDone.delete(sessionID)) {
         graceDeadline = Date.now() + POLL_GRACE_MS
+        this.pollInGrace.add(sessionID)
         // 收尾阶段固定用最慢一档：等内核把 idle 行和最后一段内容落盘
         step = POLL_INTERVAL_STEPS_MS.length - 1
       }
@@ -507,6 +520,7 @@ export class OpencodeV2Engine implements EngineClient {
     }
     if (this.pollGen.get(sessionID) === gen) {
       this.polling.delete(sessionID)
+      this.pollInGrace.delete(sessionID)
       this.wakeups.delete(sessionID)
     }
     console.log(`[OpencodeV2] poll end ${sessionID}`)

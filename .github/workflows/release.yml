@@ -116,6 +116,7 @@ jobs:
           files: |
             **/*.dmg
             **/*.exe
+            **/*.blockmap
             **/*.AppImage
             **/*.deb
             **/*.tar.xz

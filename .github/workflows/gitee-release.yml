@@ -37,9 +37,18 @@ jobs:
           API_BASE="https://gitee.com/api/v5/repos/shdowzh/xiake"
           [ -n "$GITEE_TOKEN" ] || { echo "ERROR: 仓库未配置 GITEE_TOKEN secret"; exit 1; }
 
-          COUNT=$(curl -sS "$API_BASE/tags?access_token=$GITEE_TOKEN&per_page=100" \
-            | jq -r --arg t "$TAG" '[.[]? | select(.name==$t)] | length' 2>/dev/null || echo 0)
-          if [ "${COUNT:-0}" != "0" ]; then
+          FOUND=0
+          for PAGE in 1 2 3 4 5; do
+            BATCH=$(curl -sS "$API_BASE/tags?access_token=$GITEE_TOKEN&per_page=100&page=$PAGE" || true)
+            LEN=$(printf '%s' "$BATCH" | jq -r 'if type=="array" then length else 0 end' 2>/dev/null || echo 0)
+            COUNT=$(printf '%s' "$BATCH" | jq -r --arg t "$TAG" '[.[]? | select(.name==$t)] | length' 2>/dev/null || echo 0)
+            if [ "${COUNT:-0}" != "0" ]; then
+              FOUND=1
+              break
+            fi
+            [ "${LEN:-0}" -lt 100 ] && break
+          done
+          if [ "$FOUND" = "1" ]; then
             echo "==> 码云标签 $TAG 已存在"
             exit 0
           fi
@@ -51,7 +60,7 @@ jobs:
           # 校验字段是 name 不是 tag_name
           RESP=$(curl -sS -X POST "$API_BASE/tags?access_token=$GITEE_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "{\"tag_name\":\"$TAG\",\"tag_message\":\"Release $TAG\",\"refs\":\"main\"}" || true)
+            -d "$(jq -nc --arg t "$TAG" '{tag_name:$t,tag_message:("Release " + $t),refs:"main"}')" || true)
           if echo "$RESP" | jq -e '.name' >/dev/null 2>&1; then
             CREATED_SHA=$(echo "$RESP" | jq -r '.commit.sha // empty' 2>/dev/null || true)
             echo "==> 标签已创建: $TAG -> ${CREATED_SHA:-unknown}"
@@ -74,10 +83,16 @@ jobs:
             "码云不再附带二进制制品（单文件 100MB 上限，且跨境上传大文件实测会挂超时）。" \
             "Windows / macOS / Linux 全部安装包与历史版本都在 GitHub Releases（永久保留）。")
 
-          # 找或建 release
-          RELEASES=$(curl -sS "$API_BASE/releases?access_token=$GITEE_TOKEN&per_page=50" || true)
-          RELEASE_ID=$(printf '%s' "$RELEASES" \
-            | jq -r --arg t "$TAG" '[.[]? | select(.tag_name==$t)][0].id // empty' 2>/dev/null || true)
+          # 找或建 release（按倒序并翻页，避免超过 50 个版本后漏查）
+          RELEASE_ID=""
+          for PAGE in 1 2 3 4 5; do
+            RELEASES=$(curl -sS "$API_BASE/releases?access_token=$GITEE_TOKEN&per_page=100&page=$PAGE&direction=desc" || true)
+            LEN=$(printf '%s' "$RELEASES" | jq -r 'if type=="array" then length else 0 end' 2>/dev/null || echo 0)
+            RELEASE_ID=$(printf '%s' "$RELEASES" \
+              | jq -r --arg t "$TAG" '[.[]? | select(.tag_name==$t)][0].id // empty' 2>/dev/null || true)
+            [ -n "$RELEASE_ID" ] && break
+            [ "${LEN:-0}" -lt 100 ] && break
+          done
 
           if [ -z "$RELEASE_ID" ]; then
             echo "==> 创建码云 release: $TAG"

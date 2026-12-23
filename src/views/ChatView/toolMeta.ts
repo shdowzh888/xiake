@@ -1,7 +1,7 @@
 // 工具与整轮活动的纯计算：名称美化、输入摘要、整轮拆分与摘要
 // 纯函数、无 React 依赖，方便单测
 
-import type { MessageWithParts, Part, ToolPart, ToolState } from '@/lib/xiakeTypes'
+import type { MessageWithParts, Part, TokenInfo, ToolPart, ToolState } from '@/lib/xiakeTypes'
 import type { ChatErrorInfo } from '@/lib/errorTranslate'
 
 /** 工具名称美化：read_file → Read File */
@@ -219,4 +219,17 @@ export function formatDuration(ms: number | null): string | null {
   if (ms === null || !Number.isFinite(ms) || ms < 0) return null
   const secs = ms / 1000
   return secs < 10 ? `${secs.toFixed(1)}s` : `${Math.round(secs)}s`
+}
+
+/** 汇总单条消息的 token 数：兼容 v2 内核 TokenUsageInfo（无 total，需分项求和）与带 total 的旧/直连结构 */
+export function sumTokenInfo(t: TokenInfo | undefined): number {
+  if (!t) return 0
+  if (typeof t.total === 'number' && Number.isFinite(t.total) && t.total > 0) return t.total
+  return (
+    (t.input ?? 0) +
+    (t.output ?? 0) +
+    (t.reasoning ?? 0) +
+    (t.cache?.read ?? 0) +
+    (t.cache?.write ?? 0)
+  )
 }

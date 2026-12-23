@@ -2,7 +2,7 @@
 //
 // 选中态只靠一层淡色填充 + 文字加重表达，不画左侧色条；颜色只留给状态与主操作。
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useChatStore, selectors } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/uiStore'
 import { isElectron, getAPI } from '@/lib/ipc'
@@ -38,39 +38,56 @@ export default function SkillsView() {
   const [downloadOpen, setDownloadOpen] = useState(false)
   const [downloadUrl, setDownloadUrl] = useState('')
   const [downloading, setDownloading] = useState(false)
+  const loadSeqRef = useRef(0)
 
-  useEffect(() => { loadSkills() }, [])
-
-  useEffect(() => {
-    const unsub = useChatStore.subscribe((state, prev) => {
-      if (selectors.serverReady(state) && !selectors.serverReady(prev)) loadSkills()
-    })
-    return unsub
-  }, [])
-
-  const loadSkills = async () => {
+  const loadSkills = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     try {
       const engine = getEngine()
       const available = await engine.isAvailable()
+      if (seq !== loadSeqRef.current) return
       setServerConnected(available)
       if (available) {
         const data = await engine.listSkills()
+        if (seq !== loadSeqRef.current) return
         setSkills(data || [])
       } else if (isElectron()) {
         const data = await getAPI().files.readSkills()
+        if (seq !== loadSeqRef.current) return
         setSkills(data || [])
       }
     } catch {
+      if (seq !== loadSeqRef.current) return
       if (isElectron()) {
-        try { setSkills(await getAPI().files.readSkills() || []) } catch { setSkills([]) }
+        try {
+          const data = await getAPI().files.readSkills()
+          if (seq === loadSeqRef.current) setSkills(data || [])
+        } catch {
+          if (seq === loadSeqRef.current) setSkills([])
+        }
       }
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false)
     }
-    setLoading(false)
-  }
+  }, [])
 
-  const isComposeSkill = (skill: SkillInfo) =>
-    (skill.location || '').includes('.bundle') || (skill.location || '').includes('compose')
+  useEffect(() => { void loadSkills() }, [loadSkills])
+
+  useEffect(() => {
+    const unsub = useChatStore.subscribe((state, prev) => {
+      if (selectors.serverReady(state) && !selectors.serverReady(prev)) void loadSkills()
+    })
+    return unsub
+  }, [loadSkills])
+
+  // 兼容本地 readSkills 的 location 与内核 Skill.Info 的 path 两种路径字段
+  const skillPathOf = (skill: SkillInfo): string => skill.location || (skill as { path?: string }).path || ''
+
+  const isComposeSkill = (skill: SkillInfo) => {
+    const p = skillPathOf(skill)
+    return p.includes('.bundle') || p.includes('compose')
+  }
 
   const availableSkills = skills.filter(s => !s.hidden)
   const composeSkills = useMemo(() => availableSkills.filter(isComposeSkill), [availableSkills])
@@ -154,21 +171,39 @@ export default function SkillsView() {
   }
 
   const handleDownload = async () => {
-    if (!downloadUrl.trim() || !isElectron()) return
+    const rawUrl = downloadUrl.trim()
+    if (!rawUrl || !isElectron()) return
+    // 严格限制协议白名单：webSecurity:false 环境下禁止 fetch file:// / data: 等非网络协议
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(rawUrl)
+    } catch {
+      useUIStore.getState().addToast('请输入有效的 http/https 链接', 'error')
+      return
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      useUIStore.getState().addToast('仅支持从 http/https 链接下载技能', 'error')
+      return
+    }
     setDownloading(true)
     let timeout: ReturnType<typeof setTimeout> | null = null
     try {
       const controller = new AbortController()
       timeout = setTimeout(() => controller.abort(), 15_000)
-      const response = await fetch(downloadUrl.trim(), { signal: controller.signal })
+      const response = await fetch(parsedUrl.toString(), { signal: controller.signal })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const contentLength = Number(response.headers.get('content-length') || 0)
+      if (Number.isFinite(contentLength) && contentLength > 1024 * 1024) {
+        throw new Error('技能文件过大（上限 1MB）')
+      }
       const content = await response.text()
+      if (content.length > 1024 * 1024) throw new Error('技能文件过大（上限 1MB）')
       if (!/^---\r?\n/.test(content)) throw new Error('无效的 SKILL.md：缺少 YAML frontmatter')
       const name = extractFrontmatterName(content) || `skill-${Date.now()}`
       await getAPI().files.writeSkill(name, content)
       setDownloadOpen(false)
       setDownloadUrl('')
-      loadSkills()
+      void loadSkills()
       useUIStore.getState().addToast(`技能 "${name}" 安装成功`, 'success')
     } catch (err) {
       useUIStore.getState().addToast(`下载失败: ${err instanceof Error ? err.message : '未知错误'}`, 'error')
@@ -363,9 +398,12 @@ function SkillDetailPanel({ skill, isCompose, onEdit, onDelete }: {
         <p className="text-xs text-mc-text-secondary leading-relaxed">{skill.description}</p>
       )}
 
-      {skill.location && (
-        <div className="text-2xs text-mc-text-muted font-mono truncate bg-mc-fill px-2 py-1 rounded" title={skill.location}>
-          {skill.location}
+      {(skill.location || (skill as { path?: string }).path) && (
+        <div
+          className="text-2xs text-mc-text-muted font-mono truncate bg-mc-fill px-2 py-1 rounded"
+          title={skill.location || (skill as { path?: string }).path}
+        >
+          {skill.location || (skill as { path?: string }).path}
         </div>
       )}
 

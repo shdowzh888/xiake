@@ -333,10 +333,10 @@ export default function UsageTab() {
         )}
       </section>
 
-      {/* 兜底说明：额度口径不确定时给个提示 */}
+      {/* 额度百分比口径说明 */}
       <p className="text-2xs text-mc-text-muted leading-relaxed flex items-start gap-1.5">
         <AlertTriangle size={12} strokeWidth={1.75} className="mt-0.5 shrink-0" />
-        额度百分比的内核口径可能是 0–1 的比例或 0–100 的百分数，这里按「小于等于 1 视作比例」归一化显示。
+        额度百分比按内核 schema 固定的 0–100 百分数口径显示，实际刷新频率以内核返回为准。
       </p>
     </div>
   )

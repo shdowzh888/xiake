@@ -13,6 +13,7 @@ import Button from '@/components/ui/Button'
 import Spinner from '@/components/ui/Spinner'
 import { getEngine } from '@/lib/engine'
 import { useChatStore } from '@/stores/chatStore'
+import { isEphemeralSessionId } from '@/stores/chatFlow'
 import type { FileDiff } from '@/lib/xiakeTypes'
 
 type LineKind = 'add' | 'del' | 'hunk' | 'meta' | 'ctx'
@@ -51,8 +52,10 @@ export default function SessionDiffModal({ onClose }: { onClose: () => void }) {
   const [tick, setTick] = useState(0)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
 
+  const isRealSession = !!currentSessionID && !isEphemeralSessionId(currentSessionID)
+
   useEffect(() => {
-    if (!currentSessionID) {
+    if (!isRealSession || !currentSessionID) {
       setDiffs([])
       setCollapsed({})
       setError(null)
@@ -103,9 +106,13 @@ export default function SessionDiffModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal open onClose={onClose} title="本会话改动" width="max-w-3xl">
-      {!currentSessionID ? (
+      {!isRealSession ? (
         <div className="py-6">
-          <EmptyHint icon={FileDiffIcon} title="先打开一个会话" description="改动按会话统计" />
+          <EmptyHint
+            icon={FileDiffIcon}
+            title={currentSessionID ? '离线临时对话没有改动记录' : '先打开一个会话'}
+            description="改动按内核会话统计"
+          />
         </div>
       ) : loading ? (
         <div className="flex items-center justify-center gap-2 py-8 text-xs text-mc-text-muted">

@@ -147,6 +147,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // === 自动更新 ===
   updater: {
+    status: () => ipcRenderer.invoke('updater:status'),
     check: () => ipcRenderer.invoke('updater:check'),
     install: () => ipcRenderer.invoke('updater:install'),
     onAvailable: (callback) => {

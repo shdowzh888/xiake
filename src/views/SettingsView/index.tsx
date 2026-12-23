@@ -1,11 +1,11 @@
 // 设置视图 — Phase 4 T4.1 改造
 // 左侧 tab 列 + 右侧内容区；Provider 折叠卡片；主题预览放大；字号实时预览
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { safeJsonParse } from '@/lib/safeJson'
 import { loadAllApiKeys, setApiKey, deleteApiKey } from '@/lib/secret'
-import { Settings as SettingsIcon, Palette, Info, Shield, ShieldCheck, CheckCircle, ChevronDown, ExternalLink, User, Cpu, Plug, Gauge } from 'lucide-react'
+import { Settings as SettingsIcon, Palette, Info, Shield, ShieldCheck, CheckCircle, ChevronDown, ExternalLink, User, Cpu, Plug, Gauge, Trash2 } from 'lucide-react'
 import Logo from '@/components/ui/Logo'
 import { useUIStore, type SettingsTab as StoreTab } from '@/stores/uiStore'
 import { useChatStore, selectors } from '@/stores/chatStore'
@@ -23,12 +23,17 @@ import PluginsTab from './PluginsTab'
 import PermissionsTab from './PermissionsTab'
 import UsageTab from './UsageTab'
 
-// 「后台运行」设置键：主进程按下关闭按钮时读同一个键，
-// 决定是直接缩到托盘（'true'）还是弹三选一确认框（'false'）
-const KEEP_RUNNING_KEY = 'keep-running-in-background'
-
 // 设置页的 tab 联合直接用 uiStore 的（权限 / 用量已并入 store 的 SettingsTab）
 type SettingsTab = StoreTab
+
+interface CustomProviderEntry {
+  id: string
+  name: string
+  endpoint: string
+  type: 'openai-compatible' | 'anthropic'
+  enabled?: boolean
+  models: { id: string; name: string }[]
+}
 
 export default function SettingsView() {
   const settingsTab = useUIStore((s) => s.settingsTab)
@@ -95,6 +100,7 @@ export default function SettingsView() {
 // === Providers ===
 function ProvidersTab() {
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({})
+  const [customProviders, setCustomProviders] = useState<CustomProviderEntry[]>([])
   const [saving, setSaving] = useState<string | null>(null)
   const [dynamicModels, setDynamicModels] = useState<Record<string, { id: string; name: string }[]>>({})
   const [fetchingModels, setFetchingModels] = useState<Record<string, boolean>>({})
@@ -103,8 +109,6 @@ function ProvidersTab() {
   const serverReady = useChatStore(selectors.serverReady)
   const serverOk = serverConnected || serverReady
 
-  useEffect(() => { loadKeys() }, [])
-
   // 参数面板：per-provider 参数 + 内核侧已知模型（写入配置时按模型条目落点）
   const [paramsMap, setParamsMap] = useState<ModelParamsMap>({})
   const [kernelModels, setKernelModels] = useState<Record<string, string[]>>({})
@@ -112,33 +116,8 @@ function ProvidersTab() {
   // 挂载时拿到空值就再也同步不进来（已保存的 Endpoint / 参数 / 自定义模型显示为空，
   // 点「+ 添加模型」还会用空列表覆盖掉已保存的自定义模型）
   const [loaded, setLoaded] = useState(false)
-  useEffect(() => {
-    if (!serverOk) return
-    import('@/lib/engine').then(({ getEngine }) =>
-      getEngine().listProviders()
-        .then(ps => setKernelModels(Object.fromEntries((ps || []).map((p: any) => [p.id, (p.models || []).map((m: any) => m.id)]))))
-        .catch(() => {}))
-  }, [serverOk])
 
-  const loadKeys = async () => {
-    try {
-      if (isElectron()) {
-        try {
-          const keys = await loadAllApiKeys()
-          setApiKeys(keys)
-          refreshAllModels(keys)
-        } catch (e) {
-          console.warn('[SettingsView] load api keys failed:', e)
-        }
-      }
-      const params = await loadModelParams().catch(() => ({}))
-      setParamsMap(params)
-    } finally {
-      setLoaded(true)
-    }
-  }
-
-  const refreshAllModels = async (keys: Record<string, string>) => {
+  const refreshAllModels = useCallback(async (keys: Record<string, string>) => {
     const { fetchModelsForProvider } = await import('@/lib/providerModels')
     const newModels: Record<string, { id: string; name: string }[]> = {}
     for (const pid of Object.keys(keys)) {
@@ -153,7 +132,39 @@ function ProvidersTab() {
       setFetchingModels(prev => ({ ...prev, [pid]: false }))
     }
     setDynamicModels(prev => ({ ...prev, ...newModels }))
-  }
+  }, [])
+
+  const loadKeys = useCallback(async () => {
+    try {
+      if (isElectron()) {
+        try {
+          const [keys, rawCustom] = await Promise.all([
+            loadAllApiKeys(),
+            getAPI().settings.get('customProviders').catch(() => null),
+          ])
+          setApiKeys(keys)
+          setCustomProviders(safeJsonParse<CustomProviderEntry[]>(rawCustom, []))
+          void refreshAllModels(keys)
+        } catch (e) {
+          console.warn('[SettingsView] load api keys failed:', e)
+        }
+      }
+      const params = await loadModelParams().catch(() => ({}))
+      setParamsMap(params)
+    } finally {
+      setLoaded(true)
+    }
+  }, [refreshAllModels])
+
+  useEffect(() => { void loadKeys() }, [loadKeys])
+
+  useEffect(() => {
+    if (!serverOk) return
+    import('@/lib/engine').then(({ getEngine }) =>
+      getEngine().listProviders()
+        .then(ps => setKernelModels(Object.fromEntries((ps || []).map((p: any) => [p.id, (p.models || []).map((m: any) => m.id)]))))
+        .catch(() => {}))
+  }, [serverOk])
 
   const saveKey = async (id: string, key: string) => {
     if (!isElectron()) return
@@ -222,6 +233,39 @@ function ProvidersTab() {
     }
   }
 
+  const removeCustomProvider = async (id: string) => {
+    if (!isElectron() || saving !== null) return
+    setSaving(id)
+    try {
+      const existingRaw = await getAPI().settings.get('customProviders')
+      const existing = safeJsonParse<CustomProviderEntry[]>(existingRaw, [])
+      const nextList = existing.filter((p) => p.id !== id)
+      await getAPI().settings.set('customProviders', JSON.stringify(nextList))
+      await deleteApiKey(id)
+      setCustomProviders(nextList)
+      setApiKeys((prev) => {
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      try {
+        const { getEngine } = await import('@/lib/engine')
+        await getEngine().removeAuth(id)
+      } catch (e) {
+        useUIStore.getState().addToast(
+          `已从列表移除，但清理内核配置凭据失败：${e instanceof Error ? e.message : String(e)}`,
+          'error',
+        )
+        return
+      }
+      useUIStore.getState().addToast('已删除自定义 Provider', 'success')
+    } catch (e) {
+      useUIStore.getState().addToast(`删除失败：${e instanceof Error ? e.message : String(e)}`, 'error')
+    } finally {
+      setSaving(null)
+    }
+  }
+
   if (!loaded) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -261,7 +305,21 @@ function ProvidersTab() {
               onSave={(key) => saveKey(tpl.id, key)}
             />
           ))}
-          <CustomProviderCard apiKeys={apiKeys} serverOk={serverOk} onKeysUpdate={setApiKeys} />
+          {customProviders.map((cp) => (
+            <SavedCustomProviderCard
+              key={cp.id}
+              provider={cp}
+              apiKey={apiKeys[cp.id] || ''}
+              isSaving={saving === cp.id}
+              onSaveKey={(key) => saveKey(cp.id, key)}
+              onRemove={() => void removeCustomProvider(cp.id)}
+            />
+          ))}
+          <CustomProviderCard
+            apiKeys={apiKeys}
+            onKeysUpdate={setApiKeys}
+            onListUpdate={setCustomProviders}
+          />
         </div>
       </div>
     </div>
@@ -724,11 +782,117 @@ function ParamsEditor({ params, onParams }: {
   )
 }
 
+// === 已保存的自定义 Provider 卡片（支持查看、改 Key 与删除）===
+function SavedCustomProviderCard({
+  provider,
+  apiKey,
+  isSaving,
+  onSaveKey,
+  onRemove,
+}: {
+  provider: CustomProviderEntry
+  apiKey: string
+  isSaving: boolean
+  onSaveKey: (key: string) => void
+  onRemove: () => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [draft, setDraft] = useState(apiKey)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const commit = () => {
+    const next = draft.trim() || 'none'
+    setDraft(next)
+    if (next === apiKey.trim()) return
+    onSaveKey(next)
+  }
+
+  return (
+    <div className="mc-card overflow-hidden">
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="mc-press w-full flex items-center gap-3 px-4 py-3 hover:bg-mc-hover transition-colors text-left cursor-pointer"
+        aria-expanded={expanded}
+      >
+        <span className="mc-tile mc-tile-lg mc-tile-teal">
+          <Shield size={16} strokeWidth={1.75} />
+        </span>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-mc-text truncate">{provider.name}</span>
+            <span className="text-2xs text-mc-text-muted bg-mc-fill px-1.5 py-0.5 rounded shrink-0">自定义</span>
+            {apiKey && <StatusDot tone="success" />}
+          </div>
+          <p className="text-2xs text-mc-text-muted truncate">{provider.endpoint}</p>
+        </div>
+        <ChevronDown size={12} className={`text-mc-text-muted transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+
+      <Disclosure open={expanded}>
+        <div className="px-4 pb-4 pt-3 border-t border-mc-separator space-y-2.5">
+          {provider.models.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {provider.models.map((m) => (
+                <span key={m.id} className="text-2xs px-1.5 py-0.5 rounded bg-mc-fill text-mc-text-secondary font-mono">
+                  {m.name || m.id}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <input
+              type="password"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commit}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+              }}
+              placeholder="API Key（留空为 none）"
+              className="mc-field flex-1"
+            />
+            {isSaving && <Spinner size={12} tone="muted" />}
+          </div>
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-2xs text-mc-text-muted font-mono truncate">{provider.id}</span>
+            {confirmDelete ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={onRemove}
+                  disabled={isSaving}
+                  className="mc-press text-2xs text-mc-error hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  确认删除
+                </button>
+                <button
+                  onClick={() => setConfirmDelete(false)}
+                  className="mc-press text-2xs text-mc-text-muted hover:text-mc-text cursor-pointer"
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmDelete(true)}
+                disabled={isSaving}
+                className="mc-press inline-flex items-center gap-1 text-2xs text-mc-text-muted hover:text-mc-error transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 size={11} />
+                删除
+              </button>
+            )}
+          </div>
+        </div>
+      </Disclosure>
+    </div>
+  )
+}
+
 // === 自定义 Provider 卡片 ===
-function CustomProviderCard({ apiKeys, serverOk, onKeysUpdate }: {
+function CustomProviderCard({ apiKeys, onKeysUpdate, onListUpdate }: {
   apiKeys: Record<string, string>
-  serverOk: boolean
   onKeysUpdate: (keys: Record<string, string>) => void
+  onListUpdate: (list: CustomProviderEntry[]) => void
 }) {
   const [name, setName] = useState('')
   const [endpoint, setEndpoint] = useState('')
@@ -755,9 +919,9 @@ function CustomProviderCard({ apiKeys, serverOk, onKeysUpdate }: {
       await setApiKey(customId, keyValue)
       const keys = { ...apiKeys, [customId]: keyValue }
       const existingRaw = await getAPI().settings.get('customProviders')
-      const existing = safeJsonParse<any[]>(existingRaw, [])
-      const updated = [
-        ...existing.filter((p: any) => p.id !== customId),
+      const existing = safeJsonParse<CustomProviderEntry[]>(existingRaw, [])
+      const updated: CustomProviderEntry[] = [
+        ...existing.filter((p) => p.id !== customId),
         {
           id: customId,
           name: name.trim(),
@@ -769,7 +933,7 @@ function CustomProviderCard({ apiKeys, serverOk, onKeysUpdate }: {
       ]
       await getAPI().settings.set('customProviders', JSON.stringify(updated))
       // 内核（Agent 模式）只认 opencode.jsonc 里的 provider 配置：把 endpoint 与模型条目同步进去。
-      // 之前这里只调 setAuth（只写 apiKey、不写 baseURL 与 models），自定义 Provider 在内核模式下形同不可用
+      // syncConfig 在主进程内若配置有变更已自动重启宿主，无需再额外调 connect()
       try {
         const r = await getAPI().engine.syncConfig({
           params: {
@@ -782,16 +946,12 @@ function CustomProviderCard({ apiKeys, serverOk, onKeysUpdate }: {
         })
         if (!r.ok) {
           addToast(`已保存到本地，但同步内核配置失败：${r.error || '未知错误'}`, 'error')
-        } else if (serverOk) {
-          const { getEngine } = await import('@/lib/engine')
-          try {
-            getEngine().connect({})
-          } catch {}
         }
       } catch (e) {
         addToast(`已保存到本地，但同步内核配置失败：${e instanceof Error ? e.message : String(e)}`, 'error')
       }
       onKeysUpdate(keys)
+      onListUpdate(updated)
       setSaved(true)
     } finally {
       setSubmitting(false)
@@ -856,11 +1016,22 @@ function AboutTab() {
 
   useEffect(() => {
     if (!isElectron()) return
+    let alive = true
     const api = getAPI()
+    // 同步启动后后台已完成/进行中的更新状态，避免切进「关于」页前就错过 available / downloaded 事件
+    api.updater
+      .status?.()
+      .then((s) => {
+        if (!alive || !s || s.status === 'idle') return
+        setUpdateStatus(s.status)
+        if (s.version) setUpdateVersion(s.version)
+        if (typeof s.percent === 'number') setUpdateProgress(Math.round(s.percent))
+      })
+      .catch(() => {})
     const unsub1 = api.updater.onAvailable((data) => { setUpdateStatus('available'); setUpdateVersion(data.version) })
     const unsub2 = api.updater.onProgress((data) => { setUpdateStatus('downloading'); setUpdateProgress(Math.round(data.percent)) })
     const unsub3 = api.updater.onDownloaded((data) => { setUpdateStatus('downloaded'); setUpdateVersion(data.version) })
-    return () => { unsub1(); unsub2(); unsub3() }
+    return () => { alive = false; unsub1(); unsub2(); unsub3() }
   }, [])
 
   const handleCheckUpdate = async () => {

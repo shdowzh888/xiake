@@ -3,7 +3,7 @@
 // 状态统一在 appearanceStore（落本地 settings，启动时读回并应用）。
 // 「后台运行」仍写原来的 settings 键：主进程按下关闭按钮时读同一个键。
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isElectron, getAPI } from '@/lib/ipc'
 import { Monitor, Sun, Moon } from 'lucide-react'
 import { useThemeStore, type ThemeId } from '@/stores/themeStore'
@@ -40,16 +40,26 @@ export default function AppearanceTab() {
   const showReasoning = useAppearanceStore((s) => s.showReasoning)
   const setShowReasoning = useAppearanceStore((s) => s.setShowReasoning)
   const [keepRunning, setKeepRunning] = useState(false)
+  const keepRunningDirtyRef = useRef(false)
 
-  // 读「后台运行」开关；值是字符串，脏值（'true ' 之类）按 trim 后再比
+  // 读「后台运行」开关；值是字符串，脏值（'true ' 之类）按 trim 后再比；读取期间用户已切换则不覆盖
   useEffect(() => {
     if (!isElectron()) return
-    getAPI().settings.get(KEEP_RUNNING_KEY).then((val) => {
-      setKeepRunning((val ?? '').trim() === 'true')
-    })
+    let alive = true
+    getAPI()
+      .settings.get(KEEP_RUNNING_KEY)
+      .then((val) => {
+        if (!alive || keepRunningDirtyRef.current) return
+        setKeepRunning((val ?? '').trim() === 'true')
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
   }, [])
 
   const handleKeepRunningChange = async (next: boolean) => {
+    keepRunningDirtyRef.current = true
     setKeepRunning(next)
     if (!isElectron()) return
     try {
@@ -264,7 +274,7 @@ export default function AppearanceTab() {
             <div className="min-w-0 pr-3">
               <div className="text-sm text-mc-text">关闭窗口时最小化到托盘</div>
               <div className="text-2xs text-mc-text-muted mt-0.5 leading-relaxed">
-                开启后应用在后台继续运行，内核定时任务与终端不会中断；可在系统托盘图标上右键退出应用
+                开启后应用在后台继续运行，内核定时任务与后台任务不会中断；可在系统托盘图标上右键退出应用
               </div>
             </div>
             <Switch

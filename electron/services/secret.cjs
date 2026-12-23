@@ -48,14 +48,22 @@ function decrypt(stored) {
   return stored
 }
 
-function readEncryptedMap() {
+function readEncryptedMapStrict() {
   const db = getDb()
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(KEY_ENCRYPTED)
-  if (!row) return {}
+  if (!row || !row.value) return {}
+  const parsed = JSON.parse(row.value)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('apiKeys.encrypted 格式损坏（非 JSON 对象）')
+  }
+  return parsed
+}
+
+function readEncryptedMap() {
   try {
-    const parsed = JSON.parse(row.value)
-    return typeof parsed === 'object' && parsed ? parsed : {}
-  } catch {
+    return readEncryptedMapStrict()
+  } catch (e) {
+    console.warn('[secret] 读取加密凭据表异常:', e?.message || e)
     return {}
   }
 }
@@ -130,7 +138,8 @@ function listApiKeyProviders() {
 
 /** 一次性返回全部解密后的 keys 与解密失败的 provider 列表（防止上层把解密失败当成已删除） */
 function getAllApiKeysWithStatus() {
-  const map = readEncryptedMap()
+  // 严格读取：若 DB 中 apiKeys.encrypted JSON 已损坏则向上抛错，让上层中止同步、绝不误删磁盘上的托管 Key
+  const map = readEncryptedMapStrict()
   const keys = {}
   const failedProviders = []
   for (const [provider, stored] of Object.entries(map)) {

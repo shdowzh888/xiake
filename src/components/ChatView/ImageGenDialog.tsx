@@ -9,7 +9,7 @@
 //
 // 生成结果不自动发送：转成 data URL 后用自定义事件交给输入框，进附件区等人确认再发。
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ImagePlus, Wand2 } from 'lucide-react'
 import Modal from '@/components/ui/Modal'
@@ -93,6 +93,14 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const aliveRef = useRef(true)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
 
   // 打开时拉一次模型目录
   useEffect(() => {
@@ -194,7 +202,7 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
       })
       if (!r.ok) {
         // 内核的原话直接透出
-        setError(r.error || '生成失败（内核没有给出原因）')
+        if (aliveRef.current) setError(r.error || '生成失败（内核没有给出原因）')
         return
       }
       const images = extractImages(r.data)
@@ -212,26 +220,32 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
         })
       })
       if (details.length === 0) {
-        setError('内核没有返回图片数据（返回结构无法识别）')
+        if (aliveRef.current) setError('内核没有返回图片数据（返回结构无法识别）')
         return
       }
       for (const d of details) {
         window.dispatchEvent(new CustomEvent(IMAGE_ATTACH_EVENT, { detail: d }))
       }
       addToast(`已插入 ${details.length} 张生成的图片，确认后发送`, 'success')
-      setPrompt('')
-      onClose()
+      if (aliveRef.current) {
+        setPrompt('')
+        onClose()
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (aliveRef.current) setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      if (aliveRef.current) setBusy(false)
     }
   }
 
   if (!open) return null
 
+  const safeClose = () => {
+    if (!busy) onClose()
+  }
+
   const content = (
-    <Modal open onClose={onClose} title="生成图片" width="max-w-lg">
+    <Modal open onClose={safeClose} title="生成图片" width="max-w-lg">
       <div className="space-y-3">
         {modelError && <p className="text-xs text-mc-error">{modelError}</p>}
 
@@ -283,7 +297,7 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
         )}
 
         <div className="flex items-center justify-end gap-1.5">
-          <Button variant="ghost" size="sm" onClick={onClose}>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={safeClose}>
             取消
           </Button>
           <Button

@@ -176,8 +176,8 @@ function restartHostSerialized() {
       if (finalShutdown) return false
       await stopHost()
       if (finalShutdown) return false
-      await ensureHost()
-      return true
+      const res = await ensureHost()
+      return !!(res && res.ok)
     })
     .finally(() => {
       restartingCount = Math.max(0, restartingCount - 1)
@@ -408,21 +408,34 @@ async function requireHost() {
 const REQUIRE_HOST_LIST_TIMEOUT_MS = 5000
 async function requireHostForList() {
   if (host) return host
-  // 同步取一份引用：hostStarting 会在 finally 里被置空
-  const starting = hostStarting
-  if (!starting) throw new Error('内核宿主未就绪')
-  let timer = null
-  const guard = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('内核宿主未就绪')), REQUIRE_HOST_LIST_TIMEOUT_MS)
-  })
-  try {
-    const r = await Promise.race([starting.catch((e) => ({ ok: false, error: e.message })), guard])
-    if (!r || !r.ok) throw new Error((r && r.error) || '内核宿主未就绪')
-    if (!host) throw new Error('内核宿主未就绪')
-    return host
-  } finally {
-    if (timer) clearTimeout(timer)
+  const deadline = Date.now() + REQUIRE_HOST_LIST_TIMEOUT_MS
+  while (!host) {
+    if (finalShutdown) throw new Error('内核宿主正在关闭')
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw new Error('内核宿主未就绪')
+    // 同步取引用：同时覆盖「正在启动（hostStarting）」与「正在停启重启（restartingCount > 0，含 stopHost 2s 窗口）」
+    // 既无启动也无重启时立刻抛错，绝不主动启动宿主
+    const pending = hostStarting ? hostStarting : (restartingCount > 0 ? restartQueue : null)
+    if (!pending) throw new Error('内核宿主未就绪')
+    let timer = null
+    const guard = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('内核宿主未就绪')), remaining)
+    })
+    try {
+      const r = await Promise.race([
+        pending.catch((e) => ({ ok: false, error: e?.message || String(e) })),
+        guard,
+      ])
+      if (host) return host
+      // 若本次等待的是被 stopHost() 作废的旧启动（superseded）或一轮排队重启，且仍有后续启动/重启在途，继续等剩余时间
+      if (r && r.superseded) continue
+      if (hostStarting || restartingCount > 0) continue
+      throw new Error((r && r.error) || '内核宿主未就绪')
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
+  return host
 }
 
 // 内核 dispose（= host.close）要释放 router / Location / fiber / 插件 / MCP 连接，
