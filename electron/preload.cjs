@@ -59,6 +59,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     mcpList: () => ipcRenderer.invoke('engine:mcp:list'),
     mcpSave: (server) => ipcRenderer.invoke('engine:mcp:save', server),
     mcpRemove: (name) => ipcRenderer.invoke('engine:mcp:remove', name),
+    mcpStatus: () => ipcRenderer.invoke('engine:mcp:status'),
+    mcpResources: () => ipcRenderer.invoke('engine:mcp:resources'),
+    mcpConnect: (server) => ipcRenderer.invoke('engine:mcp:connect', server),
+    mcpDisconnect: (server) => ipcRenderer.invoke('engine:mcp:disconnect', server),
     // 定时任务（内核自动化）：一次性 / 间隔 / cron / MCP 事件触发
     automation: {
       list: () => ipcRenderer.invoke('engine:automation:list'),
@@ -133,6 +137,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     showItemInFolder: (path) => ipcRenderer.invoke('native:showItemInFolder', path),
     zenCatalog: () => ipcRenderer.invoke('native:zenCatalog'),
     setZoomFactor: (factor) => ipcRenderer.invoke('native:setZoomFactor', factor),
+    writeClipboard: (text) => ipcRenderer.invoke('native:writeClipboard', text),
     // 从 DataTransfer.files / clipboard File 拿到磁盘绝对路径
     // Electron 32+ 推荐 API，取代废弃的 file.path 属性
     // 截图等"无路径源"会返回空字符串，调用方需判空

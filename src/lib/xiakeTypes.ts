@@ -1057,3 +1057,31 @@ export interface McpServerInput {
   enabled?: boolean
 }
 
+export interface McpRuntimeStatus {
+  status: 'connected' | 'pending' | 'disabled' | 'failed' | 'needs_auth'
+  error?: string
+}
+
+export interface McpRuntimeServer {
+  name: string
+  title?: string
+  status: McpRuntimeStatus
+  integrationID?: string
+}
+
+export interface McpResourceItem {
+  server: string
+  name: string
+  uri: string
+  description?: string
+  mimeType?: string
+}
+
+export interface McpResourceTemplateItem {
+  server: string
+  name: string
+  uriTemplate: string
+  description?: string
+  mimeType?: string
+}
+

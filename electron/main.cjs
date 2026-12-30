@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Tray, Menu, nativeImage, Notification } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Tray, Menu, nativeImage, Notification, clipboard } = require('electron')
 const fs = require('fs')
 const path = require('path')
 
@@ -577,6 +577,16 @@ function setupIPC() {
     if (!Number.isFinite(f) || f < 0.5 || f > 2) return { ok: false, error: 'invalid factor' }
     try {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(f)
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // 原生剪贴板写入：绕开浏览器 Clipboard API 在窗口失焦时的 NotAllowedError
+  ipcMain.handle('native:writeClipboard', (_e, text) => {
+    try {
+      clipboard.writeText(typeof text === 'string' ? text : String(text ?? ''))
       return { ok: true }
     } catch (e) {
       return { ok: false, error: e?.message || String(e) }

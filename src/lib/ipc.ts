@@ -5,6 +5,9 @@ import type {
   SkillInfo,
   McpServerConfig,
   McpServerInput,
+  McpRuntimeServer,
+  McpResourceItem,
+  McpResourceTemplateItem,
   KernelConfigSnapshot,
   KernelConfigWriteResult,
   KernelAgentInput,
@@ -170,6 +173,15 @@ export interface ElectronAPI {
     }>
     mcpSave: (server: McpServerInput) => Promise<{ ok: boolean; changed?: boolean; restarted?: boolean; error?: string }>
     mcpRemove: (name: string) => Promise<{ ok: boolean; changed?: boolean; restarted?: boolean; error?: string }>
+    mcpStatus: () => Promise<{ ok: boolean; servers?: McpRuntimeServer[]; error?: string }>
+    mcpResources: () => Promise<{
+      ok: boolean
+      resources?: McpResourceItem[]
+      templates?: McpResourceTemplateItem[]
+      error?: string
+    }>
+    mcpConnect: (server: string) => Promise<{ ok: boolean; error?: string }>
+    mcpDisconnect: (server: string) => Promise<{ ok: boolean; error?: string }>
     onEvent: (callback: (payload: { type: string; properties?: Record<string, unknown> }) => void) => () => void
   }
 
@@ -196,6 +208,8 @@ export interface ElectronAPI {
     zenCatalog: () => Promise<{ ok: boolean; data?: ZenCatalogEntry[]; cached?: boolean; error?: string }>
     /** 整页缩放（webContents.setZoomFactor）；非 Electron 环境由渲染层退回 CSS zoom */
     setZoomFactor: (factor: number) => Promise<{ ok: boolean; error?: string }>
+    /** 写入系统剪贴板（走 Electron 主进程 clipboard，不受窗口焦点限制） */
+    writeClipboard: (text: string) => Promise<{ ok: boolean; error?: string }>
     // 从拖入 / 粘贴的 File 对象取磁盘绝对路径。截图等无路径源返回 '' —— 调用方判空走 dataUrl 内联分支
     getPathForFile: (file: File) => string
   }
