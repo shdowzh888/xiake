@@ -102,10 +102,14 @@ esbuild
     entryPoints: [entry],
     bundle: true,
     platform: 'node',
-    target: 'node20',
+    target: 'node24',
     format: 'esm',
     outfile,
-    minify: false,
+    // 压缩空白与语法可把 sdk.mjs 瘦掉 ~40% 且缩短启动解析耗时；
+    // 刻意不开启 minifyIdentifiers，保留类/函数名供 Effect 诊断与错误栈可读
+    minifyWhitespace: true,
+    minifySyntax: true,
+    minifyIdentifiers: false,
     sourcemap: false,
     banner: { js: "import { createRequire as __xiakeCreateRequire } from 'module'; const require = __xiakeCreateRequire(import.meta.url);" },
     logLevel: 'warning',
