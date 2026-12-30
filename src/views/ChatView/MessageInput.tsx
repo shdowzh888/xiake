@@ -9,7 +9,7 @@
 //
 // 拖放视觉：用 dragDepth 计数器（boolean 在子元素冒泡时会闪烁），> 0 才显示 overlay。
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { useChatStore, selectors, findProjectForSession, normalizeDir } from '@/stores/chatStore'
 import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { useUIStore } from '@/stores/uiStore'
@@ -81,8 +81,11 @@ export default function MessageInput() {
   const [attaching, setAttaching] = useState(false)
   const [dragDepth, setDragDepth] = useState(0)
   const [projectMenu, setProjectMenu] = useState<{ x: number; y: number } | null>(null)
-  // @ 提及的技能：正文里插入 @name，这里记下条目，发送时带 id 的会作为内核 PromptInput.skills 提交
-  const [mentions, setMentions] = useState<SkillInfo[]>([])
+  // @ 提及的技能：绑定当前会话 ID，切会话自动归零，无需 effect 同步清空
+  const [mentionsState, setMentionsState] = useState<{ sid: string | null; list: SkillInfo[] }>({
+    sid: null,
+    list: [],
+  })
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const sendMessage = useChatStore((s) => s.sendMessage)
   const abortSession = useChatStore((s) => s.abortSession)
@@ -95,6 +98,20 @@ export default function MessageInput() {
   const addProject = useChatStore((s) => s.addProject)
   // 草稿键：有 session 用 sessionID，无 session 用 DRAFT_KEY（附件存取都走这个键）
   const draftKey = currentSessionID ?? DRAFT_KEY
+  const mentions = useMemo(
+    () => (mentionsState.sid === currentSessionID ? mentionsState.list : []),
+    [mentionsState, currentSessionID],
+  )
+  const setMentions = useCallback(
+    (updater: SkillInfo[] | ((prev: SkillInfo[]) => SkillInfo[])) => {
+      setMentionsState((prev) => {
+        const base = prev.sid === currentSessionID ? prev.list : []
+        const next = typeof updater === 'function' ? updater(base) : updater
+        return { sid: currentSessionID, list: next }
+      })
+    },
+    [currentSessionID],
+  )
   const attachments = useChatStore((s) => s.draftAttachments[draftKey] ?? EMPTY_ATTACHMENTS)
   const addAttachment = useChatStore((s) => s.addAttachment)
   const addAttachments = useChatStore((s) => s.addAttachments)
@@ -117,11 +134,6 @@ export default function MessageInput() {
       textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 160)}px`
     }
   }, [text])
-
-  // 切换会话时清空 @ 技能提及，避免上一会话的提及串到当前会话
-  useEffect(() => {
-    setMentions([])
-  }, [currentSessionID])
 
   // 图片生成结果 → 输入框附件：对话框挂在聊天工具条里，与输入框是两个组件，用自定义事件交接。
   // 只进附件区，不自动发送 —— 发不发由人决定。（成功 Toast 由 ImageGenDialog 统一发一次，不重复提示）

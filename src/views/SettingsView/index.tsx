@@ -38,9 +38,7 @@ interface CustomProviderEntry {
 export default function SettingsView() {
   const settingsTab = useUIStore((s) => s.settingsTab)
   const setSettingsTab = useUIStore((s) => s.setSettingsTab)
-  const [tab, setTab] = useState<SettingsTab>(settingsTab)
-
-  useEffect(() => { setTab(settingsTab) }, [settingsTab])
+  const tab = settingsTab
 
   const tabs: { id: SettingsTab; icon: typeof SettingsIcon; label: string; tint: string }[] = [
     { id: 'appearance', icon: Palette, label: '外观', tint: 'mc-tile-amber' },
@@ -66,7 +64,7 @@ export default function SettingsView() {
           {tabs.map(({ id, icon: Icon, label, tint }) => (
             <button
               key={id}
-              onClick={() => { setTab(id); setSettingsTab(id) }}
+              onClick={() => setSettingsTab(id)}
               className={`mc-press w-full flex items-center gap-2.5 px-2 h-9 text-sm rounded-lg cursor-pointer ${
                 tab === id
                   ? 'bg-mc-bg-active text-mc-text font-medium'
@@ -359,7 +357,8 @@ function OpencodeAccountCard() {
   }
 
   useEffect(() => {
-    refresh()
+    const id = window.setTimeout(() => { void refresh() }, 0)
+    return () => window.clearTimeout(id)
   }, [])
 
   // 授权中：内核自己轮询上游，这里只查 attempt 状态

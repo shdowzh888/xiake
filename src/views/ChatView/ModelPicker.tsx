@@ -81,20 +81,6 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
   const [freeNote, setFreeNote] = useState('')
   const pickerRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    let cancelled = false
-    async function load() {
-      setModelsLoading(true)
-      await loadModels()
-      if (!cancelled) setModelsLoading(false)
-    }
-    load()
-    return () => { cancelled = true }
-    // 按状态字符串重跑：initializing → ready 时宿主才真正起好，
-    // 只认「非 disconnected」的话首次加载会赶上宿主未就绪、目录拿到空
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverStatus, lastError, reloadTick])
-
   // 状态条 / 失败卡片里的「换个模型」走这个事件，省得把弹层开关提到 store
   useEffect(() => {
     const h = () => setPickerOpen(true)
@@ -282,6 +268,20 @@ export default function ModelPicker({ variant = 'default' }: ModelPickerProps) {
     if (latestAfter.modelPickedByUser) setModel(picked.providerId, picked.modelId)
     else applyDefaultModel(picked.providerId, picked.modelId)
   }
+
+  useEffect(() => {
+    let cancelled = false
+    async function load() {
+      setModelsLoading(true)
+      await loadModels()
+      if (!cancelled) setModelsLoading(false)
+    }
+    void load()
+    return () => { cancelled = true }
+    // 按状态字符串重跑：initializing → ready 时宿主才真正起好，
+    // 只认「非 disconnected」的话首次加载会赶上宿主未就绪、目录拿到空
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverStatus, lastError, reloadTick])
 
   const handleSelect = (opt: ModelOption) => {
     setModel(opt.providerId, opt.modelId)

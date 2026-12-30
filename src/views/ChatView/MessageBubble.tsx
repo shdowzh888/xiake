@@ -9,7 +9,7 @@ import { memo, useMemo } from 'react'
 import { useChatStore } from '@/stores/chatStore'
 import { isEphemeralSessionId } from '@/stores/chatFlow'
 import { formatMessageTime } from '@/lib/formatTime'
-import { renderPart } from './messageParts'
+import { MessagePartView } from './messageParts'
 import { splitTurnParts, isEmptyTurnEnd, isSameTurn, type TurnGroup } from './toolMeta'
 import type { ChatErrorInfo } from '@/lib/errorTranslate'
 import TurnActivity from './TurnActivity'
@@ -160,7 +160,9 @@ function MessageBubbleImpl({ turn, isLastAssistant, turnError }: MessageBubblePr
         </div>
         <div className="text-mc-text">
           {work.length > 0 && showActivity && <TurnActivity parts={work} isBusy={streaming} />}
-          {final.map((part) => renderPart(part, streaming))}
+          {final.map((part) => (
+            <MessagePartView key={part.id} part={part} isStreaming={streaming} />
+          ))}
 
           {/* 只有最后一轮才可能「正在跑」（会话忙态是会话级的） */}
           {emptyEnd && isBusy && isLastAssistant && (

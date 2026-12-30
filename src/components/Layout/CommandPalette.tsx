@@ -20,16 +20,7 @@ import { isFreeTierModel } from '@/lib/freeModelState'
 import type { KernelAgentInfo, KernelCommandInfo, KernelModelInfo } from '@/lib/xiakeTypes'
 import type { ViewId } from '@/lib/types'
 
-export const PALETTE_OPEN_EVENT = 'xiake:open-palette'
-
-/** 标题栏的搜索条也走这里唤醒面板，保证只有一个人口 */
-export type PaletteDrill = 'model' | 'agent' | 'command'
-
-/** drill：直接打开某个二级列表（工具菜单里的「切换 Agent…」等）；不传就是根列表 */
-export function openCommandPalette(drill?: PaletteDrill) {
-  const detail = typeof drill === 'string' ? { drill } : undefined
-  window.dispatchEvent(new CustomEvent(PALETTE_OPEN_EVENT, { detail }))
-}
+import { PALETTE_OPEN_EVENT, type PaletteDrill } from './commandPaletteEvents'
 
 const KBD = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent) ? '⌘K' : 'Ctrl K'
 
@@ -124,21 +115,25 @@ export default function CommandPalette() {
   useEffect(() => {
     if (!open) return
     let alive = true
-    setCatalogLoaded(false)
     inputRef.current?.focus()
-    loadSkills()
-    const engine = getEngine()
-    Promise.all([
-      engine.listModels().catch(() => null),
-      engine.listKernelAgents().catch(() => null),
-      engine.listCommands().catch(() => null),
-    ]).then(([m, a, c]) => {
+    const run = async () => {
+      await Promise.resolve()
+      if (!alive) return
+      setCatalogLoaded(false)
+      loadSkills()
+      const engine = getEngine()
+      const [m, a, c] = await Promise.all([
+        engine.listModels().catch(() => null),
+        engine.listKernelAgents().catch(() => null),
+        engine.listCommands().catch(() => null),
+      ])
       if (!alive) return
       if (m) setModels(m)
       if (a) setAgents(a)
       if (c) setCommands(c)
       setCatalogLoaded(true)
-    })
+    }
+    void run()
     return () => { alive = false }
   }, [open, loadSkills])
 
@@ -242,8 +237,12 @@ export default function CommandPalette() {
           ? agentItems.length
           : commandItems.length
     if (count === 0 && !catalogLoaded) return
-    setSubpageKind(pendingDrill)
-    setPendingDrill(null)
+    const drill = pendingDrill
+    const id = window.setTimeout(() => {
+      setSubpageKind(drill)
+      setPendingDrill(null)
+    }, 0)
+    return () => window.clearTimeout(id)
   }, [open, pendingDrill, catalogLoaded, modelItems.length, agentItems.length, commandItems.length])
 
   const subpage = useMemo(() => {

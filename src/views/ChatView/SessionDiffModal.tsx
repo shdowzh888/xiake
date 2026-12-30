@@ -40,56 +40,55 @@ const STATUS_LABEL: Record<string, string> = {
   deleted: '删除',
 }
 
+const EMPTY_DIFFS: FileDiff[] = []
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
 export default function SessionDiffModal({ onClose }: { onClose: () => void }) {
   const currentSessionID = useChatStore((s) => s.currentSessionID)
-  const [diffs, setDiffs] = useState<FileDiff[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<{
+    key: string
+    diffs: FileDiff[]
+    error: string | null
+  } | null>(null)
   const [tick, setTick] = useState(0)
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
+  const [collapsedState, setCollapsedState] = useState<{ sid: string | null; map: Record<string, boolean> }>({
+    sid: null,
+    map: {},
+  })
 
   const isRealSession = !!currentSessionID && !isEphemeralSessionId(currentSessionID)
+  const requestKey = isRealSession && currentSessionID ? `${currentSessionID}:${tick}` : ''
 
   useEffect(() => {
-    if (!isRealSession || !currentSessionID) {
-      setDiffs([])
-      setCollapsed({})
-      setError(null)
-      setLoading(false)
-      return
-    }
+    if (!isRealSession || !currentSessionID) return
     let alive = true
-    // 切换会话时清空旧 diff 与折叠状态，避免短暂展示上一个会话的文件改动
-    setLoading(true)
-    setDiffs([])
-    setCollapsed({})
-    setError(null)
+    const key = `${currentSessionID}:${tick}`
     const run = async () => {
       try {
         const list = await getEngine().getSessionDiff(currentSessionID)
         if (!alive) return
-        setDiffs(list)
-        setError(null)
+        setResult({ key, diffs: list, error: null })
       } catch (e) {
         if (!alive) return
-        setDiffs([])
-        setError(errText(e))
-      } finally {
-        if (alive) setLoading(false)
+        setResult({ key, diffs: [], error: errText(e) })
       }
     }
     void run()
     return () => {
       alive = false
     }
-  }, [currentSessionID, tick])
+  }, [currentSessionID, isRealSession, tick])
+
+  // 按当前请求键派生加载与结果状态：切会话自动回到加载态，无需在 effect 里同步连调 setState
+  const loading = isRealSession && result?.key !== requestKey
+  const diffs = isRealSession && result?.key === requestKey ? result.diffs : EMPTY_DIFFS
+  const error = isRealSession && result?.key === requestKey ? result.error : null
+  const collapsed = collapsedState.sid === currentSessionID ? collapsedState.map : {}
 
   const reload = () => {
-    setLoading(true)
     setTick((n) => n + 1)
   }
 
@@ -102,7 +101,11 @@ export default function SessionDiffModal({ onClose }: { onClose: () => void }) {
     [diffs],
   )
 
-  const toggle = (path: string) => setCollapsed((prev) => ({ ...prev, [path]: !prev[path] }))
+  const toggle = (path: string) =>
+    setCollapsedState((prev) => {
+      const base = prev.sid === currentSessionID ? prev.map : {}
+      return { sid: currentSessionID, map: { ...base, [path]: !base[path] } }
+    })
 
   return (
     <Modal open onClose={onClose} title="本会话改动" width="max-w-3xl">

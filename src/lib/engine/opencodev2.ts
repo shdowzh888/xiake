@@ -67,6 +67,34 @@ export function hashString(h: number, s: string): number {
   return h
 }
 
+// 递归值哈希：直接遍历对象 / 数组计算确定性 32 位哈希，避免每拍轮询对工具 input / metadata / time
+// 做多次 JSON.stringify 制造临时大字符串垃圾。depth 上限兜底防环引用。
+function hashValue(h: number, value: unknown, depth = 0): number {
+  if (value === null) return hashString(h, '\x01n')
+  if (value === undefined) return hashString(h, '\x01u')
+  const t = typeof value
+  if (t === 'string') return hashString(hashString(h, '\x01s' + (value as string).length + ':'), value as string)
+  if (t === 'number') return hashString(h, '\x01d' + String(value))
+  if (t === 'boolean') return hashString(h, value ? '\x01T' : '\x01F')
+  if (depth > 8) return hashString(h, '\x01…')
+  if (Array.isArray(value)) {
+    let acc = hashString(h, '\x01[' + value.length)
+    for (let i = 0; i < value.length; i++) acc = hashValue(acc, value[i], depth + 1)
+    return hashString(acc, '\x01]')
+  }
+  if (t === 'object') {
+    const keys = Object.keys(value as Record<string, unknown>)
+    let acc = hashString(h, '\x01{' + keys.length)
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]
+      acc = hashString(acc, '\x02' + k + '=')
+      acc = hashValue(acc, (value as Record<string, unknown>)[k], depth + 1)
+    }
+    return hashString(acc, '\x01}')
+  }
+  return hashString(h, '\x01?' + String(value))
+}
+
 /** 内容指纹（导出供单测）：内容变了必须算出不同的值 */
 export function fingerprint(value: unknown): string {
   if (value && typeof value === 'object' && 'type' in value) {
@@ -77,14 +105,15 @@ export function fingerprint(value: unknown): string {
     }
     if (p.type === 'tool') {
       const st = p.state ?? {}
-      // 字段间补分隔符并纳入 metadata / time，避免工具耗时或 metadata 更新被指纹拦截
+      // 字段间补分隔符并纳入 metadata / time，避免工具耗时或 metadata 更新被指纹拦截；
+      // input / metadata / time 改走无分配递归哈希，不再每拍三次 JSON.stringify
       let h = hashString(5381, String(st.status ?? ''))
       h = hashString(h, '\0' + String(st.output ?? ''))
       h = hashString(h, '\0' + String(st.error ?? ''))
       h = hashString(h, '\0' + String(st.title ?? ''))
-      h = hashString(h, '\0' + (JSON.stringify(st.input ?? null) ?? 'null'))
-      h = hashString(h, '\0' + (JSON.stringify(st.metadata ?? null) ?? 'null'))
-      h = hashString(h, '\0' + (JSON.stringify(st.time ?? null) ?? 'null'))
+      h = hashValue(hashString(h, '\0i'), st.input ?? null)
+      h = hashValue(hashString(h, '\0m'), st.metadata ?? null)
+      h = hashValue(hashString(h, '\0t'), st.time ?? null)
       return `o:${h}`
     }
   }

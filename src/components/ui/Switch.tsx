@@ -1,6 +1,6 @@
 // 开关 —— 滑块位置由弹簧驱动：快速连点时不会跳变，而是带着速度追过去
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Spring } from '@/lib/spring'
 
 interface SwitchProps {
@@ -13,19 +13,17 @@ interface SwitchProps {
 const TRAVEL = 16 // 滑块从左到右的位移（px）
 
 export default function Switch({ checked, onChange, disabled, label }: SwitchProps) {
-  const springRef = useRef<Spring | null>(null)
-  if (!springRef.current) springRef.current = new Spring(checked ? 1 : 0, { response: 0.28, dampingRatio: 1 })
+  const [spring] = useState(() => new Spring(checked ? 1 : 0, { response: 0.28, dampingRatio: 1 }))
   const [pos, setPos] = useState(checked ? 1 : 0)
 
   useEffect(() => {
-    const spring = springRef.current!
     const unsub = spring.subscribe((v) => setPos(v))
     return () => { unsub(); spring.stop() }
-  }, [])
+  }, [spring])
 
   useEffect(() => {
-    springRef.current?.setTarget(checked ? 1 : 0)
-  }, [checked])
+    spring.setTarget(checked ? 1 : 0)
+  }, [checked, spring])
 
   return (
     <button

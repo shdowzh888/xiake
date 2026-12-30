@@ -26,13 +26,15 @@ export default function PermissionDialog() {
   )
 }
 
-/** 根据权限类型返回图标 */
-function getPermissionIcon(permission: string) {
-  if (permission.includes('question')) return MessageCircleQuestion
-  if (permission.includes('bash') || permission.includes('shell') || permission.includes('exec')) return Terminal
-  if (permission.includes('write') || permission.includes('create')) return FileText
-  if (permission.includes('read')) return Eye
-  return Shield
+/** 根据权限类型渲染图标（直接返回元素，避免 render 期内把动态函数当组件调用） */
+function renderPermissionIcon(permission: string) {
+  if (permission.includes('question')) return <MessageCircleQuestion size={16} strokeWidth={1.75} />
+  if (permission.includes('bash') || permission.includes('shell') || permission.includes('exec')) {
+    return <Terminal size={16} strokeWidth={1.75} />
+  }
+  if (permission.includes('write') || permission.includes('create')) return <FileText size={16} strokeWidth={1.75} />
+  if (permission.includes('read')) return <Eye size={16} strokeWidth={1.75} />
+  return <Shield size={16} strokeWidth={1.75} />
 }
 
 function PermissionCard({ request, onReply }: { request: PermissionRequest; onReply: (reply: 'once' | 'always' | 'reject') => void }) {
@@ -41,14 +43,13 @@ function PermissionCard({ request, onReply }: { request: PermissionRequest; onRe
   // 从 patterns 提取目标信息
   const target = patterns.length > 0 ? patterns.join(', ') : ''
   const toolName = tool ? `工具调用: ${tool.callID.slice(0, 8)}…` : ''
-  const PermissionIcon = getPermissionIcon(permission)
 
   return (
     <div className="animate-slide-up overflow-hidden rounded-2xl bg-mc-surface shadow-mc-popover">
       {/* Body */}
       <div className="flex items-start gap-3 px-4 pt-4 pb-1">
         <span className="w-8 h-8 rounded-[10px] bg-mc-accent/10 text-mc-accent flex items-center justify-center shrink-0">
-          <PermissionIcon size={16} strokeWidth={1.75} />
+          {renderPermissionIcon(permission)}
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold text-mc-text">需要你的确认</div>

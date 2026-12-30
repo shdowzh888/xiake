@@ -26,15 +26,18 @@ export default function EmptyState() {
   const initError = useChatStore(selectors.initError)
   const retryInit = useChatStore((s) => s.retryInit)
   const [hasApiKeys, setHasApiKeys] = useState(false)
-  const [checking, setChecking] = useState(true)
+  const [checking, setChecking] = useState(() => isElectron())
   const availableModelCount = useChatStore((s) => s.availableModelCount)
 
   useEffect(() => {
-    if (!isElectron()) { setChecking(false); return }
+    if (!isElectron()) return
+    let alive = true
     listApiKeyProviders().then(providers => {
+      if (!alive) return
       setHasApiKeys(providers.length > 0)
       setChecking(false)
-    }).catch(() => { setChecking(false) })
+    }).catch(() => { if (alive) setChecking(false) })
+    return () => { alive = false }
   }, [])
 
   // 内核（opencode-v2）开箱即用但不自带任何 Key：无 Key 且目录里没有可用模型时才走配置引导。

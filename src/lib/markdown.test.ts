@@ -9,7 +9,7 @@
 // 所以这里断言「无 DOM 时明确拒绝」，完整解析路径由真机验证。
 
 import { describe, it, expect } from 'vitest'
-import { loadMarkdown, preloadMarkdown, getMarkdownParser } from './markdown'
+import { loadMarkdown, preloadMarkdown, getMarkdownParser, normalizeCodeLang, formatCodeBlockHtml } from './markdown'
 
 describe('markdown 解析器加载', () => {
   it('并发调用共用同一个 Promise', () => {
@@ -36,5 +36,34 @@ describe('markdown 解析器加载', () => {
 
   it('解析器不可用时 getMarkdownParser 返回 null（不会交出半成品解析器）', () => {
     expect(getMarkdownParser()).toBeNull()
+  })
+})
+
+describe('代码块渲染与语言归一化', () => {
+  it('常见别名归一化到 highlight.js 标准语言名', () => {
+    expect(normalizeCodeLang('tsx')).toEqual({ display: 'tsx', hljsLang: 'typescript' })
+    expect(normalizeCodeLang('py title=demo.py')).toEqual({ display: 'py', hljsLang: 'python' })
+    expect(normalizeCodeLang('pwsh')).toEqual({ display: 'pwsh', hljsLang: 'powershell' })
+    expect(normalizeCodeLang('')).toEqual({ display: 'text', hljsLang: '' })
+  })
+
+  it('输出带语言头与一键复制按钮的代码块并转义危险 HTML', () => {
+    const html = formatCodeBlockHtml('<script>alert(1)</script>', 'html')
+    expect(html).toContain('class="mc-code-block"')
+    expect(html).toContain('data-code-copy="1"')
+    expect(html).toContain('<span class="mc-code-lang">html</span>')
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(html).not.toContain('<script>')
+  })
+
+  it('接入高亮回调时使用高亮输出，高亮异常时安全回退转义原文', () => {
+    const ok = formatCodeBlockHtml('const x = 1', 'ts', () => '<span class="hljs-keyword">const</span> x = 1')
+    expect(ok).toContain('language-typescript')
+    expect(ok).toContain('<span class="hljs-keyword">const</span>')
+
+    const fallback = formatCodeBlockHtml('a < b', 'ts', () => {
+      throw new Error('boom')
+    })
+    expect(fallback).toContain('a &lt; b')
   })
 })

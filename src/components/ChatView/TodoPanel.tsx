@@ -9,7 +9,7 @@
 // 收起时只留「完成数 / 总数 + 当前项」，点开看全表 —— 不铺在消息流里，也不做常驻大面板。
 // 没有 todo 时整个组件不渲染（不占空间、不显示空壳）。
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, ChevronDown, Circle, CircleSlash, ListTodo } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import Disclosure from '@/components/ui/Disclosure'
@@ -114,7 +114,8 @@ export default function TodoPanel() {
   const currentSessionID = useChatStore((s) => s.currentSessionID)
   const messages = useChatStore((s) => (currentSessionID ? s.messages[currentSessionID] : undefined))
   const revert = useChatStore((s) => (currentSessionID ? s.sessionRevert[currentSessionID] : undefined))
-  const [expanded, setExpanded] = useState(false)
+  // 展开态绑定到具体会话 ID：切会话或清单清空时自动收起，无需 effect 同步 reset
+  const [expandedSession, setExpandedSession] = useState<string | null>(null)
 
   // 已标记回滚点时与 MessageList 一致：只从界限之前的可见消息里提取待办，不展示被回滚藏起的未来清单
   const visibleMessages = useMemo(() => {
@@ -124,15 +125,7 @@ export default function TodoPanel() {
   }, [messages, revert])
 
   const todos = useMemo(() => extractTodos(visibleMessages), [visibleMessages])
-
-  // 切会话时收起；清单被清空时也收起（组件本身会因没有 todo 而卸载）
-  useEffect(() => {
-    setExpanded(false)
-  }, [currentSessionID])
-
-  useEffect(() => {
-    if (todos.length === 0) setExpanded(false)
-  }, [todos.length])
+  const expanded = todos.length > 0 && currentSessionID !== null && expandedSession === currentSessionID
 
   // 没有 todo —— 整个组件不渲染
   if (todos.length === 0) return null
@@ -147,7 +140,7 @@ export default function TodoPanel() {
   return (
     <div className="mc-card mb-1.5 overflow-hidden">
       <button
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => setExpandedSession((prev) => (prev === currentSessionID ? null : currentSessionID))}
         className="w-full flex items-center gap-1.5 px-3 py-1.5 text-left hover:bg-mc-hover transition-colors cursor-pointer"
         title={expanded ? '收起清单' : '展开清单'}
       >

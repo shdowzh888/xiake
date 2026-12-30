@@ -26,6 +26,16 @@ const CATEGORIES: { id: CategoryId; icon: typeof Sparkles; label: string }[] = [
   { id: 'store', icon: BookOpen, label: '商店' },
 ]
 
+// 兼容本地 readSkills 的 location 与内核 Skill.Info 的 path 两种路径字段
+function skillPathOf(skill: SkillInfo): string {
+  return skill.location || (skill as { path?: string }).path || ''
+}
+
+function isComposeSkill(skill: SkillInfo): boolean {
+  const p = skillPathOf(skill)
+  return p.includes('.bundle') || p.includes('compose')
+}
+
 export default function SkillsView() {
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [loading, setLoading] = useState(true)
@@ -72,7 +82,10 @@ export default function SkillsView() {
     }
   }, [])
 
-  useEffect(() => { void loadSkills() }, [loadSkills])
+  useEffect(() => {
+    const id = window.setTimeout(() => { void loadSkills() }, 0)
+    return () => window.clearTimeout(id)
+  }, [loadSkills])
 
   useEffect(() => {
     const unsub = useChatStore.subscribe((state, prev) => {
@@ -81,17 +94,9 @@ export default function SkillsView() {
     return unsub
   }, [loadSkills])
 
-  // 兼容本地 readSkills 的 location 与内核 Skill.Info 的 path 两种路径字段
-  const skillPathOf = (skill: SkillInfo): string => skill.location || (skill as { path?: string }).path || ''
-
-  const isComposeSkill = (skill: SkillInfo) => {
-    const p = skillPathOf(skill)
-    return p.includes('.bundle') || p.includes('compose')
-  }
-
-  const availableSkills = skills.filter(s => !s.hidden)
+  const availableSkills = useMemo(() => skills.filter((s) => !s.hidden), [skills])
   const composeSkills = useMemo(() => availableSkills.filter(isComposeSkill), [availableSkills])
-  const userSkills = useMemo(() => availableSkills.filter(s => !isComposeSkill(s)), [availableSkills])
+  const userSkills = useMemo(() => availableSkills.filter((s) => !isComposeSkill(s)), [availableSkills])
 
   const filteredSkills = useMemo(() => {
     switch (category) {

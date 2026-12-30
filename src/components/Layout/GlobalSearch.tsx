@@ -2,7 +2,7 @@
 // （搜索与命令合一，避免标题栏和快捷键各有一套逻辑）
 
 import { Search } from 'lucide-react'
-import { openCommandPalette } from './CommandPalette'
+import { openCommandPalette } from './commandPaletteEvents'
 
 // 快捷键角标：mac 显示 ⌘K，其余平台显示 Ctrl K
 const KBD = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent) ? '⌘K' : 'Ctrl K'

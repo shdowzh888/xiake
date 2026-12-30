@@ -126,7 +126,8 @@ export default function PermissionsTab() {
   }, [])
 
   useEffect(() => {
-    void load()
+    const id = window.setTimeout(() => { void load() }, 0)
+    return () => window.clearTimeout(id)
   }, [load])
 
   // 加载完成前不算「有改动」：加载期间 draft 还是空、rules 已到，

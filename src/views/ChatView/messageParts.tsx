@@ -1,20 +1,53 @@
 // 单个 part 的渲染：文本（markdown）、思考、工具卡片、附件等
 // 从 MessageBubble 抽出来：MessageBubble 与 TurnActivity 都要用，放在一处避免循环依赖
 
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import { Brain, ChevronRight, Paperclip, Bot, Cog } from 'lucide-react'
 import type { Part } from '@/lib/xiakeTypes'
 import { loadMarkdown, getMarkdownParser, type MarkdownParser } from '@/lib/markdown'
+import { getAPI, isElectron } from '@/lib/ipc'
 import ToolCallCard from './ToolCallCard'
 import { useAppearanceStore } from '@/stores/appearanceStore'
 import Spinner from '@/components/ui/Spinner'
 import Disclosure from '@/components/ui/Disclosure'
 
+async function copyText(text: string): Promise<boolean> {
+  if (isElectron()) {
+    try {
+      const r = await getAPI().native.writeClipboard(text)
+      if (r?.ok) return true
+    } catch {
+      // 回落浏览器 Clipboard API
+    }
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // 兜底走 execCommand
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
+
 /**
  * Markdown 文本渲染。
  *
- * marked + DOMPurify（约 180 KB 原始体积）走动态导入，与主 chunk 分离：
- * 首屏往往还没有任何消息，没必要为它提前解析这两个库。
+ * marked + DOMPurify + highlight.js 走动态导入，与主 chunk 分离：
+ * 首屏往往还没有任何消息，没必要为它提前解析这些库。
  *
  * 渲染路径保持同步：拿到解析器就直接 parse。关键是「什么时候拿到」——
  * 解析器在启动时已预热的话，首帧就能同步取到，直接输出排版好的 HTML；
@@ -54,10 +87,37 @@ export const TextPartView = memo(function TextPartView({ part }: { part: { id: s
       return escapeHtml(safeText)
     }
   }, [parse, text])
+
+  // 代码块一键复制（事件委托：避免在 HTML 里写内联事件处理器，完全符合严格 CSP）
+  const handleClick = useCallback((e: MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    const btn = target?.closest?.('button[data-code-copy]') as HTMLButtonElement | null
+    if (!btn) return
+    const block = btn.closest('.mc-code-block')
+    const code = block?.querySelector('pre code')?.textContent ?? ''
+    if (!code) return
+    void copyText(code).then((ok) => {
+      if (!ok || !btn.isConnected) return
+      btn.textContent = '已复制'
+      btn.dataset.copied = '1'
+      window.setTimeout(() => {
+        if (!btn.isConnected) return
+        btn.textContent = '复制'
+        delete btn.dataset.copied
+      }, 1500)
+    })
+  }, [])
+
   // 解析器还没就绪：这段先不渲染（空几十毫秒，比闪原文好）
   if (!parse && !failed) return null
   if (!text) return null
-  return <div className="markdown-content text-sm leading-relaxed" dangerouslySetInnerHTML={{ __html: html }} />
+  return (
+    <div
+      className="markdown-content text-sm leading-relaxed"
+      onClick={handleClick}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
 })
 
 /** 解析器未就绪时的兜底：转义成纯文本，避免 markdown 标记被当成 HTML */
@@ -92,7 +152,7 @@ export function ReasoningBlock({ text, isStreaming }: { text: string; isStreamin
         思考过程 · <span className="tabular-nums">{text.length}</span> 字
         <ChevronRight size={10} className={`transition-transform duration-200 ${show ? 'rotate-90' : ''}`} />
       </button>
-      <Disclosure open={show}>
+      <Disclosure open={show} unmountOnClose>
         <div className="mt-1 ml-1 pl-3 border-l border-mc-separator text-2xs text-mc-text-muted leading-relaxed max-h-[200px] overflow-y-auto whitespace-pre-wrap">
           {text}
         </div>
@@ -101,19 +161,19 @@ export function ReasoningBlock({ text, isStreaming }: { text: string; isStreamin
   )
 }
 
-export function renderPart(part: Part, isStreaming: boolean): ReactNode {
+export function MessagePartView({ part, isStreaming }: { part: Part; isStreaming: boolean }): ReactNode {
   // 显示开关（设置 → 外观 → 聊天显示）。这里只读当前值，订阅在调用方（MessageBubble / TurnActivity），
   // 开关变化时由它们重渲染
   const { showToolCalls, showReasoning } = useAppearanceStore.getState()
   switch (part.type) {
     case 'text':
-      return <TextPartView key={part.id} part={part} />
+      return <TextPartView part={part} />
     case 'reasoning':
       return showReasoning && part.text ? (
-        <ReasoningBlock key={part.id} text={part.text} isStreaming={isStreaming} />
+        <ReasoningBlock text={part.text} isStreaming={isStreaming} />
       ) : null
     case 'tool':
-      return showToolCalls ? <ToolCallCard key={part.id} part={part} /> : null
+      return showToolCalls ? <ToolCallCard part={part} /> : null
     case 'step-start':
     case 'step-finish':
     case 'snapshot':
@@ -121,21 +181,21 @@ export function renderPart(part: Part, isStreaming: boolean): ReactNode {
       return null
     case 'file':
       return (
-        <div key={part.id} className="flex items-center gap-1.5 text-2xs text-mc-text-muted">
+        <div className="flex items-center gap-1.5 text-2xs text-mc-text-muted">
           <Paperclip size={10} />
           {part.filename || 'file'}
         </div>
       )
     case 'agent':
       return (
-        <div key={part.id} className="flex items-center gap-1.5 text-2xs text-mc-text-muted">
+        <div className="flex items-center gap-1.5 text-2xs text-mc-text-muted">
           <Bot size={10} />
           {part.name}
         </div>
       )
     case 'subtask':
       return (
-        <div key={part.id} className="flex items-center gap-1.5 text-2xs text-mc-text-muted">
+        <div className="flex items-center gap-1.5 text-2xs text-mc-text-muted">
           <Cog size={10} />
           {part.description}
         </div>

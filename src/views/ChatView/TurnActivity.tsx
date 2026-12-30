@@ -9,7 +9,7 @@ import { ChevronRight, CheckCircle2, AlertTriangle } from 'lucide-react'
 import type { Part } from '@/lib/xiakeTypes'
 import Spinner from '@/components/ui/Spinner'
 import Disclosure from '@/components/ui/Disclosure'
-import { renderPart } from './messageParts'
+import { MessagePartView } from './messageParts'
 import { formatDuration, summarizeTurn } from './toolMeta'
 import { useAppearanceStore } from '@/stores/appearanceStore'
 
@@ -106,8 +106,12 @@ export default function TurnActivity({ parts, isBusy }: TurnActivityProps) {
         )}
       </button>
 
-      <Disclosure open={open}>
-        <div className="mt-1 ml-1 pl-3 border-l border-mc-separator space-y-1">{visibleParts.map((p) => renderPart(p, false))}</div>
+      <Disclosure open={open} unmountOnClose>
+        <div className="mt-1 ml-1 pl-3 border-l border-mc-separator space-y-1">
+          {visibleParts.map((p) => (
+            <MessagePartView key={p.id} part={p} isStreaming={false} />
+          ))}
+        </div>
       </Disclosure>
     </div>
   )

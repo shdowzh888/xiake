@@ -87,14 +87,25 @@ export default function MessageList() {
       {/* pt-11 给浮在上面的顶栏让位：滚到顶时第一条消息正好贴着顶栏下沿 */}
       <div ref={scrollRef} onScroll={handleScroll} className="h-full overflow-y-auto">
         <div className="mc-reading-col px-5 pt-11 pb-6">
-          {turns.map((turn) => (
-            <MessageBubble
-              key={turn.key}
-              turn={turn}
-              isLastAssistant={turn.key === lastAssistantKey}
-              turnError={turnErrors.get(turn.key) ?? null}
-            />
-          ))}
+          {turns.map((turn, idx) => {
+            const bubble = (
+              <MessageBubble
+                key={turn.key}
+                turn={turn}
+                isLastAssistant={turn.key === lastAssistantKey}
+                turnError={turnErrors.get(turn.key) ?? null}
+              />
+            )
+            // 非最后一轮的历史消息用 content-visibility: auto 跳过屏外排版；
+            // 最后一轮保持正常排版，避免流式增长时底部贴底滚动高度估算抖动
+            return idx < turns.length - 1 ? (
+              <div key={turn.key} className="mc-turn-item">
+                {bubble}
+              </div>
+            ) : (
+              bubble
+            )
+          })}
 
           {isBusy && messages.length > 0 && (
             <div className="flex items-center gap-2 pl-[42px] py-1 text-2xs text-mc-text-muted animate-fade-in">

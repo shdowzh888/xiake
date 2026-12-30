@@ -63,6 +63,38 @@ describe('fingerprint', () => {
     expect(fingerprint(a)).not.toBe(fingerprint(b))
   })
 
+  it('工具 metadata / time 与嵌套数组入参变化都能分辨', () => {
+    const a = {
+      type: 'tool',
+      id: 't1',
+      state: { status: 'completed', output: 'ok', input: { files: ['a.ts', 'b.ts'] }, metadata: { exit: 0 }, time: { start: 1, end: 2 } },
+    }
+    const same = {
+      type: 'tool',
+      id: 't1',
+      state: { status: 'completed', output: 'ok', input: { files: ['a.ts', 'b.ts'] }, metadata: { exit: 0 }, time: { start: 1, end: 2 } },
+    }
+    const diffTime = {
+      type: 'tool',
+      id: 't1',
+      state: { status: 'completed', output: 'ok', input: { files: ['a.ts', 'b.ts'] }, metadata: { exit: 0 }, time: { start: 1, end: 3 } },
+    }
+    const diffMeta = {
+      type: 'tool',
+      id: 't1',
+      state: { status: 'completed', output: 'ok', input: { files: ['a.ts', 'b.ts'] }, metadata: { exit: 1 }, time: { start: 1, end: 2 } },
+    }
+    const diffInput = {
+      type: 'tool',
+      id: 't1',
+      state: { status: 'completed', output: 'ok', input: { files: ['a.ts', 'c.ts'] }, metadata: { exit: 0 }, time: { start: 1, end: 2 } },
+    }
+    expect(fingerprint(a)).toBe(fingerprint(same))
+    expect(fingerprint(a)).not.toBe(fingerprint(diffTime))
+    expect(fingerprint(a)).not.toBe(fingerprint(diffMeta))
+    expect(fingerprint(a)).not.toBe(fingerprint(diffInput))
+  })
+
   it('非对象输入也能算出稳定指纹', () => {
     expect(fingerprint(null)).toBe(fingerprint(null))
     expect(fingerprint('x')).toBe(fingerprint('x'))

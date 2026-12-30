@@ -77,7 +77,9 @@ export default function KernelTab() {
   const [rawText, setRawText] = useState('')
   const [rawDirty, setRawDirty] = useState(false)
   const rawDirtyRef = useRef(false)
-  rawDirtyRef.current = rawDirty
+  useEffect(() => {
+    rawDirtyRef.current = rawDirty
+  }, [rawDirty])
 
   const [agentModal, setAgentModal] = useState(false)
   const [agentEditing, setAgentEditing] = useState(false)
@@ -146,7 +148,8 @@ export default function KernelTab() {
   )
 
   useEffect(() => {
-    void load()
+    const id = window.setTimeout(() => { void load() }, 0)
+    return () => window.clearTimeout(id)
   }, [load])
 
   const toastResult = (r: { ok: boolean; changed?: boolean; restarted?: boolean; error?: string }, what: string) => {

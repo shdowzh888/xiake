@@ -26,13 +26,16 @@ export default function MemoryView() {
   const [content, setContent] = useState('')
   const [saved, setSaved] = useState(false)
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => isElectron())
   const [readError, setReadError] = useState<string | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeTypeRef = useRef<MemoryType>(activeType)
-  activeTypeRef.current = activeType
+
+  useEffect(() => {
+    activeTypeRef.current = activeType
+  }, [activeType])
 
   useEffect(() => {
     return () => {
@@ -41,13 +44,12 @@ export default function MemoryView() {
   }, [])
 
   useEffect(() => {
-    if (!isElectron()) { setLoading(false); return }
+    if (!isElectron()) return
     let alive = true
-    setLoading(true)
-    setReadError(null)
     getAPI().files.readMemory(activeType)
       .then((data) => {
         if (!alive) return
+        setReadError(null)
         setContent(data || getDefaultContent(activeType))
         setSaved(false)
         setLastSavedAt(null)

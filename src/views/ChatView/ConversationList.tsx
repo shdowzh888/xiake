@@ -200,8 +200,11 @@ export default function ConversationList() {
 
   useEffect(() => {
     if (!pendingNewChatPicker) return
-    consumeNewChatPicker()
-    openNewChat()
+    const id = window.setTimeout(() => {
+      consumeNewChatPicker()
+      openNewChat()
+    }, 0)
+    return () => window.clearTimeout(id)
   }, [pendingNewChatPicker, consumeNewChatPicker, openNewChat])
 
   const handlePickProject = async () => {

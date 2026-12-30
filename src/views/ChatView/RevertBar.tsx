@@ -6,7 +6,7 @@
 //
 // 数据来自 chatStore.sessionRevert（首屏从 SessionInfo.revert 恢复，之后由 session.revert.* 事件维护）。
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { RotateCcw, Trash2, Undo2 } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 
@@ -15,11 +15,10 @@ export default function RevertBar() {
   const revert = useChatStore((s) => (s.currentSessionID ? s.sessionRevert[s.currentSessionID] : undefined))
   const clearRevert = useChatStore((s) => s.clearRevert)
   const commitRevert = useChatStore((s) => s.commitRevert)
-  // 两步确认：第一次点只切换成「再点一次确认删除」，避免手滑把上下文删了
-  const [confirming, setConfirming] = useState(false)
-
-  // 换回滚点 / 换会话时复位确认态
-  useEffect(() => setConfirming(false), [revert?.messageID, sessionID])
+  // 两步确认：绑定当前「会话 + 回滚点」键，换会话或换回滚点自动复位，无需 effect 同步清空
+  const confirmKey = sessionID && revert ? `${sessionID}:${revert.messageID}` : null
+  const [confirmFor, setConfirmFor] = useState<string | null>(null)
+  const confirming = confirmKey !== null && confirmFor === confirmKey
 
   if (!sessionID || !revert) return null
 
@@ -47,9 +46,10 @@ export default function RevertBar() {
         <button
           onClick={() => {
             if (!confirming) {
-              setConfirming(true)
+              setConfirmFor(confirmKey)
               return
             }
+            setConfirmFor(null)
             void commitRevert(sessionID)
           }}
           title="确认删除这条及之后的消息"

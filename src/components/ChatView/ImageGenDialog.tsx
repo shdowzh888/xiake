@@ -105,12 +105,15 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
   // 打开时拉一次模型目录
   useEffect(() => {
     if (!open) return
-    // 上次失败留下的错误不该跟着弹层一起活到下一次
-    setError(null)
     let alive = true
     const run = async () => {
+      // 延迟一微任务避免在 effect 顶层同步 setState
+      await Promise.resolve()
+      if (!alive) return
+      // 上次失败留下的错误不该跟着弹层一起活到下一次
+      setError(null)
       if (!isElectron()) {
-        if (alive) setModelError('图片生成需要桌面端环境')
+        setModelError('图片生成需要桌面端环境')
         return
       }
       setModelsLoading(true)
@@ -162,12 +165,9 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
     }
   }, [open])
 
-  // 默认选中：明确能出图的第一个，没有就取第一个
-  useEffect(() => {
-    if (selected && options.some((o) => o.key === selected)) return
-    if (options.length === 0) return
-    setSelected(options[0].key)
-  }, [options, selected])
+  // 默认选中：有效选中项优先，否则取列表第一项（纯派生，无需 effect 同步 setState）
+  const effectiveSelected =
+    selected && options.some((o) => o.key === selected) ? selected : (options[0]?.key ?? '')
 
   // 按 Provider 分组渲染
   const groups = useMemo(() => {
@@ -180,7 +180,7 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
     return [...map.entries()]
   }, [options])
 
-  const current = options.find((o) => o.key === selected)
+  const current = options.find((o) => o.key === effectiveSelected)
   const canGenerate = !!current && prompt.trim().length > 0 && !busy
 
   const generate = async () => {
@@ -259,7 +259,7 @@ export default function ImageGenDialog({ open, onClose }: { open: boolean; onClo
           ) : options.length === 0 ? (
             <p className="text-xs text-mc-text-muted">暂无可用模型 —— 先去设置里配置 Provider 的 API Key。</p>
           ) : (
-            <select value={selected} onChange={(e) => setSelected(e.target.value)} className="mc-field">
+            <select value={effectiveSelected} onChange={(e) => setSelected(e.target.value)} className="mc-field">
               {groups.map(([name, items]) => (
                 <optgroup key={name} label={name}>
                   {items.map((o) => (

@@ -575,8 +575,112 @@
     overflow: hidden;
   }
   .markdown-content pre code {
+    display: block;
+    padding: 0.75rem 0.875rem;
+    overflow-x: auto;
+    line-height: 1.55;
     font-size: 0.8125rem;
     font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+  }
+  /* 带语言头与一键复制按钮的代码块容器 */
+  .markdown-content .mc-code-block {
+    background: var(--code-bg);
+    border: 1px solid var(--separator);
+    border-radius: 0.625rem;
+    margin-bottom: 0.75rem;
+    overflow: hidden;
+  }
+  .markdown-content .mc-code-block pre {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    margin-bottom: 0;
+  }
+  .markdown-content .mc-code-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.3125rem 0.75rem;
+    border-bottom: 1px solid var(--separator);
+    background: var(--fill);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+  }
+  .markdown-content .mc-code-lang {
+    font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+    color: var(--text-muted);
+    text-transform: lowercase;
+    user-select: none;
+  }
+  .markdown-content .mc-code-copy {
+    padding: 0.125rem 0.4375rem;
+    border-radius: 0.3125rem;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    font-size: 0.6875rem;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+  .markdown-content .mc-code-copy:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .markdown-content .mc-code-copy[data-copied="1"] {
+    color: var(--text-accent);
+  }
+
+  /* 语法高亮（highlight.js）— 贴合暖瓷（Light）与石墨（Dark）双主题 */
+  .markdown-content .hljs { color: var(--text-primary); }
+  .markdown-content .hljs-comment,
+  .markdown-content .hljs-quote { color: var(--text-muted); font-style: italic; }
+  .markdown-content .hljs-keyword,
+  .markdown-content .hljs-selector-tag,
+  .markdown-content .hljs-meta-keyword { color: #b43c64; }
+  .markdown-content .hljs-string,
+  .markdown-content .hljs-regexp,
+  .markdown-content .hljs-addition { color: #15803d; }
+  .markdown-content .hljs-number,
+  .markdown-content .hljs-literal,
+  .markdown-content .hljs-symbol,
+  .markdown-content .hljs-bullet { color: #b45309; }
+  .markdown-content .hljs-title,
+  .markdown-content .hljs-section,
+  .markdown-content .hljs-function { color: #1d4ed8; }
+  .markdown-content .hljs-type,
+  .markdown-content .hljs-built_in,
+  .markdown-content .hljs-class .hljs-title,
+  .markdown-content .hljs-title.class_ { color: #0f766e; }
+  .markdown-content .hljs-attr,
+  .markdown-content .hljs-attribute,
+  .markdown-content .hljs-property { color: #7c3aed; }
+  .markdown-content .hljs-deletion { color: var(--error); }
+
+  [data-theme="dark"] .markdown-content .hljs-keyword,
+  [data-theme="dark"] .markdown-content .hljs-selector-tag,
+  [data-theme="dark"] .markdown-content .hljs-meta-keyword { color: #f472b6; }
+  [data-theme="dark"] .markdown-content .hljs-string,
+  [data-theme="dark"] .markdown-content .hljs-regexp,
+  [data-theme="dark"] .markdown-content .hljs-addition { color: #6ee7b7; }
+  [data-theme="dark"] .markdown-content .hljs-number,
+  [data-theme="dark"] .markdown-content .hljs-literal,
+  [data-theme="dark"] .markdown-content .hljs-symbol,
+  [data-theme="dark"] .markdown-content .hljs-bullet { color: #fbbf24; }
+  [data-theme="dark"] .markdown-content .hljs-title,
+  [data-theme="dark"] .markdown-content .hljs-section,
+  [data-theme="dark"] .markdown-content .hljs-function { color: #93c5fd; }
+  [data-theme="dark"] .markdown-content .hljs-type,
+  [data-theme="dark"] .markdown-content .hljs-built_in,
+  [data-theme="dark"] .markdown-content .hljs-class .hljs-title,
+  [data-theme="dark"] .markdown-content .hljs-title.class_ { color: #5eead4; }
+  [data-theme="dark"] .markdown-content .hljs-attr,
+  [data-theme="dark"] .markdown-content .hljs-attribute,
+  [data-theme="dark"] .markdown-content .hljs-property { color: #c4b5fd; }
+
+  /* 长会话历史轮次屏外排版跳过：减少上百轮对话时的滚动布局成本 */
+  .mc-turn-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
   }
   .markdown-content blockquote {
     border-left: 2px solid var(--border-default);
