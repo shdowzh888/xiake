@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
-  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.10.0-green.svg" /></a>
+  <a href="https://gitee.com/shdowzh/xiake/releases"><img src="https://img.shields.io/badge/release-v1.11.0-green.svg" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" />
 </p>
 
@@ -38,6 +38,14 @@
 - **免 CLI 开箱即用** — 内核是进程内 SDK 宿主，不需要下载或安装任何 CLI 二进制
 
 ## 版本历史
+
+### V1.11.0 — SDK 2.7.0 + MCP 运行时管理 + 代码块高亮复制与渲染提速
+
+- **内核升级与体积瘦身**：`@opencode/sdk` 升级至 `2.7.0`；`build-sdk-bundle.cjs` 升级 target 至 `node24` 并开启空白/语法压缩（保留标识符确保堆栈可读），`opencode-dist/sdk.mjs` 从 2.7.0 未压缩 24.62 MB 瘦身至 17.71 MB（较旧版 2.4.5 未压缩 21.58 MB 更轻，实测宿主冷启 ~400ms）
+- **MCP 运行时状态与资源目录**：MCP 页面接入内核 `mcp.list` / `mcp.resource.catalog` / `experimental.mcp.connect|disconnect`，实时显示各服务器连接状态（已连接 / 连接中 / 已停用 / 失败原因 / 需授权）、支持单服重连与断开（无需重启宿主）、展开查看暴露的资源与资源模板，并订阅 `mcp.status.changed` / `mcp.resources.changed` 事件自动刷新
+- **代码块语法高亮 + 一键复制**：Markdown 懒加载 chunk 接入轻量 `highlight.js/lib/core`（按需注册 20 种常用开发语言，零首屏开销），代码块新增语言头与一键复制按钮（事件委托严格兼容 CSP）；新增原生剪贴板 IPC（`native:writeClipboard`），解决 Electron 窗口失焦时浏览器 Clipboard API 报 `NotAllowedError` 的问题
+- **聊天渲染与轮询提速**：`Disclosure` 支持 `unmountOnClose`，`ToolCallCard` / `TurnActivity` / `ReasoningBlock` 折叠态不再挂载详情 DOM 或对大工具输出做 `JSON.stringify`；`MessageList` 为历史轮次加上 `content-visibility: auto` 跳过屏外排版；轮询 `fingerprint()` 改用无分配递归哈希替代工具条目每拍三次 `JSON.stringify`
+- **架构与代码健康**：1,529 行 `opencodeHost.cjs` 按域拆分为宿主生命周期 + `host/{sessionIpc,configIpc,extensionsIpc}.cjs`；清零全部 29 条非 `any` 的 React 19 / Hooks / Fast Refresh lint 警告
 
 ### V1.10.0 — 提问表单 + 自定义 Provider 管理 + 全量安全与稳定性加固
 
@@ -201,14 +209,14 @@
 > **GitHub**（全量）：Windows / macOS / Linux 全部安装包与历史版本；**码云**（国内快）：只提供源码归档与发布页，**不附带二进制制品**。
 > 码云单文件上限 100MB，且 GitHub runner → 码云上传大文件实测会挂满超时（v1.7.2 / v1.8.0 两次发版都卡在第一个 80MB+ 文件上），所以安装包统一走 GitHub。
 
-| 平台 | 制品（v1.10.0） |
+| 平台 | 制品（v1.11.0） |
 |------|------|
-| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.10.0-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-Setup-1.10.0-win-x64.exe) (~104MB) |
-| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-1.10.0-linux-x64.tar.xz) (~88MB) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-1.10.0-linux-amd64.deb) (~101MB) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-1.10.0-linux-x86_64.AppImage) (~124MB) |
-| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-1.10.0-mac-arm64.tar.xz) (~80MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-1.10.0-mac-arm64.dmg) (~118MB) |
-| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-1.10.0-mac-x64.tar.xz) (~87MB) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.10.0/Xiake-1.10.0-mac-x64.dmg) (~122MB) |
+| 🪟 **Windows** (x64) | [⬇ Xiake-Setup-1.11.0-win-x64.exe](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-Setup-1.11.0-win-x64.exe) |
+| 🐧 **Linux** (x64) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-1.11.0-linux-x64.tar.xz) / [deb](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-1.11.0-linux-amd64.deb) / [AppImage](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-1.11.0-linux-x86_64.AppImage) |
+| 🍎 **macOS** (Apple Silicon) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-1.11.0-mac-arm64.tar.xz) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-1.11.0-mac-arm64.dmg) |
+| 🍎 **macOS** (Intel) | [tar.xz](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-1.11.0-mac-x64.tar.xz) / [DMG](https://github.com/shdowzh888/xiake/releases/download/v1.11.0/Xiake-1.11.0-mac-x64.dmg) |
 
-> ⚠️ **码云不提供二进制制品**：码云 release 只同步发布页与源码归档，安装包（Windows / macOS / Linux 全部格式）请到 [GitHub Release v1.10.0](https://github.com/shdowzh888/xiake/releases/tag/v1.10.0) 下载。
+> ⚠️ **码云不提供二进制制品**：码云 release 只同步发布页与源码归档，安装包（Windows / macOS / Linux 全部格式）请到 [GitHub Release v1.11.0](https://github.com/shdowzh888/xiake/releases/tag/v1.11.0) 下载。
 
 > **历史版本**：二进制只在 [GitHub Releases](https://github.com/shdowzh888/xiake/releases) 保留（永久）；码云发布页随版本累积，不含安装包。<br>
 > **macOS 用户**：首次打开提示"无法验证开发者"→ 系统设置 → 隐私与安全性 → 仍要打开。

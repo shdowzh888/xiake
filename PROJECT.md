@@ -2533,3 +2533,14 @@ V1.3.0 OpenClaw 重设计后的一轮稳定性修复，无新功能：
 **内容**：合并自 v1.9.1 以来的全部功能与三轮全量审计修复 —— 提问表单（`session.form` / `question` 工具）、自定义 Provider 完整管理、三轮安全与状态机全面加固及 CI 差分更新修复。
 
 **验证**：`npm run typecheck` 0 错；`npm run lint` 0 error；`npm run test` 27/27 文件 **455 passed | 2 skipped**；`npm run build` 通过；`AGENTS.md` 与 `CLAUDE.md` 字节一致。
+
+---
+
+## v1.11.0 发布（2026-12-30）
+
+**内容**：
+- **SDK 升级与 bundle 压缩**（`c560e3e`）：`@opencode/sdk` 2.4.5 → `2.7.0`；`scripts/build-sdk-bundle.cjs` 升 `target: 'node24'` 并开启 `minifyWhitespace + minifySyntax`（保留标识符维持堆栈可读），`opencode-dist/sdk.mjs` 从 2.7.0 未压缩 24.62 MB 降到 17.71 MB，Node 24 与真机 Electron 45 启动实测 ~400ms。
+- **主进程按域拆分 + MCP 运行时管理 + 原生剪贴板**（`7e4ccf8`）：1,529 行 `electron/services/opencodeHost.cjs` 拆出 `electron/services/host/{sessionIpc,configIpc,extensionsIpc}.cjs`；接入 SDK 2.7.0 `mcp.list` / `mcp.resource.catalog` / `experimental.mcp.connect|disconnect`，`McpView` 支持实时状态灯、报错详情、单服重连/断开、资源与模板展开查看以及 `mcp.status.changed` / `mcp.resources.changed` 事件自动刷新；新增 `native:writeClipboard` IPC 规避 Electron 失焦时 `navigator.clipboard` 的 `NotAllowedError`。
+- **聊天渲染与交互提速 + React 19 Lint 清理**（`74902c7`）：`Disclosure` 新增 `unmountOnClose`，`ToolCallCard` / `TurnActivity` / `ReasoningBlock` 折叠态懒挂载且收起卸载；`markdown.ts` 懒加载 chunk 接入轻量 `highlight.js/lib/core`（20 种常用语言）与代码块语言头 + 一键复制按钮（事件委托严格兼容 CSP）；`MessageList` 历史轮次加 `content-visibility: auto`；`opencodev2.ts` 的 `fingerprint()` 改用无分配递归哈希 `hashValue`；清零全部 29 条非 `any` 的 React 19 / Hooks / Fast Refresh lint 警告。
+
+**验证**：`npm run typecheck` 0 错；`npm run lint` 0 error（137 warnings 全部为 `no-explicit-any`，非 `any` 警告 0）；`npm run test` 27/27 文件 **459 passed | 2 skipped**；`npm run build` 与真机 Electron 45 CDP 端到端全视图巡检通过；`AGENTS.md` 与 `CLAUDE.md` 字节一致。

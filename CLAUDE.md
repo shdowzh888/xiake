@@ -51,8 +51,9 @@ npm run electron:build:win
   └─ lib/ipc.ts          ← 原生能力（文件/设置/窗口/secret/引擎桥）
         │  IPC
 主进程 (electron/, CommonJS .cjs)
-  ├─ main.cjs                 窗口 / 自定义协议 / IPC / 自动更新
-  ├─ services/opencodeHost.cjs  SDK 宿主生命周期 + IPC
+  ├─ main.cjs                 窗口 / 自定义协议 / 原生 IPC（含剪贴板与缩放）/ 自动更新
+  ├─ services/opencodeHost.cjs  SDK 宿主生命周期 + 事件泵 + 重启锁
+  ├─ services/host/           按域 IPC：sessionIpc / configIpc（含 MCP 运行时）/ extensionsIpc
   └─ services/                database / files / secret / mcpConfig / opencodeConfig / opencodeEvents
 ```
 
